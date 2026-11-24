@@ -956,6 +956,17 @@ tr.fold:hover td{background:var(--gv-layer2)}
 				h("div", { className: "gv-body" }, body));
 		}
 
+		function panelPrefs(diffMode) { return { ...DEFAULT_PREFS, diffMode: diffMode === "inline" ? "inline" : "split", fileTree: false }; }
+		/** One file's diff for an embedding plugin (the review queue). Own prefs, not persisted, side by side by default. */
+		function DiffPanel({ sessionId, scope = "all", path, status, diffMode = "split", onBack }) {
+			const [prefs, setPrefs] = useState(() => panelPrefs(diffMode));
+			const patch = useCallback((p) => setPrefs((cur) => ({ ...cur, ...(typeof p === "function" ? p(cur) : p) })), []);
+			const dark = useMemo(isDarkTheme, []);
+			if (!sessionId || !path) return h("div", { className: "gv-empty" }, "No file selected");
+			return h("div", { className: "gv " + (dark ? "dark" : "light") }, h("style", null, CSS),
+				h(DiffView, { spec: { mode: "file", scope, file: { path, status: status || "M" } }, params: { session: sessionId }, prefs, setPrefs: patch, onBack: onBack || (() => {}), onNavigate: () => {} }));
+		}
+
 		// =====================================================================================
 		// Registration
 		// =====================================================================================
@@ -994,7 +1005,8 @@ tr.fold:hover td{background:var(--gv-layer2)}
 		exports.inject = inject;
 		exports.apply = apply;
 		exports.GitTab = GitTab;
-		exports.__test = { findPrSessionId, parseUnifiedDiff, intraline, segmentHunk, pairRows, buildTree, relTime, cleanRef, filePlaceholder, CSS };
+		exports.DiffPanel = DiffPanel;
+		exports.__test = { panelPrefs, findPrSessionId, parseUnifiedDiff, intraline, segmentHunk, pairRows, buildTree, relTime, cleanRef, filePlaceholder, CSS };
 		return module.exports;
 	}
 });
