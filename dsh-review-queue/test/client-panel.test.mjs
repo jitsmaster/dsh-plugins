@@ -1,0 +1,146 @@
+// The right panel of the queue overlay: state, the view registry, the shell, Esc order, selection rules and layout CSS.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { loadClient, need, el, findAll, textOf } from './client-todo-helpers.mjs'
+
+const react = { createElement: el }
+const load = () => loadClient({ react, globals: { AbortController, AbortSignal } })
+const plain = (v) => JSON.parse(JSON.stringify(v))
+/** The panel state as a plain object that keeps its undefined keys (a JSON copy would drop them). */
+const panelOf = (T) => { const p = T.state.panel; return { open: p.open, view: p.view, params: p.params === undefined ? undefined : plain(p.params) } }
+const item = (id, over = {}) => ({ id, type: 'question', status: 'open', position: 1, createdAt: 1, sessionId: 's-' + id, title: 'T ' + id, summary: 'x', payload: {}, ...over })
+const esc = (T) => T.overlayKey({ key: 'Escape', preventDefault() {}, target: {} })
+const Comp = function Comp() { return null }
+
+test('the panel state starts closed with no view', () => {
+  const { T } = load()
+  assert.deepEqual(panelOf(T), { open: false, view: undefined, params: undefined })
+})
+
+test('openPanel, closePanel and togglePanel move the state; toggle does nothing before a view was ever set', () => {
+  const { T } = load()
+  for (const n of ['registerPanelView', 'openPanel', 'closePanel', 'togglePanel', 'panelShown', 'PanelPane']) need(T, n)
+  T.togglePanel()
+  assert.deepEqual(panelOf(T), { open: false, view: undefined, params: undefined }, 'no view: nothing happens')
+  T.openPanel('x', { itemId: 'a' })
+  assert.deepEqual(panelOf(T), { open: true, view: 'x', params: { itemId: 'a' } })
+  T.closePanel()
+  assert.deepEqual(panelOf(T), { open: false, view: 'x', params: { itemId: 'a' } }, 'close keeps the view')
+  T.togglePanel()
+  assert.equal(T.state.panel.open, true)
+  T.togglePanel()
+  assert.equal(T.state.panel.open, false)
+})
+
+test('PanelPane renders the registered view with the params and its title', () => {
+  const { T } = load()
+  T.registerPanelView('x', { title: 'X', Component: Comp })
+  T.openPanel('x', { itemId: 'a' })
+  const tree = T.PanelPane()
+  assert.match(textOf(findAll(tree, (n) => /\brq-panel-h\b/.test(n.props?.className ?? ''))[0]), /X/)
+  const mounted = findAll(tree, (n) => n.type === Comp)
+  assert.equal(mounted.length, 1)
+  assert.deepEqual(plain(mounted[0].props.params), { itemId: 'a' })
+  assert.equal(tree.props['data-rq'], 'panel')
+})
+
+test('PanelPane: a title function gets the params; an unknown view says it is not available', () => {
+  const { T } = load()
+  T.registerPanelView('fn', { title: (p) => 'Changes of ' + p.itemId, Component: Comp })
+  T.openPanel('fn', { itemId: 'zed' })
+  assert.match(textOf(T.PanelPane()), /Changes of zed/)
+  T.openPanel('nope', { itemId: 'a' })
+  const tree = T.PanelPane()
+  assert.match(textOf(tree), /This view is not available/)
+  assert.equal(findAll(tree, (n) => n.type === Comp).length, 0)
+})
+
+test('Esc closes one layer per press: dialog, todo form, panel, Phone tab, overlay', () => {
+  const { T } = load()
+  T.state.snap = { snapshotId: 'e:1', open: [item('a')], resolved: [] }
+  T.set({ overlay: true, selected: 'a', dialog: { kind: 'hold', id: 'a', text: '' }, todoForm: { open: true, text: 'draft', workspaceId: '', sparc: false, busy: false }, showPhone: true, phoneFrom: 'waiting' })
+  T.openPanel('x', { itemId: 'a' })
+  esc(T)
+  assert.equal(T.state.dialog, null)
+  assert.equal(T.state.todoForm.open, true)
+  assert.equal(T.state.panel.open, true)
+  esc(T)
+  assert.equal(T.state.todoForm.open, false)
+  assert.equal(T.state.panel.open, true)
+  esc(T)
+  assert.equal(T.state.panel.open, false)
+  assert.equal(T.state.showPhone, true)
+  esc(T)
+  assert.equal(T.state.showPhone, false)
+  assert.equal(T.state.overlay, true)
+  esc(T)
+  assert.equal(T.state.overlay, false)
+})
+
+test('Esc leaves the overlay alone for a panel that is open but not shown for the selected card', () => {
+  const { T } = load()
+  T.state.snap = { snapshotId: 'e:1', open: [item('a'), item('b')], resolved: [] }
+  T.set({ overlay: true, selected: 'b' })
+  T.openPanel('x', { itemId: 'a' })
+  esc(T)
+  assert.equal(T.state.overlay, false, 'the panel is not on show, so Esc closes the overlay')
+})
+
+test('selectItem of another card closes the panel; of the current card keeps it; setOverlay(false) closes it', () => {
+  const { T } = load()
+  T.set({ selected: 'a' })
+  T.openPanel('x', { itemId: 'a' })
+  T.selectItem('a')
+  assert.equal(T.state.panel.open, true)
+  T.selectItem('b')
+  assert.equal(T.state.panel.open, false)
+  assert.equal(T.state.panel.view, 'x', 'the view is kept')
+  T.openPanel('x', { itemId: 'b' })
+  T.setOverlay(false)
+  assert.equal(T.state.panel.open, false)
+})
+
+test('panelShown: only when open and the selected card is the panel’s own', () => {
+  const { T } = load()
+  const st = (open, itemId) => ({ panel: { open, view: 'x', params: itemId ? { itemId } : undefined } })
+  assert.equal(T.panelShown(st(true, 'a'), { id: 'a' }), true)
+  assert.equal(!!T.panelShown(st(true, 'a'), { id: 'b' }), false)
+  assert.equal(!!T.panelShown(st(true, 'a'), undefined), false)
+  assert.equal(!!T.panelShown(st(false, 'a'), { id: 'a' }), false)
+  assert.equal(!!T.panelShown(st(true, undefined), { id: 'a' }), false)
+})
+
+test('Panel adds the third column only while the panel is shown for the selected card', () => {
+  const { T } = load()
+  T.registerPanelView('x', { title: 'X', Component: Comp })
+  T.state.snap = { snapshotId: 'e:1', open: [item('a')], resolved: [] }
+  T.set({ selected: 'a' })
+  const split = (tree) => findAll(tree, (n) => /\brq-split\b/.test(n.props?.className ?? ''))[0]
+  assert.doesNotMatch(split(T.Panel()).props.className, /rq-with-panel/)
+  assert.equal(findAll(T.Panel(), (n) => n.type === T.PanelPane).length, 0)
+  T.openPanel('x', { itemId: 'a' })
+  assert.match(split(T.Panel()).props.className, /rq-with-panel/)
+  assert.equal(findAll(T.Panel(), (n) => n.type === T.PanelPane).length, 1)
+})
+
+test('the Head shows the panel toggle only when a view is set', () => {
+  const { T } = load()
+  const toggles = () => findAll(T.Head({ snap: null }), (n) => n.props?.['data-rq'] === 'panel-toggle')
+  assert.equal(toggles().length, 0)
+  T.openPanel('x', { itemId: 'a' })
+  let btn = toggles()
+  assert.equal(btn.length, 1)
+  assert.equal(btn[0].props['aria-pressed'], true)
+  assert.equal(btn[0].props.onClick, T.togglePanel)
+  T.closePanel()
+  btn = toggles()
+  assert.equal(btn.length, 1)
+  assert.equal(btn[0].props['aria-pressed'], false)
+})
+
+test('CSS: three columns with the panel, and the panel replaces the detail pane on a narrow screen', () => {
+  const { T } = load()
+  assert.match(T.CSS, /\.rq-with-panel\{grid-template-columns:[^;}]+ [^;}]+ [^;}]+\}/)
+  const media = T.CSS.slice(T.CSS.indexOf('@media (max-width:820px)'))
+  assert.ok(media.includes('.rq-with-panel .rq-narrow{display:none}'))
+})

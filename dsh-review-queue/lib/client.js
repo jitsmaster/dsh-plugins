@@ -895,7 +895,7 @@ function imageFilesOf(data) {
 			snap: null, error: null, skew: 0, expanded: savedToggles.expanded, drafts: saved.drafts, replies: saved.replies, replyImages: {}, replyOpen: savedToggles.reply, busy: {}, errors: {},
 			selected: null, fresh: {}, hold: null, showResolved: false, showHeld: false, showPhone: false, showRules: false, dialog: null, phoneFrom: "waiting", rulesBusy: {}, rulesConfirm: null, rulesError: undefined, triageRules: undefined, triageRulesError: undefined, aiOpen: {}, resOpen: {}, lateOpen: savedToggles.late, filter: { type: "all", query: "", resolvedBy: "all", resolvedType: "all" }, overlay: storage.get(LS.overlay) === "1",
 			todoForm: loadTodoForm(), workspaces: null, efforts: null, followSessions: null, todoPick: {}, tipDeeper: {}, tipTopic: "", tipUse: { open: false, workspaceId: "" }, tipTicked: {},
-			resumeAll: null, scanNote: undefined, scanning: false,
+			resumeAll: null, scanNote: undefined, scanning: false, panel: { open: false, view: undefined, params: undefined },
 		};
 		const listeners = new Set();
 		let version = 0;
@@ -1009,7 +1009,15 @@ function imageFilesOf(data) {
 			set({ ...extra, fresh: rest });
 		}
 		/** Selects an item and clears its new mark. */
-		function selectItem(id) { clearFresh(id, { selected: id }); }
+		function selectItem(id) { clearFresh(id, { selected: id, panel: id === state.selected ? state.panel : { ...state.panel, open: false } }); } // the panel belongs to its card: another card closes it
+		// The right panel: one view at a time, picked by id from a registry (registerPanelView); it shows beside the selected card only.
+		const PANEL_VIEWS = {};
+		function registerPanelView(id, def) { PANEL_VIEWS[id] = def; }
+		function openPanel(view, params) { set({ panel: { open: true, view, params } }); }
+		function closePanel() { set({ panel: { ...state.panel, open: false } }); }
+		function togglePanel() { if (!state.panel.view) return; set({ panel: { ...state.panel, open: !state.panel.open } }); }
+		/** The panel is on show only while it is open and the selected card is the one it was opened for. */
+		function panelShown(st, sel) { return !!(st.panel.open && sel && st.panel.params && sel.id === st.panel.params.itemId); }
 		/** Takes a fresh snapshot into the store. */
 		function applySnapshot(body) {
 			trackFresh(body);
@@ -1746,7 +1754,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				set({ scanning: false, scanNote: res.ok ? (j.added ? "Found " + j.added + " paused session" + (j.added === 1 ? "" : "s") + "." : "No new paused sessions.") : errorText(res.status, j) });
 			} catch (e) { set({ scanning: false, scanNote: "Request failed: " + String((e && e.message) || e) }); }
 		}
-		function setOverlay(on) { if (!on) stopReading(); storage.set(LS.overlay, on ? "1" : "0"); set({ overlay: on, hold: on && state.snap ? holdOf() : null }); if (pollCtl) pollCtl.abort(); }
+		function setOverlay(on) { if (!on) stopReading(); storage.set(LS.overlay, on ? "1" : "0"); set({ overlay: on, hold: on && state.snap ? holdOf() : null, ...(on ? {} : { panel: { ...state.panel, open: false } }) }); if (pollCtl) pollCtl.abort(); }
 
 		// =====================================================================================
 		// Styles
@@ -1804,10 +1812,10 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			+ ".rq-tip-dw{display:flex;flex-direction:column;gap:10px;margin-top:10px;padding:0 4px}.rq-tip-d{margin:0;font-size:16px;line-height:1.5}.rq-btn.on{border-color:var(--rq-accent)!important}.rq-tip-actions{margin-top:10px}.rq-tip-use{margin-top:8px}.rq-tip-topicrow{margin-top:18px;align-items:flex-start}.rq-tip-topic{flex:1 1 220px;min-width:0}"
 			+ ".rq-tip-sv{display:flex;flex-direction:column;gap:6px;margin-top:8px;padding:8px 10px;border:1px solid var(--rq-border);border-radius:8px}.rq-tip-sv label{display:flex;gap:8px;align-items:flex-start;cursor:pointer}.rq-tip-sv a{color:var(--rq-accent)}.rq-tip-svw{word-break:break-word}"
 			+ ".rq-modal-back{position:fixed;inset:0;z-index:9990;background:#0009;display:flex;align-items:center;justify-content:center;padding:24px}.rq-modal{width:min(640px,100%);max-height:100%;border:1px solid var(--rq-border);border-radius:12px;background:var(--rq-base);overflow:hidden;display:flex;flex-direction:column;box-shadow:0 12px 40px #000a}.rq-ov-back{position:fixed;inset:0;z-index:9980;background:#0009;padding:54px 24px 24px;display:flex}.rq-ov{flex:1;min-width:0;border:1px solid var(--rq-border);border-radius:12px;background:var(--rq-base);overflow:hidden;display:flex;flex-direction:column}"
-			+ ".rq-split{flex:1;min-height:0;display:grid;grid-template-columns:minmax(260px,360px) 1fr}.rq-side{border-right:1px solid var(--rq-border);overflow:auto;padding:10px;display:flex;flex-direction:column;gap:4px}"
+			+ ".rq-split{flex:1;min-height:0;display:grid;grid-template-columns:minmax(260px,360px) 1fr}.rq-with-panel{grid-template-columns:minmax(260px,320px) minmax(320px,1fr) minmax(360px,1.3fr)}.rq-panel{min-width:0;min-height:0;display:flex;flex-direction:column;border-left:1px solid var(--rq-border);overflow:hidden}.rq-panel-h{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--rq-border)}.rq-panel>:last-child{flex:1;min-height:0;overflow:auto}.rq-side{border-right:1px solid var(--rq-border);overflow:auto;padding:10px;display:flex;flex-direction:column;gap:4px}"
 			+ ".rq-detail{overflow:auto;padding:16px 20px}.rq-row-i{display:flex;flex-direction:column;gap:2px;text-align:left;border:1px solid transparent!important;border-radius:8px;padding:8px 10px}"
 			+ ".rq-row-i{cursor:pointer}.rq-row-i:hover{background:var(--rq-hover)}.rq-row-i.sel,.rq-row-i[aria-selected=true]{background:var(--rq-hover);border-color:transparent!important}"
-			+ "@media (max-width:820px){.rq-split{display:block;overflow:auto}.rq-side{display:none}.rq-detail{display:none}.rq-split .rq-narrow{display:flex}}.rq-narrow{display:none;flex-direction:column;gap:12px;padding:12px}";
+			+ "@media (max-width:820px){.rq-split{display:block;overflow:auto}.rq-side{display:none}.rq-detail{display:none}.rq-split .rq-narrow{display:flex}.rq-with-panel .rq-narrow{display:none}.rq-with-panel .rq-panel{display:flex;border-left:0}}.rq-narrow{display:none;flex-direction:column;gap:12px;padding:12px}";
 
 		let styled = false;
 		function ensureStyle() {
@@ -2452,6 +2460,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		const aiOffTitle = "AI triage is switched off; click to open AI rules"; // kept out of Head: a test keeps the view names out of its source
 		/** The header: the title, the counts, + New todo and the close icon. Every view lives in the tabs under it (ViewTabs). */
 		function Head({ snap }) {
+			const st = useStore();
 			const { waiting: n, paused } = snapCounts(snap);
 			const sessions = sessionsText(snap && snap.sessions);
 			const aiChip = snap ? aiReportChip(snap.aiReport, snap.serverNow || Date.now()) : undefined;
@@ -2461,6 +2470,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				snap && snap.triage && snap.triage.enabled === false ? h("button", { type: "button", className: "rq-count", "data-ai-off": true, title: aiOffTitle, onClick: () => setView("rules") }, "AI off") : null,
 				aiChip ? h("button", { type: "button", className: "rq-count", "data-ai-report": true, title: aiChip.title, onClick: () => { set({ filter: { ...state.filter, type: "all", query: "", resolvedBy: "ai" } }); setView("resolved"); } }, aiChip.label) : null,
 				h("span", { className: "rq-grow" }),
+				st.panel.view ? h("button", { type: "button", className: "rq-btn", "data-rq": "panel-toggle", "aria-pressed": !!st.panel.open, title: "Show or hide the panel", onClick: togglePanel }, "Panel") : null,
 				h("button", { className: "rq-btn pri", title: "Start a new session and follow it from this list", onClick: openTodoForm }, "+ New todo"),
 				h("button", { type: "button", className: "rq-iconx", title: "Close (Esc)", "aria-label": "Close (Esc)", onClick: () => setOverlay(false) }, "✕"));
 		}
@@ -2621,6 +2631,16 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				h("h3", null, "Corrections the AI learned"), lessons.length ? lessons.map(lesson) : h("div", { className: "rq-empty" }, "No corrections learned yet."));
 		}
 
+		/** The right panel: a title bar with a close button over the registered view, which gets the params the panel was opened with. Hook-free, so a test can render it. */
+		function PanelPane() {
+			const st = useStore();
+			const def = PANEL_VIEWS[st.panel.view];
+			const title = def ? (typeof def.title === "function" ? def.title(st.panel.params) : def.title) : "";
+			return h("aside", { className: "rq-panel", "data-rq": "panel", "aria-label": title || "Panel" },
+				h("div", { className: "rq-panel-h" }, h("strong", { className: "rq-grow rq-title" }, title), h("button", { className: "rq-btn", "aria-label": "Close panel", onClick: closePanel }, "✕")),
+				def ? h(def.Component, { params: st.panel.params }) : h("div", { className: "rq-empty" }, "This view is not available"));
+		}
+
 		function Panel() {
 			const st = useStore();
 			const snap = st.snap;
@@ -2628,6 +2648,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const listed = view === "waiting" || view === "held"; // the other views draw no list: nothing of it is built
 			const open = listed ? visibleOpen() : NO_ITEMS;
 			const sel = listed ? currentItem() : undefined;
+			const withPanel = panelShown(st, sel);
 			const none = st.showHeld ? "No session is on hold." : snap && snap.open.some((i) => i.type !== "onhold") ? "Nothing matches this filter." : "Nothing waiting on you.";
 			const banner = st.error ? h("div", { className: "rq-banner" }, st.error) : null;
 			// With no open item at all the tip shows in the right panel (the detail pane, empty then); the left list keeps only the message.
@@ -2639,9 +2660,10 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const list = !listed ? null : open.length ? groupedList(groupsMod, open, snap ? snap.resolved : [], Date.now(), (it) => h(Card, { key: it.id, item: it })) : snap ? empty : h("div", { className: "rq-empty" }, "Loading…");
 			return h("div", { className: "rq rq-ov", "data-rq": "overlay", role: "dialog", "aria-label": "Coding Boss Review Queue" }, h(Head, { snap }), noticeBanner(snap), banner, h(TodoForm), h(ViewTabs, { snap }), h(SubTabs, { snap }), h(PausedStrip, { snap }), h(ResumeAllBar),
 				view === "phone" ? h("div", { className: "rq-body", ...vpanel("phone") }, h(PhoneHost)) : view === "rules" ? h(RulesView) : view === "resolved" ? h("div", { className: "rq-body", ...vpanel("resolved") }, h(ResolvedList, { items: snap ? snap.resolved : [] }))
-					: h("div", { className: "rq-split", ...vpanel(view) },
+					: h("div", { className: "rq-split" + (withPanel ? " rq-with-panel" : ""), ...vpanel(view) },
 						h("div", Object.assign({ className: "rq-side" }, open.length ? { role: "listbox", "aria-label": view === "held" ? "Held sessions" : "Waiting items" } : {}), st.hold && newCount() > 0 ? h("button", { type: "button", className: "rq-btn", "data-new-strip": "1", onClick: releaseHold }, newCount() + " new") : null, open.length ? groupedList(groupsMod, open, snap ? snap.resolved : [], Date.now(), (it) => h(SideRow, { key: it.id, it, selected: !!sel && sel.id === it.id })) : emptySide),
 						h("div", { className: "rq-detail", key: sel ? sel.id : "none" }, sel ? h(Card, { key: sel.id, item: sel, forceFull: true, selected: false }) : tip ? h("div", { className: "rq-tipwrap" }, tip) : null),
+						withPanel ? h(PanelPane) : null,
 						h("div", { className: "rq-narrow" }, list)),
 				view === "resolved" || view === "rules" || view === "phone" ? null : h("div", { className: "rq-hint" }, "j / k or ↑ ↓ move · r read aloud · e reviewed · Shift+A approve · Shift+D deny · Enter sends when all questions are answered · Esc or Ctrl+Alt+L close"),
 				h(DialogHost));
@@ -2657,9 +2679,9 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			}, [st.overlay]);
 			return st.overlay ? h("div", { className: "rq rq-ov-back", onMouseDown: (e) => { if (e.target === e.currentTarget) setOverlay(false); } }, h(Panel)) : null;
 		}
-		/** The keys of the open overlay. Esc closes an open dialog first, then the todo form; on the Phone tab it goes back to the tab you came from (so a pairing in progress is not lost); elsewhere it closes the overlay; the list keys (j / k / arrows, r, e, Shift+A, Shift+D) only act on the list views and never under a dialog. */
+		/** The keys of the open overlay. Esc closes an open dialog first, then the todo form, then the right panel; on the Phone tab it goes back to the tab you came from (so a pairing in progress is not lost); elsewhere it closes the overlay; the list keys (j / k / arrows, r, e, Shift+A, Shift+D) only act on the list views and never under a dialog. */
 		function overlayKey(e) {
-			if (e.key === "Escape") { if (state.dialog) dismissDialog(); else if (state.todoForm.open) closeTodoForm(); else if (state.showPhone) setView(state.phoneFrom || "waiting"); else setOverlay(false); return; }
+			if (e.key === "Escape") { if (state.dialog) dismissDialog(); else if (state.todoForm.open) closeTodoForm(); else if (panelShown(state, currentItem())) closePanel(); else if (state.showPhone) setView(state.phoneFrom || "waiting"); else setOverlay(false); return; }
 			if (state.dialog) return;
 			if (state.showResolved || state.showPhone || state.showRules) return;
 			const action = keyAction(e);
@@ -2737,6 +2759,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		Object.assign(exports.__test, { patchForm, openTodoForm, closeTodoForm, installDraftFlush, canTune, nextFormAfterTune, tuneTodo, undoTune, setTuneAnswer, applyTuneAnswers, skipTuneQuestions, revealSessionRow, setHostOpen: (fn) => { hostApi.openSession = fn; }, setHostSidebar: (fn) => { hostApi.sidebar = fn; }, openGitTab, viewChanges, canViewChanges, imageFilesOf, addImages, removeImage, clearImages, TodoForm, loadEfforts });
 		Object.assign(exports.__test, { hotkeyAction, installHotkey, act, errorText, openSession, resolvedOpenAction, isButtonClick, Panel, PhoneHost, loadPhonePanel, viewOf, setView, nextTabId, openDialog, closeDialog, overlayKey, setPhoneImporter: (fn) => { phoneImporter = fn; phonePanel = undefined; } });
 		Object.assign(exports.__test, { loadGitView });
+		Object.assign(exports.__test, { registerPanelView, openPanel, closePanel, togglePanel, panelShown, PanelPane, Head });
 		return module.exports;
 	}
 });
