@@ -2688,6 +2688,11 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 
 		const inject = ["slots", "uiWorkspace"];
 
+		/** git-view's client exports (DiffPanel), or undefined when that plugin is not installed: a missing package makes require throw at call time, so this is read when needed, never at load. */
+		function loadGitView() {
+			try { const m = require("dsh-git-view/client"); return m && typeof m.DiffPanel === "function" ? m : undefined; } catch (_e) { return undefined; }
+		}
+
 		function mountOverlayRoot() {
 			if (typeof document === "undefined") return () => {};
 			let RootApi;
@@ -2731,6 +2736,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		Object.assign(exports.__test, { resolvedSessionLine, raisedText, resolvedBody, hasResolvedBody, ResolvedBody, mdNodes, Md, CompletedBody, PermissionBody, ResolvedCard, actionTokens, plainAction, actionNodes });
 		Object.assign(exports.__test, { patchForm, openTodoForm, closeTodoForm, installDraftFlush, canTune, nextFormAfterTune, tuneTodo, undoTune, setTuneAnswer, applyTuneAnswers, skipTuneQuestions, revealSessionRow, setHostOpen: (fn) => { hostApi.openSession = fn; }, setHostSidebar: (fn) => { hostApi.sidebar = fn; }, openGitTab, viewChanges, canViewChanges, imageFilesOf, addImages, removeImage, clearImages, TodoForm, loadEfforts });
 		Object.assign(exports.__test, { hotkeyAction, installHotkey, act, errorText, openSession, resolvedOpenAction, isButtonClick, Panel, PhoneHost, loadPhonePanel, viewOf, setView, nextTabId, openDialog, closeDialog, overlayKey, setPhoneImporter: (fn) => { phoneImporter = fn; phonePanel = undefined; } });
+		Object.assign(exports.__test, { loadGitView });
 		return module.exports;
 	}
 });
