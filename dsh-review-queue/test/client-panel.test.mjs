@@ -55,10 +55,10 @@ test('PanelPane: a title function gets the params; an unknown view says it is no
   assert.equal(findAll(tree, (n) => n.type === Comp).length, 0)
 })
 
-test('Esc closes one layer per press: dialog, todo form, panel, Phone tab, overlay', () => {
+test('Esc closes one layer per press: dialog, todo form, panel, overlay', () => {
   const { T } = load()
   T.state.snap = { snapshotId: 'e:1', open: [item('a')], resolved: [] }
-  T.set({ overlay: true, selected: 'a', dialog: { kind: 'hold', id: 'a', text: '' }, todoForm: { open: true, text: 'draft', workspaceId: '', sparc: false, busy: false }, showPhone: true, phoneFrom: 'waiting' })
+  T.set({ overlay: true, selected: 'a', dialog: { kind: 'hold', id: 'a', text: '' }, todoForm: { open: true, text: 'draft', workspaceId: '', sparc: false, busy: false } })
   T.openPanel('x', { itemId: 'a' })
   esc(T)
   assert.equal(T.state.dialog, null)
@@ -69,14 +69,36 @@ test('Esc closes one layer per press: dialog, todo form, panel, Phone tab, overl
   assert.equal(T.state.panel.open, true)
   esc(T)
   assert.equal(T.state.panel.open, false)
-  assert.equal(T.state.showPhone, true)
-  esc(T)
-  assert.equal(T.state.showPhone, false)
   assert.equal(T.state.overlay, true)
   esc(T)
   assert.equal(T.state.overlay, false)
 })
 
+test('Esc on the Phone tab ignores a panel that is not drawn there: it goes back to the previous tab first', () => {
+  const { T } = load()
+  T.state.snap = { snapshotId: 'e:1', open: [item('a')], resolved: [] }
+  T.set({ overlay: true, selected: 'a', showPhone: true, phoneFrom: 'waiting' })
+  T.openPanel('x', { itemId: 'a' })
+  esc(T)
+  assert.equal(T.state.showPhone, false, 'the first Esc leaves the Phone tab')
+  assert.equal(T.state.panel.open, true, 'the invisible panel was not consumed')
+  assert.equal(T.state.overlay, true)
+  esc(T)
+  assert.equal(T.state.panel.open, false, 'back on the list the panel is shown, so Esc closes it')
+  assert.equal(T.state.overlay, true)
+})
+
+test('Esc on the Rules and Resolved tabs does not consume a panel that is not drawn there', () => {
+  for (const flag of ['showRules', 'showResolved']) {
+    const { T } = load()
+    T.state.snap = { snapshotId: 'e:1', open: [item('a')], resolved: [] }
+    T.set({ overlay: true, selected: 'a', [flag]: true })
+    T.openPanel('x', { itemId: 'a' })
+    esc(T)
+    assert.equal(T.state.overlay, false, flag + ': Esc closes the overlay')
+    assert.equal(T.state.panel.open, false, 'setOverlay(false) closes the panel')
+  }
+})
 test('Esc leaves the overlay alone for a panel that is open but not shown for the selected card', () => {
   const { T } = load()
   T.state.snap = { snapshotId: 'e:1', open: [item('a'), item('b')], resolved: [] }
@@ -98,6 +120,19 @@ test('selectItem of another card closes the panel; of the current card keeps it;
   T.openPanel('x', { itemId: 'b' })
   T.setOverlay(false)
   assert.equal(T.state.panel.open, false)
+})
+
+test('selectItem of the displayed card keeps the panel when nothing is selected yet (the first card shows through the fallback)', () => {
+  const { T } = load()
+  T.state.snap = { snapshotId: 'e:1', open: [item('a'), item('b')], resolved: [] }
+  T.set({ selected: null })
+  assert.equal(T.state.selected, null)
+  assert.equal(T.visibleOpen()[0].id, 'a', 'a is displayed through the open[0] fallback')
+  T.openPanel('x', { itemId: 'a' })
+  T.selectItem('a')
+  assert.equal(T.state.panel.open, true, 're-selecting the displayed card keeps its panel')
+  T.selectItem('b')
+  assert.equal(T.state.panel.open, false, 'another card still closes it')
 })
 
 test('panelShown: only when open and the selected card is the panel’s own', () => {

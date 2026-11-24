@@ -1009,7 +1009,7 @@ function imageFilesOf(data) {
 			set({ ...extra, fresh: rest });
 		}
 		/** Selects an item and clears its new mark. */
-		function selectItem(id) { clearFresh(id, { selected: id, panel: id === state.selected ? state.panel : { ...state.panel, open: false } }); } // the panel belongs to its card: another card closes it
+		function selectItem(id) { clearFresh(id, { selected: id, panel: state.panel.params && id === state.panel.params.itemId ? state.panel : { ...state.panel, open: false } }); } // the panel belongs to its card: another card closes it (re-selecting the displayed card, even through the open[0] fallback, keeps it)
 		// The right panel: one view at a time, picked by id from a registry (registerPanelView); it shows beside the selected card only.
 		const PANEL_VIEWS = {};
 		function registerPanelView(id, def) { PANEL_VIEWS[id] = def; }
@@ -1018,6 +1018,8 @@ function imageFilesOf(data) {
 		function togglePanel() { if (!state.panel.view) return; set({ panel: { ...state.panel, open: !state.panel.open } }); }
 		/** The panel is on show only while it is open and the selected card is the one it was opened for. */
 		function panelShown(st, sel) { return !!(st.panel.open && sel && st.panel.params && sel.id === st.panel.params.itemId); }
+		/** Whether the panel is drawn right now: Panel() builds the selected card, and so the panel, on the waiting and held views only. */
+		function panelOnShow() { const v = viewOf(state); return (v === "waiting" || v === "held") && panelShown(state, currentItem()); }
 		/** Takes a fresh snapshot into the store. */
 		function applySnapshot(body) {
 			trackFresh(body);
@@ -2681,7 +2683,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		}
 		/** The keys of the open overlay. Esc closes an open dialog first, then the todo form, then the right panel; on the Phone tab it goes back to the tab you came from (so a pairing in progress is not lost); elsewhere it closes the overlay; the list keys (j / k / arrows, r, e, Shift+A, Shift+D) only act on the list views and never under a dialog. */
 		function overlayKey(e) {
-			if (e.key === "Escape") { if (state.dialog) dismissDialog(); else if (state.todoForm.open) closeTodoForm(); else if (panelShown(state, currentItem())) closePanel(); else if (state.showPhone) setView(state.phoneFrom || "waiting"); else setOverlay(false); return; }
+			if (e.key === "Escape") { if (state.dialog) dismissDialog(); else if (state.todoForm.open) closeTodoForm(); else if (panelOnShow()) closePanel(); else if (state.showPhone) setView(state.phoneFrom || "waiting"); else setOverlay(false); return; }
 			if (state.dialog) return;
 			if (state.showResolved || state.showPhone || state.showRules) return;
 			const action = keyAction(e);
