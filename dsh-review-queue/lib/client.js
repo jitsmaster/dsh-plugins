@@ -299,6 +299,35 @@ window.__ModuleLoader__.load({
 		/** An item that stands for a session (everything but the pinned sign-in card). */
 		const isSessionItem = (item) => !isLimitSigninItem(item);
 		/** Heading of a card: the task title, else the session title. */
+		/** All the text of a question or permission card (headers, questions, option labels and descriptions; summary, detail, tool name, reason); "" for every other type. */
+		function cardText(item) {
+			if (!item) return "";
+			const p = item.payload || {};
+			if (item.type === "question") return (p.questions || []).flatMap((q) => [q.header, q.question, ...(q.options || []).flatMap((o) => [o.label, o.description])]).filter((s) => typeof s === "string" && s).join("\n");
+			if (item.type === "permission") return [p.summary, p.detail, p.toolName, p.reason].filter((s) => typeof s === "string" && s).join("\n");
+			return "";
+		}
+		/** A question or permission card of a session that talks about a commit: its detail card lists the changed files. */
+		const isCommitCard = (item) => !!item && (item.type === "question" || item.type === "permission") && !!item.sessionId && /\bcommit\b/i.test(cardText(item));
+		/** The changed files of a git-view snapshot body as { files, more, total } (files capped, sorted by path), or undefined when the snapshot is not usable or has no files. */
+		function changeLinks(snap, cap = 20) {
+			if (!snap || !snap.ok || !snap.status || !snap.status.ok) return undefined;
+			const s = snap.status;
+			const byPath = new Map();
+			for (const [list, tracked] of [[s.conflicts, true], [s.staged, true], [s.changes, true], [s.untracked, false]]) {
+				for (const e of Array.isArray(list) ? list : []) {
+					if (!e || typeof e.path !== "string" || !e.path) continue;
+					let r = byPath.get(e.path);
+					if (!r) { r = { path: e.path, status: "", scope: "untracked", added: 0, deleted: 0 }; byPath.set(e.path, r); }
+					if (tracked) { r.scope = "all"; if (!r.status && e.status) r.status = e.status; }
+					if (e.stats) { r.added += Number(e.stats.added) || 0; r.deleted += Number(e.stats.deleted) || 0; }
+				}
+			}
+			const all = [...byPath.values()].map((r) => ({ ...r, status: r.status || "A" })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+			if (!all.length) return undefined;
+			const files = all.slice(0, cap);
+			return { files, more: all.length - files.length, total: all.length };
+		}
 		const cardTitle = (item) => (isLimitSigninItem(item) ? "Session limit reached" : plainAction(item && (item.title || (isFollowUp(item) ? followUpTitle(item) : item.sessionTitle))) || "Untitled");
 
 		/** Id of the item to select once `id` leaves the list: the next one, else the previous one. */
@@ -895,7 +924,7 @@ function imageFilesOf(data) {
 			snap: null, error: null, skew: 0, expanded: savedToggles.expanded, drafts: saved.drafts, replies: saved.replies, replyImages: {}, replyOpen: savedToggles.reply, busy: {}, errors: {},
 			selected: null, fresh: {}, hold: null, showResolved: false, showHeld: false, showPhone: false, showRules: false, dialog: null, phoneFrom: "waiting", rulesBusy: {}, rulesConfirm: null, rulesError: undefined, triageRules: undefined, triageRulesError: undefined, aiOpen: {}, resOpen: {}, lateOpen: savedToggles.late, filter: { type: "all", query: "", resolvedBy: "all", resolvedType: "all" }, overlay: storage.get(LS.overlay) === "1",
 			todoForm: loadTodoForm(), workspaces: null, efforts: null, followSessions: null, todoPick: {}, tipDeeper: {}, tipTopic: "", tipUse: { open: false, workspaceId: "" }, tipTicked: {},
-			resumeAll: null, scanNote: undefined, scanning: false, panel: { open: false, view: undefined, params: undefined },
+			resumeAll: null, scanNote: undefined, scanning: false, panel: { open: false, view: undefined, params: undefined }, changes: {},
 		};
 		const listeners = new Set();
 		let version = 0;
@@ -1817,7 +1846,8 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			+ ".rq-split{flex:1;min-height:0;display:grid;grid-template-columns:minmax(260px,360px) 1fr}.rq-with-panel{grid-template-columns:minmax(260px,320px) minmax(320px,1fr) minmax(360px,1.3fr)}.rq-panel{min-width:0;min-height:0;display:flex;flex-direction:column;border-left:1px solid var(--rq-border);overflow:hidden}.rq-panel-h{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--rq-border)}.rq-panel>:last-child{flex:1;min-height:0;overflow:auto}.rq-side{border-right:1px solid var(--rq-border);overflow:auto;padding:10px;display:flex;flex-direction:column;gap:4px}"
 			+ ".rq-detail{overflow:auto;padding:16px 20px}.rq-row-i{display:flex;flex-direction:column;gap:2px;text-align:left;border:1px solid transparent!important;border-radius:8px;padding:8px 10px}"
 			+ ".rq-row-i{cursor:pointer}.rq-row-i:hover{background:var(--rq-hover)}.rq-row-i.sel,.rq-row-i[aria-selected=true]{background:var(--rq-hover);border-color:transparent!important}"
-			+ "@media (max-width:820px){.rq-split{display:block;overflow:auto}.rq-side{display:none}.rq-detail{display:none}.rq-split .rq-narrow{display:flex}.rq-with-panel .rq-narrow{display:none}.rq-with-panel .rq-panel{display:flex;border-left:0}}.rq-narrow{display:none;flex-direction:column;gap:12px;padding:12px}";
+			+ "@media (max-width:820px){.rq-split{display:block;overflow:auto}.rq-side{display:none}.rq-detail{display:none}.rq-split .rq-narrow{display:flex}.rq-with-panel .rq-narrow{display:none}.rq-with-panel .rq-panel{display:flex;border-left:0}}.rq-narrow{display:none;flex-direction:column;gap:12px;padding:12px}"
+			+ ".rq-changes{display:flex;flex-direction:column;align-items:flex-start;gap:2px;margin:8px 0}.rq-file{font-family:ui-monospace,Consolas,monospace}";
 
 		let styled = false;
 		function ensureStyle() {
@@ -2115,6 +2145,44 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 					h(HoldButton, { item })));
 		}
 
+		/** Loads the changed files of a commit card's session from git-view's snapshot into state.changes[item.id]. Quiet: a busy answer (429), an error or an unreadable body leaves everything as it was. Paths come only from the snapshot, the session only from item.sessionId. */
+		async function loadChanges(item, opts) {
+			if (!isCommitCard(item) || !loadGitView()) return;
+			const doFetch = (opts && opts.fetchImpl) || fetch;
+			let body;
+			try {
+				const res = await doFetch("/git-view/v1/snapshot?session=" + encodeURIComponent(item.sessionId), { credentials: "same-origin" });
+				if (!res || !res.ok) return;
+				body = await res.json();
+			} catch (_e) { return; }
+			const links = changeLinks(body);
+			if (links) set({ changes: { ...state.changes, [item.id]: links } });
+			else if (item.id in state.changes) { const next = { ...state.changes }; delete next[item.id]; set({ changes: next }); }
+		}
+
+		/** "Changes (n files)" of a commit card: one link per changed file (capped), each opens that file's diff in the right panel. Loads once per card. */
+		function ChangesRow({ item }) {
+			const st = useStore();
+			useEffect(() => { loadChanges(item); }, [item.id]);
+			const c = st.changes[item.id];
+			if (!c) return null;
+			return h("div", { className: "rq-changes", "data-changes": item.id },
+				h("div", { className: "rq-sub" }, "Changes (" + c.total + " file" + (c.total === 1 ? "" : "s") + ")"),
+				c.files.map((f) => h("button", { key: f.path, type: "button", className: "rq-link rq-file", title: f.path, onClick: () => openPanel("diff", { sessionId: item.sessionId, itemId: item.id, path: f.path, scope: f.scope, status: f.status, files: c.files }) }, baseName(f.path) + " +" + f.added + " −" + f.deleted)),
+				c.more > 0 ? h("div", { className: "rq-sub" }, "and " + c.more + " more") : null);
+		}
+
+		/** The "diff" view of the right panel: a switcher over the changed files above git-view's DiffPanel (split mode). Without git-view it says so. */
+		function DiffPanelView({ params }) {
+			const gv = loadGitView();
+			if (!gv) return h("div", { className: "rq-empty" }, "This view is not available");
+			const p = params || {};
+			return h("div", { className: "rq-diffview" },
+				(p.files || []).length ? h("div", { className: "rq-row", style: { flexWrap: "wrap", padding: "6px 12px" } }, p.files.map((f) => h("button", { key: f.path, type: "button", className: "rq-link rq-file", title: f.path, "aria-pressed": f.path === p.path, style: f.path === p.path ? { color: "var(--rq-fg)", fontWeight: 600 } : undefined, onClick: () => openPanel("diff", { ...p, path: f.path, scope: f.scope, status: f.status }) }, baseName(f.path)))) : null,
+				h(gv.DiffPanel, { key: p.path, sessionId: p.sessionId, scope: p.scope, path: p.path, status: p.status, diffMode: "split", onBack: closePanel }));
+		}
+		registerPanelView("diff", { title: (p) => (p && p.path ? p.path : "Diff"), Component: DiffPanelView });
+
 		function Card({ item, forceFull, selected, onSelect }) {
 			const st = useStore();
 			const now = useNow(item.type === "question" && !!item.expiresAt);
@@ -2139,6 +2207,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				mergedNote(item) ? h("div", { className: "rq-sub", "data-merged": item.id }, mergedNote(item)) : null,
 				triageNote(item) ? h("div", { className: "rq-sub rq-ai", "data-ai-note": item.id }, triageNote(item)) : null,
 				h(Body, { item, full }),
+				forceFull && isCommitCard(item) ? h(ChangesRow, { item }) : null,
 				st.errors[item.id] ? h("div", { className: "rq-err" }, st.errors[item.id]) : null,
 				h("div", { className: "rq-row" },
 					h("button", { className: "rq-btn rq-play", disabled: st.busy[item.id], title: reading ? "Stop reading" : "Read the whole message aloud", "aria-pressed": reading, onClick: () => (reading ? act("/v1/stop", {}, item.id) : act("/v1/read", { id: item.id }, item.id)) }, reading ? "■ Stop reading" : "▶ Read aloud"),
@@ -2762,6 +2831,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		Object.assign(exports.__test, { hotkeyAction, installHotkey, act, errorText, openSession, resolvedOpenAction, isButtonClick, Panel, PhoneHost, loadPhonePanel, viewOf, setView, nextTabId, openDialog, closeDialog, overlayKey, setPhoneImporter: (fn) => { phoneImporter = fn; phonePanel = undefined; } });
 		Object.assign(exports.__test, { loadGitView });
 		Object.assign(exports.__test, { registerPanelView, openPanel, closePanel, togglePanel, panelShown, PanelPane, Head });
+		Object.assign(exports.__test, { cardText, isCommitCard, changeLinks, loadChanges, ChangesRow, DiffPanelView });
 		return module.exports;
 	}
 });
