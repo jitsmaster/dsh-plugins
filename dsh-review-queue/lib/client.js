@@ -2713,13 +2713,18 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				h("h3", null, "Corrections the AI learned"), lessons.length ? lessons.map(lesson) : h("div", { className: "rq-empty" }, "No corrections learned yet."));
 		}
 
+		/** The icon of the panel's full-screen toggle: arrows pointing inward (shrink) while full, outward (expand) otherwise. */
+		function fullIcon(full) {
+			return h("svg", { "data-icon": full ? "shrink" : "expand", width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true", style: { display: "block" } },
+				h("path", { d: full ? "M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" : "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" }));
+		}
 		/** The right panel: a title bar with a close button over the registered view, which gets the params the panel was opened with. Hook-free, so a test can render it. */
 		function PanelPane() {
 			const st = useStore();
 			const def = PANEL_VIEWS[st.panel.view];
 			const title = def ? (typeof def.title === "function" ? def.title(st.panel.params) : def.title) : "";
 			return h("aside", { className: "rq-panel" + (st.panel.full ? " full" : ""), "data-rq": "panel", "aria-label": title || "Panel" },
-				h("div", { className: "rq-panel-h" }, h("strong", { className: "rq-grow rq-title" }, title), h("button", { className: "rq-btn", "data-rq": "panel-full", "aria-pressed": !!st.panel.full, "aria-label": st.panel.full ? "Exit full screen" : "Full screen", title: st.panel.full ? "Exit full screen (Esc)" : "Show the diff full screen", onClick: togglePanelFull }, st.panel.full ? "⤡" : "⤢"), h("button", { className: "rq-btn", "aria-label": "Close panel", onClick: closePanel }, "✕")),
+				h("div", { className: "rq-panel-h" }, h("strong", { className: "rq-grow rq-title" }, title), h("button", { className: "rq-btn", "aria-label": "Close panel", onClick: closePanel }, "✕"), h("button", { className: "rq-btn", "data-rq": "panel-full", "aria-pressed": !!st.panel.full, "aria-label": st.panel.full ? "Exit full screen" : "Full screen", title: st.panel.full ? "Exit full screen (Esc)" : "Show the diff full screen", onClick: togglePanelFull }, fullIcon(!!st.panel.full))),
 				def ? h(def.Component, { params: st.panel.params }) : h("div", { className: "rq-empty" }, "This view is not available"));
 		}
 

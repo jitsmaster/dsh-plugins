@@ -240,3 +240,16 @@ test('CSS: the full-screen panel and the narrow pop-up keep the overlay margins,
   assert.match(media, /\.rq-with-panel \.rq-panel\{position:fixed;inset:54px 24px 24px;/)
   assert.doesNotMatch(media, /\.rq-with-panel \.rq-panel\{[^}]*inset:0/)
 })
+test('the full-screen toggle is the last (top-right) header button and draws a shrink icon when full, an expand icon otherwise', () => {
+  const { T } = load()
+  T.registerPanelView('x', { title: 'X', Component: Comp })
+  T.openPanel('x', { itemId: 'a' })
+  const last = (tree) => { const kids = findAll(tree, (n) => /\brq-panel-h\b/.test(n.props?.className ?? ''))[0].children; return kids[kids.length - 1] }
+  let btn = last(T.PanelPane())
+  assert.equal(btn.props['data-rq'], 'panel-full', 'the toggle is the rightmost control')
+  assert.equal(findAll(btn, (n) => n.type === 'svg')[0].props['data-icon'], 'expand')
+  T.togglePanelFull()
+  btn = last(T.PanelPane())
+  assert.equal(findAll(btn, (n) => n.type === 'svg')[0].props['data-icon'], 'shrink')
+  assert.doesNotMatch(textOf(btn), /[⤡⤢]/, 'no text glyph, an svg icon')
+})
