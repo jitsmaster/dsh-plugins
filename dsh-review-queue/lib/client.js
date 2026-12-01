@@ -2189,7 +2189,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const p = params || {};
 			return h("div", { className: "rq-diffview" },
 				(p.files || []).length ? h("div", { className: "rq-row", style: { flexWrap: "wrap", padding: "6px 12px" } }, p.files.map((f) => h("button", { key: f.path, type: "button", className: "rq-link rq-file", title: f.path, "aria-pressed": f.path === p.path, style: f.path === p.path ? { color: "var(--rq-fg)", fontWeight: 600 } : undefined, onClick: () => openPanel("diff", { ...p, path: f.path, scope: f.scope, status: f.status }) }, baseName(f.path)))) : null,
-				h(gv.DiffPanel, { key: p.path, sessionId: p.sessionId, scope: p.scope, path: p.path, status: p.status, diffMode: "split", onBack: closePanel }));
+				h(gv.DiffPanel, { sessionId: p.sessionId, scope: p.scope, path: p.path, status: p.status, diffMode: "split", onBack: closePanel }));
 		}
 		registerPanelView("diff", { title: (p) => (p && p.path ? p.path : "Diff"), Component: DiffPanelView });
 
