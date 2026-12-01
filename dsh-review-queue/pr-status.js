@@ -76,3 +76,28 @@ export function buildDigest(rows) {
   const hash = ordered.map((r) => [r.prId, r.state, [...(r.flags ?? [])].sort().join('+')].join(':')).join('|')
   return { rows: ordered, needsYou: ordered.filter((r) => r.needsYou).length, stale: ordered.filter((r) => r.stale).length, hash }
 }
+
+const ADO_ORG = 'https://dev.azure.com/ingeniuxdev'
+const SAFE_SEGMENT = /^[0-9A-Za-z-]{1,64}$/
+const FINAL_STATUS = new Set(['completed', 'abandoned'])
+
+export async function fetchPrInfo(prId, { env = process.env, fetchImpl = globalThis.fetch, log = () => {}, timeoutMs = 10_000 } = {}) {
+  const pat = env?.AZURE_DEVOPS_EXT_PAT
+  if (!pat || !/^\d{1,9}$/.test(String(prId))) return undefined
+  const b64 = Buffer.from(':' + pat).toString('base64')
+  const scrub = (v) => String(v?.message ?? v).split(pat).join('***').split(b64).join('***').replace(/\s+/g, ' ').slice(0, 200)
+  const get = async (url) => {
+    const res = await fetchImpl(url, { headers: { Authorization: 'Basic ' + b64, Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) })
+    if (res.status === 404) return null
+    if (!res.ok) throw new Error('HTTP ' + res.status)
+    return res.json()
+  }
+  try {
+    const pr = await get(`${ADO_ORG}/_apis/git/pullrequests/${prId}?api-version=7.1`)
+    if (!pr || FINAL_STATUS.has(pr.status)) return { missing: true }
+    const repo = pr.repository?.id; const project = pr.repository?.project?.id
+    if (!SAFE_SEGMENT.test(String(repo)) || !SAFE_SEGMENT.test(String(project))) { log('pr-status: PR ' + prId + ' has an unusable repository id'); return undefined }
+    const data = await get(`${ADO_ORG}/${project}/_apis/git/repositories/${repo}/pullrequests/${prId}/threads?api-version=7.1`)
+    return { pr, threads: Array.isArray(data?.value) ? data.value : [], selfId: pr.createdBy?.id }
+  } catch (error) { log('pr-status: PR ' + prId + ' read failed: ' + scrub(error)); return undefined }
+}
