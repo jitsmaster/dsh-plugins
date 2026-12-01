@@ -298,6 +298,35 @@ window.__ModuleLoader__.load({
 		const isLimitSigninItem = (item) => !!(item && item.type === "paused" && item.payload && Array.isArray(item.payload.kinds) && item.payload.kinds.indexOf("limit-signin") >= 0);
 		/** An item that stands for a session (everything but the pinned sign-in card). */
 		const isSessionItem = (item) => !isLimitSigninItem(item);
+		/** All the text of a question or permission card (headers, questions, option labels and descriptions; summary, detail, tool name, reason); "" for every other type. */
+		function cardText(item) {
+			if (!item) return "";
+			const p = item.payload || {};
+			if (item.type === "question") return (p.questions || []).flatMap((q) => [q.header, q.question, ...(q.options || []).flatMap((o) => [o.label, o.description])]).filter((s) => typeof s === "string" && s).join("\n");
+			if (item.type === "permission") return [p.summary, p.detail, p.toolName, p.reason].filter((s) => typeof s === "string" && s).join("\n");
+			return "";
+		}
+		/** A question or permission card of a session that talks about a commit: its detail card lists the changed files. */
+		const isCommitCard = (item) => !!item && (item.type === "question" || item.type === "permission") && !!item.sessionId && /\bcommit\b/i.test(cardText(item));
+		/** The changed files of a git-view snapshot body as { files, more, total } (files capped, sorted by path), or undefined when the snapshot is not usable or has no files. */
+		function changeLinks(snap, cap = 20) {
+			if (!snap || !snap.ok || !snap.status || !snap.status.ok) return undefined;
+			const s = snap.status;
+			const byPath = new Map();
+			for (const [list, tracked] of [[s.conflicts, true], [s.staged, true], [s.changes, true], [s.untracked, false]]) {
+				for (const e of Array.isArray(list) ? list : []) {
+					if (!e || typeof e.path !== "string" || !e.path) continue;
+					let r = byPath.get(e.path);
+					if (!r) { r = { path: e.path, status: "", scope: "untracked", added: 0, deleted: 0 }; byPath.set(e.path, r); }
+					if (tracked) { r.scope = "all"; if (!r.status && e.status) r.status = e.status; }
+					if (e.stats) { r.added += Number(e.stats.added) || 0; r.deleted += Number(e.stats.deleted) || 0; }
+				}
+			}
+			const all = [...byPath.values()].map((r) => ({ ...r, status: r.status || "A" })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+			if (!all.length) return undefined;
+			const files = all.slice(0, cap);
+			return { files, more: all.length - files.length, total: all.length };
+		}
 		/** Heading of a card: the task title, else the session title. */
 		const cardTitle = (item) => (isLimitSigninItem(item) ? "Session limit reached" : plainAction(item && (item.title || (isFollowUp(item) ? followUpTitle(item) : item.sessionTitle))) || "Untitled");
 
@@ -895,7 +924,7 @@ function imageFilesOf(data) {
 			snap: null, error: null, skew: 0, expanded: savedToggles.expanded, drafts: saved.drafts, replies: saved.replies, replyImages: {}, replyOpen: savedToggles.reply, busy: {}, errors: {},
 			selected: null, fresh: {}, hold: null, showResolved: false, showHeld: false, showPhone: false, showRules: false, dialog: null, phoneFrom: "waiting", rulesBusy: {}, rulesConfirm: null, rulesError: undefined, triageRules: undefined, triageRulesError: undefined, aiOpen: {}, resOpen: {}, lateOpen: savedToggles.late, filter: { type: "all", query: "", resolvedBy: "all", resolvedType: "all" }, overlay: storage.get(LS.overlay) === "1",
 			todoForm: loadTodoForm(), workspaces: null, efforts: null, followSessions: null, todoPick: {}, tipDeeper: {}, tipTopic: "", tipUse: { open: false, workspaceId: "" }, tipTicked: {},
-			resumeAll: null, scanNote: undefined, scanning: false,
+			resumeAll: null, scanNote: undefined, scanning: false, panel: { open: false, view: undefined, params: undefined }, changes: {},
 		};
 		const listeners = new Set();
 		let version = 0;
@@ -1009,7 +1038,19 @@ function imageFilesOf(data) {
 			set({ ...extra, fresh: rest });
 		}
 		/** Selects an item and clears its new mark. */
-		function selectItem(id) { clearFresh(id, { selected: id }); }
+		function selectItem(id) { clearFresh(id, { selected: id, panel: state.panel.params && id === state.panel.params.itemId ? state.panel : { ...state.panel, open: false } }); } // the panel belongs to its card: another card closes it (re-selecting the displayed card, even through the open[0] fallback, keeps it)
+		// The right panel: one view at a time, picked by id from a registry (registerPanelView); it shows beside the selected card only.
+		const PANEL_VIEWS = {};
+		function registerPanelView(id, def) { PANEL_VIEWS[id] = def; }
+		function openPanel(view, params) { set({ panel: { open: true, view, params } }); }
+		function closePanel() { set({ panel: { ...state.panel, open: false } }); }
+		function togglePanel() { if (!state.panel.view) return; set({ panel: { ...state.panel, open: !state.panel.open } }); }
+		/** The panel is on show only while it is open and the selected card is the one it was opened for. */
+		function panelShown(st, sel) { return !!(st.panel.open && panelAvailable(st, sel)); }
+		/** The panel has a view for the selected card (it was opened for that card): only then the header toggle has anything to show or hide. */
+		function panelAvailable(st, sel) { return !!(st.panel.view && sel && st.panel.params && sel.id === st.panel.params.itemId); }
+		/** Whether the panel is drawn right now: Panel() builds the selected card, and so the panel, on the waiting and held views only. */
+		function panelOnShow() { const v = viewOf(state); return (v === "waiting" || v === "held") && panelShown(state, currentItem()); }
 		/** Takes a fresh snapshot into the store. */
 		function applySnapshot(body) {
 			trackFresh(body);
@@ -1746,7 +1787,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				set({ scanning: false, scanNote: res.ok ? (j.added ? "Found " + j.added + " paused session" + (j.added === 1 ? "" : "s") + "." : "No new paused sessions.") : errorText(res.status, j) });
 			} catch (e) { set({ scanning: false, scanNote: "Request failed: " + String((e && e.message) || e) }); }
 		}
-		function setOverlay(on) { if (!on) stopReading(); storage.set(LS.overlay, on ? "1" : "0"); set({ overlay: on, hold: on && state.snap ? holdOf() : null }); if (pollCtl) pollCtl.abort(); }
+		function setOverlay(on) { if (!on) stopReading(); storage.set(LS.overlay, on ? "1" : "0"); set({ overlay: on, hold: on && state.snap ? holdOf() : null, ...(on ? {} : { panel: { ...state.panel, open: false } }) }); if (pollCtl) pollCtl.abort(); }
 
 		// =====================================================================================
 		// Styles
@@ -1804,10 +1845,11 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			+ ".rq-tip-dw{display:flex;flex-direction:column;gap:10px;margin-top:10px;padding:0 4px}.rq-tip-d{margin:0;font-size:16px;line-height:1.5}.rq-btn.on{border-color:var(--rq-accent)!important}.rq-tip-actions{margin-top:10px}.rq-tip-use{margin-top:8px}.rq-tip-topicrow{margin-top:18px;align-items:flex-start}.rq-tip-topic{flex:1 1 220px;min-width:0}"
 			+ ".rq-tip-sv{display:flex;flex-direction:column;gap:6px;margin-top:8px;padding:8px 10px;border:1px solid var(--rq-border);border-radius:8px}.rq-tip-sv label{display:flex;gap:8px;align-items:flex-start;cursor:pointer}.rq-tip-sv a{color:var(--rq-accent)}.rq-tip-svw{word-break:break-word}"
 			+ ".rq-modal-back{position:fixed;inset:0;z-index:9990;background:#0009;display:flex;align-items:center;justify-content:center;padding:24px}.rq-modal{width:min(640px,100%);max-height:100%;border:1px solid var(--rq-border);border-radius:12px;background:var(--rq-base);overflow:hidden;display:flex;flex-direction:column;box-shadow:0 12px 40px #000a}.rq-ov-back{position:fixed;inset:0;z-index:9980;background:#0009;padding:54px 24px 24px;display:flex}.rq-ov{flex:1;min-width:0;border:1px solid var(--rq-border);border-radius:12px;background:var(--rq-base);overflow:hidden;display:flex;flex-direction:column}"
-			+ ".rq-split{flex:1;min-height:0;display:grid;grid-template-columns:minmax(260px,360px) 1fr}.rq-side{border-right:1px solid var(--rq-border);overflow:auto;padding:10px;display:flex;flex-direction:column;gap:4px}"
+			+ ".rq-split{flex:1;min-height:0;display:grid;grid-template-columns:minmax(260px,360px) 1fr}.rq-with-panel{grid-template-columns:minmax(260px,320px) minmax(320px,1fr) minmax(360px,1.3fr)}.rq-panel{min-width:0;min-height:0;display:flex;flex-direction:column;border-left:1px solid var(--rq-border);overflow:hidden}.rq-panel-h{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--rq-border)}.rq-panel>:last-child{flex:1;min-height:0;overflow:auto}.rq-side{border-right:1px solid var(--rq-border);overflow:auto;padding:10px;display:flex;flex-direction:column;gap:4px}"
 			+ ".rq-detail{overflow:auto;padding:16px 20px}.rq-row-i{display:flex;flex-direction:column;gap:2px;text-align:left;border:1px solid transparent!important;border-radius:8px;padding:8px 10px}"
 			+ ".rq-row-i{cursor:pointer}.rq-row-i:hover{background:var(--rq-hover)}.rq-row-i.sel,.rq-row-i[aria-selected=true]{background:var(--rq-hover);border-color:transparent!important}"
-			+ "@media (max-width:820px){.rq-split{display:block;overflow:auto}.rq-side{display:none}.rq-detail{display:none}.rq-split .rq-narrow{display:flex}}.rq-narrow{display:none;flex-direction:column;gap:12px;padding:12px}";
+			+ "@media (max-width:820px){.rq-split{display:block;overflow:auto}.rq-side{display:none}.rq-detail{display:none}.rq-split .rq-narrow{display:flex}.rq-with-panel .rq-panel{position:fixed;inset:0;z-index:9985;border:0;border-radius:12px;background:var(--rq-base);box-shadow:0 12px 40px #000a}}.rq-narrow{display:none;flex-direction:column;gap:12px;padding:12px}"
+			+ ".rq-changes{display:flex;flex-direction:column;align-items:flex-start;gap:2px;margin:8px 0}.rq-file{font-family:ui-monospace,Consolas,monospace}.rq-diffview{display:flex;flex-direction:column;min-height:0}.rq-diffview>.gv{flex:1;min-height:0}";
 
 		let styled = false;
 		function ensureStyle() {
@@ -2105,6 +2147,52 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 					h(HoldButton, { item })));
 		}
 
+		/** Loads the changed files of a commit card's session from git-view's snapshot into state.changes[item.id]. Quiet: a busy answer (429), an error or an unreadable body leaves everything as it was. Paths come only from the snapshot, the session only from item.sessionId. */
+		const changesInFlight = new Map(); // item id -> the running load: the detail card and the (hidden) narrow list can both mount a ChangesRow of the same card
+		function loadChanges(item, opts) {
+			if (!isCommitCard(item) || !loadGitView()) return Promise.resolve();
+			const running = changesInFlight.get(item.id);
+			if (running) return running;
+			const p = loadChangesNow(item, opts).finally(() => { changesInFlight.delete(item.id); });
+			changesInFlight.set(item.id, p);
+			return p;
+		}
+		async function loadChangesNow(item, opts) {
+			const doFetch = (opts && opts.fetchImpl) || fetch;
+			let body;
+			try {
+				const res = await doFetch("/git-view/v1/snapshot?session=" + encodeURIComponent(item.sessionId), { credentials: "same-origin" });
+				if (!res || !res.ok) return;
+				body = await res.json();
+			} catch (_e) { return; }
+			const links = changeLinks(body);
+			if (links) set({ changes: { ...state.changes, [item.id]: links } });
+			else if (item.id in state.changes) { const next = { ...state.changes }; delete next[item.id]; set({ changes: next }); }
+		}
+
+		/** "Changes (n files)" of a commit card: one link per changed file (capped), each opens that file's diff in the right panel. Loads when the card shows; a load of the same card already running is shared. */
+		function ChangesRow({ item }) {
+			const st = useStore();
+			useEffect(() => { loadChanges(item); }, [item.id]);
+			const c = st.changes[item.id];
+			if (!c) return null;
+			return h("div", { className: "rq-changes", "data-changes": item.id },
+				h("div", { className: "rq-sub" }, "Changes (" + c.total + " file" + (c.total === 1 ? "" : "s") + ")"),
+				c.files.map((f) => h("button", { key: f.path, type: "button", className: "rq-link rq-file", title: f.path, onClick: () => { selectItem(item.id); openPanel("diff", { sessionId: item.sessionId, itemId: item.id, path: f.path, scope: f.scope, status: f.status, files: c.files }); } }, baseName(f.path) + " +" + f.added + " −" + f.deleted)),
+				c.more > 0 ? h("div", { className: "rq-sub" }, "and " + c.more + " more") : null);
+		}
+
+		/** The "diff" view of the right panel: a switcher over the changed files above git-view's DiffPanel (split mode). Without git-view it says so. */
+		function DiffPanelView({ params }) {
+			const gv = loadGitView();
+			if (!gv) return h("div", { className: "rq-empty" }, "This view is not available");
+			const p = params || {};
+			return h("div", { className: "rq-diffview" },
+				(p.files || []).length ? h("div", { className: "rq-row", style: { flexWrap: "wrap", padding: "6px 12px" } }, p.files.map((f) => h("button", { key: f.path, type: "button", className: "rq-link rq-file", title: f.path, "aria-pressed": f.path === p.path, style: f.path === p.path ? { color: "var(--rq-fg)", fontWeight: 600 } : undefined, onClick: () => openPanel("diff", { ...p, path: f.path, scope: f.scope, status: f.status }) }, baseName(f.path)))) : null,
+				h(gv.DiffPanel, { key: p.path, sessionId: p.sessionId, scope: p.scope, path: p.path, status: p.status, diffMode: "split", onBack: closePanel }));
+		}
+		registerPanelView("diff", { title: (p) => (p && p.path ? p.path : "Diff"), Component: DiffPanelView });
+
 		function Card({ item, forceFull, selected, onSelect }) {
 			const st = useStore();
 			const now = useNow(item.type === "question" && !!item.expiresAt);
@@ -2129,6 +2217,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				mergedNote(item) ? h("div", { className: "rq-sub", "data-merged": item.id }, mergedNote(item)) : null,
 				triageNote(item) ? h("div", { className: "rq-sub rq-ai", "data-ai-note": item.id }, triageNote(item)) : null,
 				h(Body, { item, full }),
+				full && isCommitCard(item) ? h(ChangesRow, { item }) : null,
 				st.errors[item.id] ? h("div", { className: "rq-err" }, st.errors[item.id]) : null,
 				h("div", { className: "rq-row" },
 					h("button", { className: "rq-btn rq-play", disabled: st.busy[item.id], title: reading ? "Stop reading" : "Read the whole message aloud", "aria-pressed": reading, onClick: () => (reading ? act("/v1/stop", {}, item.id) : act("/v1/read", { id: item.id }, item.id)) }, reading ? "■ Stop reading" : "▶ Read aloud"),
@@ -2452,6 +2541,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		const aiOffTitle = "AI triage is switched off; click to open AI rules"; // kept out of Head: a test keeps the view names out of its source
 		/** The header: the title, the counts, + New todo and the close icon. Every view lives in the tabs under it (ViewTabs). */
 		function Head({ snap }) {
+			const st = useStore();
 			const { waiting: n, paused } = snapCounts(snap);
 			const sessions = sessionsText(snap && snap.sessions);
 			const aiChip = snap ? aiReportChip(snap.aiReport, snap.serverNow || Date.now()) : undefined;
@@ -2461,6 +2551,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				snap && snap.triage && snap.triage.enabled === false ? h("button", { type: "button", className: "rq-count", "data-ai-off": true, title: aiOffTitle, onClick: () => setView("rules") }, "AI off") : null,
 				aiChip ? h("button", { type: "button", className: "rq-count", "data-ai-report": true, title: aiChip.title, onClick: () => { set({ filter: { ...state.filter, type: "all", query: "", resolvedBy: "ai" } }); setView("resolved"); } }, aiChip.label) : null,
 				h("span", { className: "rq-grow" }),
+				panelAvailable(st, st.snap && (viewOf(st) === "waiting" || viewOf(st) === "held") ? currentItem() : undefined) ? h("button", { type: "button", className: "rq-btn", "data-rq": "panel-toggle", "aria-pressed": !!st.panel.open, "aria-label": "Show or hide the panel", title: "Show or hide the panel", onClick: togglePanel }, "Panel") : null,
 				h("button", { className: "rq-btn pri", title: "Start a new session and follow it from this list", onClick: openTodoForm }, "+ New todo"),
 				h("button", { type: "button", className: "rq-iconx", title: "Close (Esc)", "aria-label": "Close (Esc)", onClick: () => setOverlay(false) }, "✕"));
 		}
@@ -2621,6 +2712,16 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				h("h3", null, "Corrections the AI learned"), lessons.length ? lessons.map(lesson) : h("div", { className: "rq-empty" }, "No corrections learned yet."));
 		}
 
+		/** The right panel: a title bar with a close button over the registered view, which gets the params the panel was opened with. Hook-free, so a test can render it. */
+		function PanelPane() {
+			const st = useStore();
+			const def = PANEL_VIEWS[st.panel.view];
+			const title = def ? (typeof def.title === "function" ? def.title(st.panel.params) : def.title) : "";
+			return h("aside", { className: "rq-panel", "data-rq": "panel", "aria-label": title || "Panel" },
+				h("div", { className: "rq-panel-h" }, h("strong", { className: "rq-grow rq-title" }, title), h("button", { className: "rq-btn", "aria-label": "Close panel", onClick: closePanel }, "✕")),
+				def ? h(def.Component, { params: st.panel.params }) : h("div", { className: "rq-empty" }, "This view is not available"));
+		}
+
 		function Panel() {
 			const st = useStore();
 			const snap = st.snap;
@@ -2628,6 +2729,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const listed = view === "waiting" || view === "held"; // the other views draw no list: nothing of it is built
 			const open = listed ? visibleOpen() : NO_ITEMS;
 			const sel = listed ? currentItem() : undefined;
+			const withPanel = panelShown(st, sel);
 			const none = st.showHeld ? "No session is on hold." : snap && snap.open.some((i) => i.type !== "onhold") ? "Nothing matches this filter." : "Nothing waiting on you.";
 			const banner = st.error ? h("div", { className: "rq-banner" }, st.error) : null;
 			// With no open item at all the tip shows in the right panel (the detail pane, empty then); the left list keeps only the message.
@@ -2639,9 +2741,10 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const list = !listed ? null : open.length ? groupedList(groupsMod, open, snap ? snap.resolved : [], Date.now(), (it) => h(Card, { key: it.id, item: it })) : snap ? empty : h("div", { className: "rq-empty" }, "Loading…");
 			return h("div", { className: "rq rq-ov", "data-rq": "overlay", role: "dialog", "aria-label": "Coding Boss Review Queue" }, h(Head, { snap }), noticeBanner(snap), banner, h(TodoForm), h(ViewTabs, { snap }), h(SubTabs, { snap }), h(PausedStrip, { snap }), h(ResumeAllBar),
 				view === "phone" ? h("div", { className: "rq-body", ...vpanel("phone") }, h(PhoneHost)) : view === "rules" ? h(RulesView) : view === "resolved" ? h("div", { className: "rq-body", ...vpanel("resolved") }, h(ResolvedList, { items: snap ? snap.resolved : [] }))
-					: h("div", { className: "rq-split", ...vpanel(view) },
+					: h("div", { className: "rq-split" + (withPanel ? " rq-with-panel" : ""), ...vpanel(view) },
 						h("div", Object.assign({ className: "rq-side" }, open.length ? { role: "listbox", "aria-label": view === "held" ? "Held sessions" : "Waiting items" } : {}), st.hold && newCount() > 0 ? h("button", { type: "button", className: "rq-btn", "data-new-strip": "1", onClick: releaseHold }, newCount() + " new") : null, open.length ? groupedList(groupsMod, open, snap ? snap.resolved : [], Date.now(), (it) => h(SideRow, { key: it.id, it, selected: !!sel && sel.id === it.id })) : emptySide),
 						h("div", { className: "rq-detail", key: sel ? sel.id : "none" }, sel ? h(Card, { key: sel.id, item: sel, forceFull: true, selected: false }) : tip ? h("div", { className: "rq-tipwrap" }, tip) : null),
+						withPanel ? h(PanelPane) : null,
 						h("div", { className: "rq-narrow" }, list)),
 				view === "resolved" || view === "rules" || view === "phone" ? null : h("div", { className: "rq-hint" }, "j / k or ↑ ↓ move · r read aloud · e reviewed · Shift+A approve · Shift+D deny · Enter sends when all questions are answered · Esc or Ctrl+Alt+L close"),
 				h(DialogHost));
@@ -2657,9 +2760,9 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			}, [st.overlay]);
 			return st.overlay ? h("div", { className: "rq rq-ov-back", onMouseDown: (e) => { if (e.target === e.currentTarget) setOverlay(false); } }, h(Panel)) : null;
 		}
-		/** The keys of the open overlay. Esc closes an open dialog first, then the todo form; on the Phone tab it goes back to the tab you came from (so a pairing in progress is not lost); elsewhere it closes the overlay; the list keys (j / k / arrows, r, e, Shift+A, Shift+D) only act on the list views and never under a dialog. */
+		/** The keys of the open overlay. Esc closes an open dialog first, then the todo form, then the right panel; on the Phone tab it goes back to the tab you came from (so a pairing in progress is not lost); elsewhere it closes the overlay; the list keys (j / k / arrows, r, e, Shift+A, Shift+D) only act on the list views and never under a dialog. */
 		function overlayKey(e) {
-			if (e.key === "Escape") { if (state.dialog) dismissDialog(); else if (state.todoForm.open) closeTodoForm(); else if (state.showPhone) setView(state.phoneFrom || "waiting"); else setOverlay(false); return; }
+			if (e.key === "Escape") { if (state.dialog) dismissDialog(); else if (state.todoForm.open) closeTodoForm(); else if (panelOnShow()) closePanel(); else if (state.showPhone) setView(state.phoneFrom || "waiting"); else setOverlay(false); return; }
 			if (state.dialog) return;
 			if (state.showResolved || state.showPhone || state.showRules) return;
 			const action = keyAction(e);
@@ -2687,6 +2790,11 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		// =====================================================================================
 
 		const inject = ["slots", "uiWorkspace"];
+
+		/** git-view's client exports (DiffPanel), or undefined when that plugin is not installed: a missing package makes require throw at call time, so this is read when needed, never at load. */
+		function loadGitView() {
+			try { const m = require("dsh-git-view/client"); return m && typeof m.DiffPanel === "function" ? m : undefined; } catch (_e) { return undefined; }
+		}
 
 		function mountOverlayRoot() {
 			if (typeof document === "undefined") return () => {};
@@ -2731,6 +2839,9 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		Object.assign(exports.__test, { resolvedSessionLine, raisedText, resolvedBody, hasResolvedBody, ResolvedBody, mdNodes, Md, CompletedBody, PermissionBody, ResolvedCard, actionTokens, plainAction, actionNodes });
 		Object.assign(exports.__test, { patchForm, openTodoForm, closeTodoForm, installDraftFlush, canTune, nextFormAfterTune, tuneTodo, undoTune, setTuneAnswer, applyTuneAnswers, skipTuneQuestions, revealSessionRow, setHostOpen: (fn) => { hostApi.openSession = fn; }, setHostSidebar: (fn) => { hostApi.sidebar = fn; }, openGitTab, viewChanges, canViewChanges, imageFilesOf, addImages, removeImage, clearImages, TodoForm, loadEfforts });
 		Object.assign(exports.__test, { hotkeyAction, installHotkey, act, errorText, openSession, resolvedOpenAction, isButtonClick, Panel, PhoneHost, loadPhonePanel, viewOf, setView, nextTabId, openDialog, closeDialog, overlayKey, setPhoneImporter: (fn) => { phoneImporter = fn; phonePanel = undefined; } });
+		Object.assign(exports.__test, { loadGitView });
+		Object.assign(exports.__test, { registerPanelView, openPanel, closePanel, togglePanel, panelShown, panelAvailable, PanelPane, Head });
+		Object.assign(exports.__test, { cardText, isCommitCard, changeLinks, loadChanges, ChangesRow, DiffPanelView });
 		return module.exports;
 	}
 });

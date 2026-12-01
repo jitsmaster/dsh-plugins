@@ -96,6 +96,9 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-conversation"
       ],
+      "external": [
+        "dsh-git-view/client"
+      ],
       "platform": "web"
     }
   }

@@ -11,7 +11,8 @@ export const source = readFileSync(file, 'utf8')
 /** The localStorage key of the todo form draft (LS.todoDraft). */
 export const KEY = 'dsh-review-queue.todoDraft'
 
-export function loadClient({ stored = {}, fetchImpl, setItem, react, globals } = {}) {
+/** requireImpl (optional) answers every require spec except "react", which always gets the React stub; without it every spec gets the stub, as before. */
+export function loadClient({ stored = {}, fetchImpl, setItem, react, globals, requireImpl } = {}) {
   let registered
   const store = { ...stored }
   const writes = []
@@ -29,7 +30,7 @@ export function loadClient({ stored = {}, fetchImpl, setItem, react, globals } =
   if (globals) Object.assign(sandbox, globals)
   vm.runInNewContext(source, sandbox, { filename: file })
   const stubReact = { createElement: () => null, Fragment: Symbol('Fragment'), useState() {}, useEffect() {}, useRef() {}, useSyncExternalStore() {}, ...react }
-  const mod = registered.factory(() => stubReact)
+  const mod = registered.factory((spec) => (requireImpl && spec !== 'react' ? requireImpl(spec) : stubReact))
   return { mod, T: mod.__test, store, writes, timers }
 }
 
