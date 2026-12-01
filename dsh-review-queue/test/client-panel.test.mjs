@@ -209,7 +209,7 @@ test('CSS: three columns with the panel, a pop-up over the overlay on a narrow s
   assert.match(T.CSS, /\.rq-with-panel\{grid-template-columns:[^;}]+ [^;}]+ [^;}]+\}/)
   const media = T.CSS.slice(T.CSS.indexOf('@media (max-width:820px)'))
   assert.ok(!media.includes('.rq-with-panel .rq-narrow{display:none}'), 'the list stays behind the pop-up')
-  assert.match(media, /\.rq-with-panel \.rq-panel\{position:fixed;inset:0;/)
+  assert.match(media, /\.rq-with-panel \.rq-panel\{position:fixed;inset:54px 24px 24px;/)
   assert.match(T.CSS, /\.rq-diffview\{display:flex;flex-direction:column;min-height:0\}\.rq-diffview>\.gv\{flex:1;min-height:0\}/)
 })
 test('the panel can go full screen: the toggle keeps it full across a file switch, Esc leaves full first, close resets it', () => {
@@ -231,5 +231,12 @@ test('the panel can go full screen: the toggle keeps it full across a file switc
   assert.equal(T.state.panel.full, false)
   T.openPanel('x', { itemId: 'a' })
   assert.ok(!T.state.panel.full, 'a fresh open is not full')
-  assert.match(T.CSS, /\.rq-panel\.full\{position:fixed;inset:0;/)
+  assert.match(T.CSS, /\.rq-panel\.full\{position:fixed;inset:54px 24px 24px;/)
+})
+test('CSS: the full-screen panel and the narrow pop-up keep the overlay margins, so their header buttons stay clear of the window controls', () => {
+  const { T } = load()
+  assert.doesNotMatch(T.CSS, /\.rq-panel\.full\{[^}]*inset:0/)
+  const media = T.CSS.slice(T.CSS.indexOf('@media (max-width:820px)'))
+  assert.match(media, /\.rq-with-panel \.rq-panel\{position:fixed;inset:54px 24px 24px;/)
+  assert.doesNotMatch(media, /\.rq-with-panel \.rq-panel\{[^}]*inset:0/)
 })
