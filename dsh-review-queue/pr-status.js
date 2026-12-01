@@ -45,9 +45,11 @@ export function classify({ pr, threads, selfId, blockedOnUser = false, pollMissi
   const flags = []
   const last = lastActivityOf(threads)
   if (!pr) {
+    // States without a PR: 'unknown' until two failed passes (or a missing poll session), then 'poll-failed'.
     if (failedPasses >= 2) flags.push('poll-failed')
     if (pollMissing) flags.push('poll-not-running')
-    return { state: 'poll-failed', last, flags, needsYou: flags.length > 0, stale: false }
+    const state = failedPasses >= 2 || pollMissing ? 'poll-failed' : 'unknown'
+    return { state, last, flags, needsYou: flags.length > 0, stale: false }
   }
   if (pr.mergeStatus === 'conflicts') flags.push('conflict')
   if ((pr.reviewers ?? []).some((r) => Number(r?.vote) < 0)) flags.push('rejected')

@@ -57,6 +57,17 @@ test('classify: needs-you flags', () => {
   assert.equal(classify({ pr: undefined, threads: undefined, failedPasses: 1, now, staleMs: 0 }).needsYou, false)
 })
 
+test('classify: missing PR is unknown until two failed passes, then poll-failed', () => {
+  for (const failedPasses of [0, 1]) {
+    const r = classify({ pr: undefined, threads: undefined, failedPasses, now, staleMs: 0 })
+    assert.equal(r.state, 'unknown'); assert.deepEqual(r.flags, []); assert.equal(r.needsYou, false); assert.equal(r.stale, false)
+  }
+  const failed = classify({ pr: undefined, threads: undefined, failedPasses: 2, now, staleMs: 0 })
+  assert.equal(failed.state, 'poll-failed'); assert.deepEqual(failed.flags, ['poll-failed']); assert.equal(failed.needsYou, true)
+  const missing = classify({ pr: undefined, threads: undefined, pollMissing: true, failedPasses: 0, now, staleMs: 0 })
+  assert.equal(missing.state, 'poll-failed'); assert.deepEqual(missing.flags, ['poll-not-running']); assert.equal(missing.needsYou, true)
+})
+
 test('agoText and buildDigest: ordering, hash stability, 30-row cap', () => {
   assert.equal(agoText(now - 3 * H, now), '3 h ago'); assert.equal(agoText(now - 5 * 60_000, now), '5 min ago'); assert.equal(agoText(undefined, now), 'unknown')
   const rows = [{ prId: '2', state: 'waiting-for-reviewer', flags: [], needsYou: false, stale: false, last: 1 }, { prId: '1', state: 'blocked-on-user', flags: ['question'], needsYou: true, stale: false, last: 2 }]
