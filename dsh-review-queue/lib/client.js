@@ -1042,8 +1042,9 @@ function imageFilesOf(data) {
 		// The right panel: one view at a time, picked by id from a registry (registerPanelView); it shows beside the selected card only.
 		const PANEL_VIEWS = {};
 		function registerPanelView(id, def) { PANEL_VIEWS[id] = def; }
-		function openPanel(view, params) { set({ panel: { open: true, view, params } }); }
-		function closePanel() { set({ panel: { ...state.panel, open: false } }); }
+		function openPanel(view, params) { set({ panel: { open: true, view, params, full: !!(state.panel.open && state.panel.full) } }); } // switching files inside the full-screen panel keeps it full
+		function closePanel() { set({ panel: { ...state.panel, open: false, full: false } }); }
+		function togglePanelFull() { set({ panel: { ...state.panel, full: !state.panel.full } }); }
 		function togglePanel() { if (!state.panel.view) return; set({ panel: { ...state.panel, open: !state.panel.open } }); }
 		/** The panel is on show only while it is open and the selected card is the one it was opened for. */
 		function panelShown(st, sel) { return !!(st.panel.open && panelAvailable(st, sel)); }
@@ -1845,7 +1846,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			+ ".rq-tip-dw{display:flex;flex-direction:column;gap:10px;margin-top:10px;padding:0 4px}.rq-tip-d{margin:0;font-size:16px;line-height:1.5}.rq-btn.on{border-color:var(--rq-accent)!important}.rq-tip-actions{margin-top:10px}.rq-tip-use{margin-top:8px}.rq-tip-topicrow{margin-top:18px;align-items:flex-start}.rq-tip-topic{flex:1 1 220px;min-width:0}"
 			+ ".rq-tip-sv{display:flex;flex-direction:column;gap:6px;margin-top:8px;padding:8px 10px;border:1px solid var(--rq-border);border-radius:8px}.rq-tip-sv label{display:flex;gap:8px;align-items:flex-start;cursor:pointer}.rq-tip-sv a{color:var(--rq-accent)}.rq-tip-svw{word-break:break-word}"
 			+ ".rq-modal-back{position:fixed;inset:0;z-index:9990;background:#0009;display:flex;align-items:center;justify-content:center;padding:24px}.rq-modal{width:min(640px,100%);max-height:100%;border:1px solid var(--rq-border);border-radius:12px;background:var(--rq-base);overflow:hidden;display:flex;flex-direction:column;box-shadow:0 12px 40px #000a}.rq-ov-back{position:fixed;inset:0;z-index:9980;background:#0009;padding:54px 24px 24px;display:flex}.rq-ov{flex:1;min-width:0;border:1px solid var(--rq-border);border-radius:12px;background:var(--rq-base);overflow:hidden;display:flex;flex-direction:column}"
-			+ ".rq-split{flex:1;min-height:0;display:grid;grid-template-columns:minmax(260px,360px) 1fr}.rq-with-panel{grid-template-columns:minmax(260px,320px) minmax(320px,1fr) minmax(360px,1.3fr)}.rq-panel{min-width:0;min-height:0;display:flex;flex-direction:column;border-left:1px solid var(--rq-border);overflow:hidden}.rq-panel-h{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--rq-border)}.rq-panel>:last-child{flex:1;min-height:0;overflow:auto}.rq-side{border-right:1px solid var(--rq-border);overflow:auto;padding:10px;display:flex;flex-direction:column;gap:4px}"
+			+ ".rq-split{flex:1;min-height:0;display:grid;grid-template-columns:minmax(260px,360px) 1fr}.rq-with-panel{grid-template-columns:minmax(260px,320px) minmax(320px,1fr) minmax(360px,1.3fr)}.rq-panel{min-width:0;min-height:0;display:flex;flex-direction:column;border-left:1px solid var(--rq-border);overflow:hidden}.rq-panel-h{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--rq-border)}.rq-panel>:last-child{flex:1;min-height:0;overflow:auto}.rq-panel.full{position:fixed;inset:0;z-index:9985;border:0;border-radius:12px;background:var(--rq-base)}.rq-side{border-right:1px solid var(--rq-border);overflow:auto;padding:10px;display:flex;flex-direction:column;gap:4px}"
 			+ ".rq-detail{overflow:auto;padding:16px 20px}.rq-row-i{display:flex;flex-direction:column;gap:2px;text-align:left;border:1px solid transparent!important;border-radius:8px;padding:8px 10px}"
 			+ ".rq-row-i{cursor:pointer}.rq-row-i:hover{background:var(--rq-hover)}.rq-row-i.sel,.rq-row-i[aria-selected=true]{background:var(--rq-hover);border-color:transparent!important}"
 			+ "@media (max-width:820px){.rq-split{display:block;overflow:auto}.rq-side{display:none}.rq-detail{display:none}.rq-split .rq-narrow{display:flex}.rq-with-panel .rq-panel{position:fixed;inset:0;z-index:9985;border:0;border-radius:12px;background:var(--rq-base);box-shadow:0 12px 40px #000a}}.rq-narrow{display:none;flex-direction:column;gap:12px;padding:12px}"
@@ -2717,8 +2718,8 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const st = useStore();
 			const def = PANEL_VIEWS[st.panel.view];
 			const title = def ? (typeof def.title === "function" ? def.title(st.panel.params) : def.title) : "";
-			return h("aside", { className: "rq-panel", "data-rq": "panel", "aria-label": title || "Panel" },
-				h("div", { className: "rq-panel-h" }, h("strong", { className: "rq-grow rq-title" }, title), h("button", { className: "rq-btn", "aria-label": "Close panel", onClick: closePanel }, "✕")),
+			return h("aside", { className: "rq-panel" + (st.panel.full ? " full" : ""), "data-rq": "panel", "aria-label": title || "Panel" },
+				h("div", { className: "rq-panel-h" }, h("strong", { className: "rq-grow rq-title" }, title), h("button", { className: "rq-btn", "data-rq": "panel-full", "aria-pressed": !!st.panel.full, "aria-label": st.panel.full ? "Exit full screen" : "Full screen", title: st.panel.full ? "Exit full screen (Esc)" : "Show the diff full screen", onClick: togglePanelFull }, st.panel.full ? "⤡" : "⤢"), h("button", { className: "rq-btn", "aria-label": "Close panel", onClick: closePanel }, "✕")),
 				def ? h(def.Component, { params: st.panel.params }) : h("div", { className: "rq-empty" }, "This view is not available"));
 		}
 
@@ -2762,7 +2763,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		}
 		/** The keys of the open overlay. Esc closes an open dialog first, then the todo form, then the right panel; on the Phone tab it goes back to the tab you came from (so a pairing in progress is not lost); elsewhere it closes the overlay; the list keys (j / k / arrows, r, e, Shift+A, Shift+D) only act on the list views and never under a dialog. */
 		function overlayKey(e) {
-			if (e.key === "Escape") { if (state.dialog) dismissDialog(); else if (state.todoForm.open) closeTodoForm(); else if (panelOnShow()) closePanel(); else if (state.showPhone) setView(state.phoneFrom || "waiting"); else setOverlay(false); return; }
+			if (e.key === "Escape") { if (state.dialog) dismissDialog(); else if (state.todoForm.open) closeTodoForm(); else if (panelOnShow()) { if (state.panel.full) togglePanelFull(); else closePanel(); } else if (state.showPhone) setView(state.phoneFrom || "waiting"); else setOverlay(false); return; }
 			if (state.dialog) return;
 			if (state.showResolved || state.showPhone || state.showRules) return;
 			const action = keyAction(e);
@@ -2840,7 +2841,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		Object.assign(exports.__test, { patchForm, openTodoForm, closeTodoForm, installDraftFlush, canTune, nextFormAfterTune, tuneTodo, undoTune, setTuneAnswer, applyTuneAnswers, skipTuneQuestions, revealSessionRow, setHostOpen: (fn) => { hostApi.openSession = fn; }, setHostSidebar: (fn) => { hostApi.sidebar = fn; }, openGitTab, viewChanges, canViewChanges, imageFilesOf, addImages, removeImage, clearImages, TodoForm, loadEfforts });
 		Object.assign(exports.__test, { hotkeyAction, installHotkey, act, errorText, openSession, resolvedOpenAction, isButtonClick, Panel, PhoneHost, loadPhonePanel, viewOf, setView, nextTabId, openDialog, closeDialog, overlayKey, setPhoneImporter: (fn) => { phoneImporter = fn; phonePanel = undefined; } });
 		Object.assign(exports.__test, { loadGitView });
-		Object.assign(exports.__test, { registerPanelView, openPanel, closePanel, togglePanel, panelShown, panelAvailable, PanelPane, Head });
+		Object.assign(exports.__test, { registerPanelView, openPanel, closePanel, togglePanel, togglePanelFull, panelShown, panelAvailable, PanelPane, Head });
 		Object.assign(exports.__test, { cardText, isCommitCard, changeLinks, loadChanges, ChangesRow, DiffPanelView });
 		return module.exports;
 	}
