@@ -368,5 +368,6 @@
   "test/session-gone.test.mjs",
   "test/client-panel-gitview.test.mjs",
   "test/client-panel.test.mjs",
-  "test/client-panel-changes.test.mjs"
+  "test/client-panel-changes.test.mjs",
+  "test/pr-status-core.test.mjs"
 ]

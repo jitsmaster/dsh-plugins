@@ -77,6 +77,7 @@
     "follow-up.js",
     "follow-up-shared.js",
     "titles.js",
+    "pr-status.js",
     "todo-follow-up.js",
     "hub",
     "agent",
