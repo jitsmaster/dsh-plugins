@@ -108,6 +108,15 @@ const LIST_TIMEOUT_MS = 10_000
 const TASK_PAGE = 100
 const MAX_TASK_PAGES = 50
 const titleOf = (item) => { const v = item?.projections?.values?.title; return typeof v === 'string' ? v : (typeof item?.title === 'string' ? item.title : '') }
+const CALL_TIMEOUT_MS = 15_000
+const GONE_RECHECK_MS = 30 * 60_000
+const TIMED_OUT = Symbol('timed-out')
+// Race one external call against a timer; the call keeps running if it loses, but a hung call can no longer wedge a pass.
+function withTimeout(call, ms) {
+  let timer
+  const guard = new Promise((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), ms); timer.unref?.() })
+  return Promise.race([Promise.resolve().then(call), guard]).finally(() => clearTimeout(timer))
+}
 const reasonOf = (e) => String(e?.message ?? e).replace(/\s+/g, ' ').slice(0, 200)
 
 /**
@@ -117,7 +126,7 @@ const reasonOf = (e) => String(e?.message ?? e).replace(/\s+/g, ' ').slice(0, 20
  * reviewed stays away until the digest changes. Passes never overlap and never throw. The card holds ids, states, times and flags only.
  */
 export function createPrStatus({ controllerOf, store, scheduleOf = () => undefined, registryOf = () => undefined, heldIds = () => new Set(), readPr = fetchPrInfo, env, now = Date.now,
-  staleMs = 8 * 3600_000, digestMs = 120 * 60_000, maxReads = 20, io, log = () => {} }) {
+  staleMs = 8 * 3600_000, digestMs = 120 * 60_000, maxReads = 20, callTimeoutMs = CALL_TIMEOUT_MS, goneRecheckMs = GONE_RECHECK_MS, io, log = () => {} }) {
   let state = { hash: undefined, ackedHash: undefined, raisedAt: undefined }
   const failed = new Map() // prId -> consecutive failed passes
   try {
@@ -133,6 +142,7 @@ export function createPrStatus({ controllerOf, store, scheduleOf = () => undefin
   }
   const lastGood = new Map() // prId -> { pr, threads, selfId }
   const lastRead = new Map() // prId -> time of the last read attempt
+  const goneAt = new Map() // prId -> time it was found completed/abandoned/404; not re-read for goneRecheckMs
 
   const openCards = () => store.list({ status: 'open' }).filter((i) => i.type === 'pr-status')
   const supersede = (cards) => { for (const c of cards) store.resolve(c.id, { kind: 'superseded', by: 'pr-status' }) }
@@ -146,7 +156,8 @@ export function createPrStatus({ controllerOf, store, scheduleOf = () => undefin
     try {
       for (let offset = 0, pages = 0; ; pages++) {
         if (pages >= MAX_TASK_PAGES) return undefined
-        const page = await service.list({ active: true, limit: TASK_PAGE, offset })
+        const page = await withTimeout(() => service.list({ active: true, limit: TASK_PAGE, offset }), callTimeoutMs)
+        if (page === TIMED_OUT) { log('pr-status: reading the poll tasks timed out'); return undefined }
         const items = Array.isArray(page?.items) ? page.items : []
         for (const r of items) {
           const m = r?.status === 'active' && r.target?.kind === 'session' ? /^PR (\d+) comment poll$/.exec(String(r.title ?? '')) : undefined
@@ -175,23 +186,28 @@ export function createPrStatus({ controllerOf, store, scheduleOf = () => undefin
     }
 
     // Read the oldest-read PRs first, at most maxReads; the others keep their last good reading.
-    const gone = new Set()
-    const order = [...sessionOf.keys()].sort((a, b) => (lastRead.get(a) ?? 0) - (lastRead.get(b) ?? 0))
+    for (const prId of [...goneAt.keys()]) if (!sessionOf.has(prId)) goneAt.delete(prId)
+    const isGone = (prId) => goneAt.has(prId) && now() - goneAt.get(prId) < goneRecheckMs
+    const order = [...sessionOf.keys()].filter((prId) => !isGone(prId)).sort((a, b) => (lastRead.get(a) ?? 0) - (lastRead.get(b) ?? 0))
     for (const prId of order.slice(0, Math.max(0, maxReads))) {
       lastRead.set(prId, now())
       let got
-      try { got = await readPr(prId, { env, log }) } catch (error) { log('pr-status: PR ' + prId + ' read threw: ' + reasonOf(error)) }
-      if (got?.missing) { gone.add(prId); continue }
+      try {
+        got = await withTimeout(() => readPr(prId, { env, log }), callTimeoutMs)
+        if (got === TIMED_OUT) { got = undefined; log('pr-status: PR ' + prId + ' read timed out') }
+      } catch (error) { log('pr-status: PR ' + prId + ' read threw: ' + reasonOf(error)) }
+      if (got?.missing) { goneAt.set(prId, now()); failed.delete(prId); lastGood.delete(prId); continue }
+      goneAt.delete(prId)
       if (got?.pr) { lastGood.set(prId, got); failed.delete(prId) } else failed.set(prId, (failed.get(prId) ?? 0) + 1)
     }
-    for (const prId of new Set([...failed.keys(), ...lastGood.keys(), ...lastRead.keys()])) if (gone.has(prId) || !sessionOf.has(prId)) { failed.delete(prId); lastGood.delete(prId); lastRead.delete(prId) }
+    for (const prId of new Set([...failed.keys(), ...lastGood.keys(), ...lastRead.keys()])) if (!sessionOf.has(prId)) { failed.delete(prId); lastGood.delete(prId); lastRead.delete(prId) }
 
     const waiting = new Set(store.list({ status: 'open' }).filter((i) => i.type === 'question' || i.type === 'permission').map((i) => i.sessionId))
     const tasks = await pollTasks()
     const t = now()
     const rows = []
     for (const [prId, sessionId] of sessionOf) {
-      if (gone.has(prId)) continue
+      if (isGone(prId)) continue
       const got = lastGood.get(prId)
       const c = classify({ pr: got?.pr, threads: got?.threads, selfId: got?.selfId, blockedOnUser: waiting.has(sessionId), pollMissing: !!tasks && !tasks.has(prId + ':' + sessionId),
         failedPasses: failed.get(prId) ?? 0, now: t, staleMs })
@@ -211,9 +227,9 @@ export function createPrStatus({ controllerOf, store, scheduleOf = () => undefin
       result.raised = true
     }
     if (!open.length) {
-      // No open card: the user may have marked the last one reviewed; that acknowledges the digest it held.
+      // No open card: the user closing the last one (any resolution but our own 'superseded') acknowledges the digest it held.
       const last = store.list({ status: 'resolved' }).filter((i) => i.type === 'pr-status').sort((a, b) => b.resolvedAt - a.resolvedAt)[0]
-      if (last?.resolution?.kind === 'reviewed' && state.hash !== undefined) state.ackedHash = state.hash
+      if (last && last.resolution?.kind !== 'superseded' && state.hash !== undefined) state.ackedHash = state.hash
       if (state.ackedHash === digest.hash) { state.hash = digest.hash; save(); return result }
       raise()
     } else if (digest.hash === state.hash) {
