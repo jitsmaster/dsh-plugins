@@ -1,3 +1,5 @@
+import { isTopLevel } from './userpause.js'
+
 /**
  * PR status digest: pure helpers (title, classification, digest) and createPrStatus (see below).
  * Card text carries ids, states and ages only, never a PR title or a comment body.
@@ -100,4 +102,138 @@ export async function fetchPrInfo(prId, { env = process.env, fetchImpl = globalT
     const data = await get(`${ADO_ORG}/${project}/_apis/git/repositories/${repo}/pullrequests/${prId}/threads?api-version=7.1`)
     return { pr, threads: Array.isArray(data?.value) ? data.value : [], selfId: pr.createdBy?.id }
   } catch (error) { log('pr-status: PR ' + prId + ' read failed: ' + scrub(error)); return undefined }
+}
+
+const LIST_TIMEOUT_MS = 10_000
+const TASK_PAGE = 100
+const MAX_TASK_PAGES = 50
+const titleOf = (item) => { const v = item?.projections?.values?.title; return typeof v === 'string' ? v : (typeof item?.title === 'string' ? item.title : '') }
+const reasonOf = (e) => String(e?.message ?? e).replace(/\s+/g, ' ').slice(0, 200)
+
+/**
+ * Periodic PR status digest: one `pr-status` card for all PR-polling sessions (top-level, not archived, not held, titled "PR <n>").
+ * check() reads at most maxReads PRs (oldest read first), classifies each, and keeps ONE open card: a new needs-you or stale flag, or a changed
+ * digest after digestMs, raises a fresh card (the old one is superseded); anything else updates the open card silently. A card the user marked
+ * reviewed stays away until the digest changes. Passes never overlap and never throw. The card holds ids, states, times and flags only.
+ */
+export function createPrStatus({ controllerOf, store, scheduleOf = () => undefined, registryOf = () => undefined, heldIds = () => new Set(), readPr = fetchPrInfo, env, now = Date.now,
+  staleMs = 8 * 3600_000, digestMs = 120 * 60_000, maxReads = 20, io, log = () => {} }) {
+  let state = { hash: undefined, ackedHash: undefined, raisedAt: undefined }
+  const failed = new Map() // prId -> consecutive failed passes
+  try {
+    const d = JSON.parse(io?.read?.() ?? 'null')
+    if (d?.v === 1) {
+      state = { hash: typeof d.hash === 'string' ? d.hash : undefined, ackedHash: typeof d.ackedHash === 'string' ? d.ackedHash : undefined, raisedAt: Number.isFinite(d.raisedAt) ? d.raisedAt : undefined }
+      for (const [id, n] of Object.entries(d.failed && typeof d.failed === 'object' ? d.failed : {})) if (Number.isInteger(n) && n > 0 && n < 1000) failed.set(id, n)
+    }
+  } catch { /* start empty */ }
+  const save = () => {
+    const live = Object.fromEntries([...failed].filter(([, n]) => n > 0))
+    try { io?.write?.(JSON.stringify({ v: 1, hash: state.hash, ackedHash: state.ackedHash, raisedAt: state.raisedAt, failed: live })) } catch { /* memory only */ }
+  }
+  const lastGood = new Map() // prId -> { pr, threads, selfId }
+  const lastRead = new Map() // prId -> time of the last read attempt
+
+  const openCards = () => store.list({ status: 'open' }).filter((i) => i.type === 'pr-status')
+  const supersede = (cards) => { for (const c of cards) store.resolve(c.id, { kind: 'superseded', by: 'pr-status' }) }
+
+  /** "PR <n> comment poll" tasks of the schedule: Set of "<n>:<sessionId>", or undefined when nothing is known (no service, or it threw). */
+  async function pollTasks() {
+    let service
+    try { service = scheduleOf() } catch { return undefined }
+    if (typeof service?.list !== 'function') return undefined
+    const found = new Set()
+    try {
+      for (let offset = 0, pages = 0; ; pages++) {
+        if (pages >= MAX_TASK_PAGES) return undefined
+        const page = await service.list({ active: true, limit: TASK_PAGE, offset })
+        const items = Array.isArray(page?.items) ? page.items : []
+        for (const r of items) {
+          const m = r?.status === 'active' && r.target?.kind === 'session' ? /^PR (\d+) comment poll$/.exec(String(r.title ?? '')) : undefined
+          if (m) found.add(m[1] + ':' + r.target.sessionId)
+        }
+        offset += items.length
+        if (!items.length || (Number.isSafeInteger(page?.total) ? offset >= page.total : items.length < TASK_PAGE)) break
+      }
+    } catch (error) { log('pr-status: reading the poll tasks failed: ' + reasonOf(error)); return undefined }
+    return found
+  }
+
+  async function run() {
+    const controller = controllerOf()
+    if (typeof controller?.list !== 'function') return { ok: false, error: 'no-controller' }
+    let items
+    try { items = (await controller.list({}, AbortSignal.timeout(LIST_TIMEOUT_MS)))?.items } catch (error) { log('pr-status: listing the sessions failed: ' + reasonOf(error)); return { ok: false, error: 'list-failed' } }
+    if (!Array.isArray(items)) return { ok: false, error: 'list-failed' }
+    const archived = new Set((() => { try { return registryOf()?.archivedSessionIds ?? [] } catch { return [] } })().map(String))
+    const held = heldIds()
+    const sessionOf = new Map() // prId -> first polling session
+    for (const i of items) {
+      if (!i || typeof i.sessionId !== 'string' || !isTopLevel(i) || archived.has(i.sessionId) || held.has(i.sessionId)) continue
+      const prId = prIdOfTitle(titleOf(i))
+      if (prId && !sessionOf.has(prId)) sessionOf.set(prId, i.sessionId)
+    }
+
+    // Read the oldest-read PRs first, at most maxReads; the others keep their last good reading.
+    const gone = new Set()
+    const order = [...sessionOf.keys()].sort((a, b) => (lastRead.get(a) ?? 0) - (lastRead.get(b) ?? 0))
+    for (const prId of order.slice(0, Math.max(0, maxReads))) {
+      lastRead.set(prId, now())
+      let got
+      try { got = await readPr(prId, { env, log }) } catch (error) { log('pr-status: PR ' + prId + ' read threw: ' + reasonOf(error)) }
+      if (got?.missing) { gone.add(prId); continue }
+      if (got?.pr) { lastGood.set(prId, got); failed.delete(prId) } else failed.set(prId, (failed.get(prId) ?? 0) + 1)
+    }
+    for (const prId of new Set([...failed.keys(), ...lastGood.keys(), ...lastRead.keys()])) if (gone.has(prId) || !sessionOf.has(prId)) { failed.delete(prId); lastGood.delete(prId); lastRead.delete(prId) }
+
+    const waiting = new Set(store.list({ status: 'open' }).filter((i) => i.type === 'question' || i.type === 'permission').map((i) => i.sessionId))
+    const tasks = await pollTasks()
+    const t = now()
+    const rows = []
+    for (const [prId, sessionId] of sessionOf) {
+      if (gone.has(prId)) continue
+      const got = lastGood.get(prId)
+      const c = classify({ pr: got?.pr, threads: got?.threads, selfId: got?.selfId, blockedOnUser: waiting.has(sessionId), pollMissing: !!tasks && !tasks.has(prId + ':' + sessionId),
+        failedPasses: failed.get(prId) ?? 0, now: t, staleMs })
+      rows.push({ prId, sessionId, state: c.state, last: c.last, flags: c.flags, needsYou: c.needsYou, stale: c.stale })
+    }
+    const result = { ok: true, polled: rows.length, raised: false, updated: false }
+    const open = openCards()
+    if (!rows.length) { supersede(open); save(); return result }
+
+    const digest = buildDigest(rows)
+    const payload = { rows: digest.rows, needsYou: digest.needsYou, stale: digest.stale, generatedAt: t }
+    const flagsOf = (rs) => new Set((rs ?? []).flatMap((r) => (r?.flags ?? []).map((f) => r.prId + ':' + f)))
+    const raise = () => {
+      supersede(open)
+      store.add({ type: 'pr-status', payload })
+      state = { ...state, hash: digest.hash, raisedAt: t }
+      result.raised = true
+    }
+    if (!open.length) {
+      // No open card: the user may have marked the last one reviewed; that acknowledges the digest it held.
+      const last = store.list({ status: 'resolved' }).filter((i) => i.type === 'pr-status').sort((a, b) => b.resolvedAt - a.resolvedAt)[0]
+      if (last?.resolution?.kind === 'reviewed' && state.hash !== undefined) state.ackedHash = state.hash
+      if (state.ackedHash === digest.hash) { state.hash = digest.hash; save(); return result }
+      raise()
+    } else if (digest.hash === state.hash) {
+      store.update(open[0].id, { payload }); result.updated = true
+    } else {
+      const before = flagsOf(open[0].payload?.rows)
+      const newFlag = [...flagsOf(digest.rows)].some((f) => !before.has(f))
+      if (newFlag || t - (state.raisedAt ?? 0) >= digestMs) raise()
+      else { store.update(open[0].id, { payload }); state.hash = digest.hash; result.updated = true }
+    }
+    save()
+    return result
+  }
+
+  let running
+  return {
+    /** One pass: { ok: true, polled, raised, updated } | { ok: false, error }. Passes never overlap and never throw. */
+    check() {
+      running ??= run().catch((error) => { log('pr-status: check failed: ' + reasonOf(error)); return { ok: false, error: 'check-failed' } }).finally(() => { running = undefined })
+      return running
+    },
+  }
 }
