@@ -1336,9 +1336,9 @@ function imageFilesOf(data) {
 			};
 			attempt();
 		}
-		/** The View Changes button: Open session, then the Git tab of that session in the right panel. */
+		/** The Git view button: Open session, then the Git tab of that session in the right panel. */
 		function viewChanges(item) { openSession(item, () => openGitTab(item.sessionId)); }
-		/** View Changes needs the host to open sessions and the right panel service. */
+		/** Git view needs the host to open sessions and the right panel service. */
 		function canViewChanges() { return !!(hostApi.openSession && hostApi.sidebar); }
 		let uiSeen; // the last ui command seq this tab has seen; undefined until its first snapshot
 		/** A show/hide command from the server (voice): goes through setOverlay, like the header button, so it is stored too. */
@@ -2112,7 +2112,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 					h("button", { className: "rq-btn", disabled: busy, onClick: () => cancelTodo(item) }, "Cancel")) : null,
 				(s === "starting" || s === "started") && item.sessionId && hostApi.openSession ? h("div", { className: "rq-row" },
 					h("button", { className: "rq-btn", onClick: () => openSession(item) }, "Open session"),
-					canViewChanges() ? h("button", { className: "rq-btn", title: "Open the session and show its changes in the Git tab of the right panel", onClick: () => viewChanges(item) }, "View Changes") : null) : null);
+					canViewChanges() ? h("button", { className: "rq-btn", title: "Open the session and show its changes in the Git tab of the right panel", onClick: () => viewChanges(item) }, "Git view") : null) : null);
 		}
 
 		/** A follow-up: confirm the session the text goes to (nothing is sent before), watch it go, retry a failure. Never asks for workspaces; no key is bound. */
@@ -2223,7 +2223,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 					h("button", { className: "rq-btn rq-play", disabled: st.busy[item.id], title: reading ? "Stop reading" : "Read the whole message aloud", "aria-pressed": reading, onClick: () => (reading ? act("/v1/stop", {}, item.id) : act("/v1/read", { id: item.id }, item.id)) }, reading ? "■ Stop reading" : "▶ Read aloud"),
 					item.archivable === true && item.type !== "todo" && item.type !== "archive" && item.type !== "pr-merged" ? h("button", { className: "rq-btn", disabled: st.busy[item.id], title: "Archive this session now (stops anything it is still running)", onClick: () => act("/v1/archive-session", { id: item.id }, item.id, { advance: true }) }, st.busy[item.id] ? "Archiving…" : "Archive session") : null,
 					hostApi.openSession && item.type !== "todo" ? h("button", { className: "rq-link", onClick: () => openSession(item) }, "Open session ↗") : null,
-					hostApi.openSession && item.type !== "todo" && canViewChanges() ? h("button", { className: "rq-link", title: "Open the session and show its changes in the Git tab of the right panel", onClick: () => viewChanges(item) }, "View Changes") : null));
+					hostApi.openSession && item.type !== "todo" && canViewChanges() ? h("button", { className: "rq-link", title: "Open the session and show its changes in the Git tab of the right panel", onClick: () => viewChanges(item) }, "Git view") : null));
 		}
 
 		/** The Hold button of a Done or Paused card: it opens the Hold dialog (DialogHost). */
@@ -2396,7 +2396,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				aiOpen ? aiReviewNode(it, st) : null,
 				canOpen ? h("div", { className: "rq-row" },
 					h("button", { className: asButton ? "rq-btn pri" : "rq-link", onClick: () => openSession(it) }, asButton ? "Open session" : "Open session ↗"),
-					canViewChanges() ? h("button", { className: asButton ? "rq-btn" : "rq-link", title: "Open the session and show its changes in the Git tab of the right panel", onClick: () => viewChanges(it) }, "View Changes") : null) : null,
+					canViewChanges() ? h("button", { className: asButton ? "rq-btn" : "rq-link", title: "Open the session and show its changes in the Git tab of the right panel", onClick: () => viewChanges(it) }, "Git view") : null) : null,
 				reopenable ? h("div", { className: "rq-row" }, h("button", { className: "rq-btn", disabled: st.busy[it.id], onClick: () => act("/v1/reopen", { id: it.id }, it.id) }, "Reopen")) : null,
 				it.type === "todo" ? h("div", { className: "rq-row" }, h("button", { className: "rq-btn rq-play", disabled: st.busy[it.id], title: reading ? "Stop reading" : "Read the whole todo aloud", "aria-pressed": reading, onClick: () => (reading ? act("/v1/stop", {}, it.id) : act("/v1/read", { id: it.id }, it.id)) }, reading ? "■ Stop reading" : "▶ Read aloud")) : null,
 				late ? h("details", { className: "rq-late", open, onToggle: (e) => { const now = !!(e && e.currentTarget && e.currentTarget.open); if (now !== !!state.lateOpen[it.id]) set({ lateOpen: { ...state.lateOpen, [it.id]: now } }); } },
