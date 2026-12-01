@@ -1848,7 +1848,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			+ ".rq-split{flex:1;min-height:0;display:grid;grid-template-columns:minmax(260px,360px) 1fr}.rq-with-panel{grid-template-columns:minmax(260px,320px) minmax(320px,1fr) minmax(360px,1.3fr)}.rq-panel{min-width:0;min-height:0;display:flex;flex-direction:column;border-left:1px solid var(--rq-border);overflow:hidden}.rq-panel-h{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--rq-border)}.rq-panel>:last-child{flex:1;min-height:0;overflow:auto}.rq-side{border-right:1px solid var(--rq-border);overflow:auto;padding:10px;display:flex;flex-direction:column;gap:4px}"
 			+ ".rq-detail{overflow:auto;padding:16px 20px}.rq-row-i{display:flex;flex-direction:column;gap:2px;text-align:left;border:1px solid transparent!important;border-radius:8px;padding:8px 10px}"
 			+ ".rq-row-i{cursor:pointer}.rq-row-i:hover{background:var(--rq-hover)}.rq-row-i.sel,.rq-row-i[aria-selected=true]{background:var(--rq-hover);border-color:transparent!important}"
-			+ "@media (max-width:820px){.rq-split{display:block;overflow:auto}.rq-side{display:none}.rq-detail{display:none}.rq-split .rq-narrow{display:flex}.rq-with-panel .rq-panel{position:fixed;inset:12px;z-index:9985;border:1px solid var(--rq-border);border-radius:12px;background:var(--rq-base);box-shadow:0 12px 40px #000a}}.rq-narrow{display:none;flex-direction:column;gap:12px;padding:12px}"
+			+ "@media (max-width:820px){.rq-split{display:block;overflow:auto}.rq-side{display:none}.rq-detail{display:none}.rq-split .rq-narrow{display:flex}.rq-with-panel .rq-panel{position:fixed;inset:0;z-index:9985;border:0;border-radius:12px;background:var(--rq-base);box-shadow:0 12px 40px #000a}}.rq-narrow{display:none;flex-direction:column;gap:12px;padding:12px}"
 			+ ".rq-changes{display:flex;flex-direction:column;align-items:flex-start;gap:2px;margin:8px 0}.rq-file{font-family:ui-monospace,Consolas,monospace}.rq-diffview{display:flex;flex-direction:column;min-height:0}.rq-diffview>.gv{flex:1;min-height:0}";
 
 		let styled = false;
@@ -2148,8 +2148,16 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		}
 
 		/** Loads the changed files of a commit card's session from git-view's snapshot into state.changes[item.id]. Quiet: a busy answer (429), an error or an unreadable body leaves everything as it was. Paths come only from the snapshot, the session only from item.sessionId. */
-		async function loadChanges(item, opts) {
-			if (!isCommitCard(item) || !loadGitView()) return;
+		const changesInFlight = new Map(); // item id -> the running load: the detail card and the (hidden) narrow list can both mount a ChangesRow of the same card
+		function loadChanges(item, opts) {
+			if (!isCommitCard(item) || !loadGitView()) return Promise.resolve();
+			const running = changesInFlight.get(item.id);
+			if (running) return running;
+			const p = loadChangesNow(item, opts).finally(() => { changesInFlight.delete(item.id); });
+			changesInFlight.set(item.id, p);
+			return p;
+		}
+		async function loadChangesNow(item, opts) {
 			const doFetch = (opts && opts.fetchImpl) || fetch;
 			let body;
 			try {
@@ -2162,7 +2170,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			else if (item.id in state.changes) { const next = { ...state.changes }; delete next[item.id]; set({ changes: next }); }
 		}
 
-		/** "Changes (n files)" of a commit card: one link per changed file (capped), each opens that file's diff in the right panel. Loads once per card. */
+		/** "Changes (n files)" of a commit card: one link per changed file (capped), each opens that file's diff in the right panel. Loads when the card shows; a load of the same card already running is shared. */
 		function ChangesRow({ item }) {
 			const st = useStore();
 			useEffect(() => { loadChanges(item); }, [item.id]);

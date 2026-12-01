@@ -209,6 +209,6 @@ test('CSS: three columns with the panel, a pop-up over the overlay on a narrow s
   assert.match(T.CSS, /\.rq-with-panel\{grid-template-columns:[^;}]+ [^;}]+ [^;}]+\}/)
   const media = T.CSS.slice(T.CSS.indexOf('@media (max-width:820px)'))
   assert.ok(!media.includes('.rq-with-panel .rq-narrow{display:none}'), 'the list stays behind the pop-up')
-  assert.match(media, /\.rq-with-panel \.rq-panel\{position:fixed;inset:\d+px;/)
+  assert.match(media, /\.rq-with-panel \.rq-panel\{position:fixed;inset:0;/)
   assert.match(T.CSS, /\.rq-diffview\{display:flex;flex-direction:column;min-height:0\}\.rq-diffview>\.gv\{flex:1;min-height:0\}/)
 })

@@ -250,3 +250,17 @@ test('a file link selects its card, so the panel belongs to the displayed card',
   assert.equal(T.state.selected, 'q1')
   assert.equal(T.state.panel.open, true)
 })
+
+test('two loads of the same card at once share one snapshot request', async () => {
+  const calls = []
+  let release
+  const gate = new Promise((r) => { release = r })
+  const { T } = withGv({ fetchImpl: async (url) => { calls.push(url); await gate; return okJson(snapOf({ changes: [entry('a.js')] })) } })
+  const item = question('Commit these changes?')
+  const a = T.loadChanges(item), b = T.loadChanges(item)
+  release()
+  await Promise.all([a, b])
+  assert.equal(calls.length, 1)
+  await T.loadChanges(item)
+  assert.equal(calls.length, 2, 'once the first load is done a new one fetches again')
+})
