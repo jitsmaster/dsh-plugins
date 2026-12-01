@@ -249,3 +249,123 @@ test('a card closed as superseded by someone else is not an acknowledgement', as
   await r.ps.check(); r.store.resolve(open(r.store)[0].id, { kind: 'superseded', by: 'other' })
   r.advance(60_000); await r.ps.check(); assert.equal(open(r.store).length, 1)
 })
+
+test('cadence: a change inside the window that stays changed is re-raised once digestMs has passed since the last raise', async () => {
+  const r = rig([S('a', 'PR 1')], { 1: info() })
+  await r.ps.check(); const first = open(r.store)[0].id
+  r.read[1] = approved(); r.advance(10 * 60_000)
+  let res = await r.ps.check()
+  assert.equal(res.raised, false); assert.equal(res.updated, true); assert.equal(open(r.store)[0].id, first)
+  r.advance(115 * 60_000) // 125 min since the raise, same changed digest
+  res = await r.ps.check()
+  assert.equal(res.raised, true); assert.notEqual(open(r.store)[0].id, first); assert.equal(open(r.store).length, 1)
+  assert.equal(open(r.store)[0].payload.rows[0].state, 'approved')
+  r.advance(3 * H); res = await r.ps.check()
+  assert.equal(res.raised, false, 'already raised this digest: no repeat')
+})
+
+test('cadence: a digest unchanged since the raise is never re-raised, however long it stays', async () => {
+  const r = rig([S('a', 'PR 1')], { 1: info() })
+  await r.ps.check(); const first = open(r.store)[0].id
+  r.advance(125 * 60_000)
+  const res = await r.ps.check()
+  assert.equal(res.raised, false); assert.equal(res.updated, true); assert.equal(open(r.store)[0].id, first)
+})
+
+test('raisedHash is persisted and restored; an old state without it falls back to the saved hash', async () => {
+  const io = memIo()
+  const r = rig([S('a', 'PR 1')], { 1: info() }, { io })
+  await r.ps.check()
+  assert.equal(JSON.parse(io.text).raisedHash, WAITING_HASH)
+  const r2 = rig([S('a', 'PR 1')], { 1: info() }, { io })
+  r2.store.add({ type: 'pr-status', payload: { rows: [] } })
+  r2.advance(3 * H) // far past digestMs, but this digest was already raised
+  assert.equal((await r2.ps.check()).raised, false)
+  const io3 = memIo(); io3.text = JSON.stringify({ v: 1, hash: WAITING_HASH, raisedAt: 100 * H, raisedHash: 42 })
+  const r3 = rig([S('a', 'PR 1')], { 1: info() }, { io: io3 })
+  r3.store.add({ type: 'pr-status', payload: { rows: [] } })
+  assert.equal((await r3.ps.check()).raised, false, 'a bad raisedHash type is ignored, not trusted')
+})
+
+test('a failed read after a good one keeps the old state; two failed passes flag poll-failed, a good read clears it', async () => {
+  const r = rig([S('a', 'PR 1')], { 1: approved() })
+  await r.ps.check()
+  r.read[1] = undefined; r.advance(60_000)
+  await r.ps.check()
+  let row = open(r.store)[0].payload.rows[0]
+  assert.equal(row.state, 'approved'); assert.deepEqual(row.flags, [])
+  r.advance(60_000); await r.ps.check()
+  row = open(r.store)[0].payload.rows[0]
+  assert.equal(row.state, 'approved'); assert.ok(row.flags.includes('poll-failed')); assert.equal(row.needsYou, true)
+  r.read[1] = approved(); r.advance(60_000); await r.ps.check()
+  row = open(r.store)[0].payload.rows[0]
+  assert.deepEqual(row.flags, []); assert.equal(row.needsYou, false)
+})
+
+test('a failed recheck of a gone PR keeps it gone: no row, no raise, retried only after another window', async () => {
+  const log = []
+  const sessions = [S('a', 'PR 1'), S('b', 'PR 2')]
+  const r = rig(sessions, {}, { goneRecheckMs: 30 * 60_000, scheduleOf: () => ({ list: async () => ({ items: [], total: 0 }) }),
+    readPr: async (id) => { log.push(id); return id === '1' ? info() : r.read[2] } })
+  r.read[2] = { missing: true }
+  await r.ps.check(); r.advance(60_000)
+  const rowsOf = () => open(r.store)[0].payload.rows.map((x) => x.prId)
+  assert.deepEqual(rowsOf(), ['1'])
+  r.read[2] = undefined; r.advance(31 * 60_000); log.length = 0
+  const res = await r.ps.check()
+  assert.ok(log.includes('2'), 'rechecked after the window')
+  assert.deepEqual(rowsOf(), ['1'], 'failed recheck: still gone, no row'); assert.equal(res.raised, false)
+  r.advance(10 * 60_000); log.length = 0; await r.ps.check()
+  assert.ok(!log.includes('2'), 'window re-armed: not retried on the next pass')
+  assert.deepEqual(rowsOf(), ['1'])
+  for (let i = 0; i < 3; i++) { r.advance(31 * 60_000); await r.ps.check() }
+  assert.deepEqual(rowsOf(), ['1'], 'repeated failures never count as a failed read for display')
+  r.read[2] = info(); r.advance(31 * 60_000); await r.ps.check()
+  assert.ok(open(r.store)[0].payload.rows.some((x) => x.prId === '2'), 'a successful read brings the reopened PR back')
+})
+
+test('a gone PR that expired but was not read because of the cap stays out of the digest until it is read', async () => {
+  const sessions = [S('a', 'PR 1'), S('b', 'PR 2'), S('c', 'PR 3')]
+  const log = []
+  const r = rig(sessions, {}, { maxReads: 1, goneRecheckMs: 30 * 60_000, readPr: async (id) => { log.push(id); return id === '2' ? { missing: true } : info() } })
+  for (let i = 0; i < 3; i++) { await r.ps.check(); r.advance(60_000) } // every PR read once; PR 2 is gone
+  const rowsOf = () => open(r.store)[0].payload.rows.map((x) => x.prId)
+  assert.deepEqual(rowsOf(), ['1', '3'])
+  r.advance(31 * 60_000)
+  // maxReads 1: PR 2 is expired but another PR has the older read time, so PR 2 is not read; it must not turn into a row
+  log.length = 0; await r.ps.check()
+  assert.deepEqual(log, ['1'], 'the oldest-read PR was the one read')
+  assert.ok(!rowsOf().includes('2'))
+})
+
+test('a never-settling controller.list times out as a failed pass and the next check runs again', { timeout: 3000 }, async () => {
+  const stop = keepAlive()
+  try {
+    let calls = 0
+    const ps = createPrStatus({ controllerOf: () => ({ list: () => { calls++; return never() } }), store: createStore(), callTimeoutMs: 20, io: memIo() })
+    const first = await ps.check()
+    assert.equal(first.ok, false); assert.equal(first.error, 'list-failed')
+    const second = await ps.check()
+    assert.equal(second.ok, false); assert.equal(calls, 2)
+  } finally { stop() }
+})
+
+test('one malformed PR does not kill the pass: its row becomes unknown without flags, the others are unaffected, no PR text is logged', async () => {
+  const logs = []
+  const bad = info({ pr: { status: 'active', get mergeStatus() { throw new Error('boom secret title') }, reviewers: [] } })
+  const r = rig([S('a', 'PR 1'), S('b', 'PR 2')], { 1: bad, 2: info({ pr: { status: 'active', mergeStatus: 'conflicts', reviewers: [] } }) }, { log: (m) => logs.push(m) })
+  const res = await r.ps.check()
+  assert.equal(res.ok, true); assert.equal(res.polled, 2)
+  const rows = open(r.store)[0].payload.rows
+  const row1 = rows.find((x) => x.prId === '1'); const row2 = rows.find((x) => x.prId === '2')
+  assert.equal(row1.state, 'unknown'); assert.deepEqual(row1.flags, []); assert.equal(row1.needsYou, false)
+  assert.ok(row2.flags.includes('conflict'))
+  assert.ok(logs.some((m) => m.includes('PR 1')) && !logs.join('\n').includes('secret title'))
+})
+
+test('malformed reviewers and threads in a read do not break the pass', async () => {
+  const weird = info({ pr: { status: 'active', mergeStatus: 'succeeded', reviewers: 'nope' }, threads: [null, { comments: [null] }, 'x'] })
+  const r = rig([S('a', 'PR 1')], { 1: weird })
+  const res = await r.ps.check()
+  assert.equal(res.ok, true); assert.equal(open(r.store)[0].payload.rows[0].state, 'waiting-for-reviewer')
+})

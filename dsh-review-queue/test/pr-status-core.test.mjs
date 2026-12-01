@@ -68,6 +68,30 @@ test('classify: missing PR is unknown until two failed passes, then poll-failed'
   assert.equal(missing.state, 'poll-failed'); assert.deepEqual(missing.flags, ['poll-not-running']); assert.equal(missing.needsYou, true)
 })
 
+test('classify: a PR with a last good reading flags poll-failed after two failed passes, keeping its state; one failure changes nothing', () => {
+  const base = classify({ pr: pr(), threads: [], now, staleMs: 0, failedPasses: 0 })
+  const one = classify({ pr: pr(), threads: [], now, staleMs: 0, failedPasses: 1 })
+  assert.deepEqual(one, base); assert.equal(one.needsYou, false)
+  const two = classify({ pr: pr(), threads: [], now, staleMs: 0, failedPasses: 2 })
+  assert.equal(two.state, 'waiting-for-reviewer'); assert.deepEqual(two.flags, ['poll-failed']); assert.equal(two.needsYou, true)
+  const approvedTwo = classify({ pr: pr({ reviewers: [{ vote: 10, isRequired: true }] }), threads: [], now, staleMs: 0, failedPasses: 5 })
+  assert.equal(approvedTwo.state, 'approved'); assert.ok(approvedTwo.flags.includes('poll-failed')); assert.equal(approvedTwo.needsYou, true)
+})
+
+test('classify and helpers survive malformed PR data: non-array reviewers, null comments, null threads', () => {
+  for (const reviewers of ['x', 7, { vote: -5 }, null, [null, undefined, 3]]) {
+    const r = classify({ pr: pr({ reviewers }), threads: [], now, staleMs: 0 })
+    assert.equal(r.state, 'waiting-for-reviewer'); assert.ok(!r.flags.includes('rejected'))
+  }
+  assert.ok(classify({ pr: pr({ reviewers: [null, { vote: -5 }] }), threads: [], now, staleMs: 0 }).flags.includes('rejected'))
+  const threads = [null, undefined, 'x', { id: 1, comments: null }, { id: 2, comments: 'x' }, { id: 3, status: 'active', comments: [null, undefined, 5, { id: 1, publishedDate: new Date(10 * H).toISOString() }] }]
+  const r = classify({ pr: pr(), threads, now, staleMs: 8 * H })
+  assert.equal(r.state, 'comments-pending'); assert.equal(r.last, 10 * H)
+  assert.equal(classify({ pr: pr(), threads: { not: 'an array' }, now, staleMs: 0 }).state, 'waiting-for-reviewer')
+  assert.equal(lastActivityOf([null, { comments: [null] }, { comments: 'x' }]), undefined)
+  assert.equal(lastActivityOf('x'), undefined)
+})
+
 test('agoText and buildDigest: ordering, hash stability, 30-row cap', () => {
   assert.equal(agoText(now - 3 * H, now), '3 h ago'); assert.equal(agoText(now - 5 * 60_000, now), '5 min ago'); assert.equal(agoText(undefined, now), 'unknown')
   const rows = [{ prId: '2', state: 'waiting-for-reviewer', flags: [], needsYou: false, stale: false, last: 1 }, { prId: '1', state: 'blocked-on-user', flags: ['question'], needsYou: true, stale: false, last: 2 }]
