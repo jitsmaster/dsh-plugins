@@ -1046,7 +1046,9 @@ function imageFilesOf(data) {
 		function closePanel() { set({ panel: { ...state.panel, open: false } }); }
 		function togglePanel() { if (!state.panel.view) return; set({ panel: { ...state.panel, open: !state.panel.open } }); }
 		/** The panel is on show only while it is open and the selected card is the one it was opened for. */
-		function panelShown(st, sel) { return !!(st.panel.open && sel && st.panel.params && sel.id === st.panel.params.itemId); }
+		function panelShown(st, sel) { return !!(st.panel.open && panelAvailable(st, sel)); }
+		/** The panel has a view for the selected card (it was opened for that card): only then the header toggle has anything to show or hide. */
+		function panelAvailable(st, sel) { return !!(st.panel.view && sel && st.panel.params && sel.id === st.panel.params.itemId); }
 		/** Whether the panel is drawn right now: Panel() builds the selected card, and so the panel, on the waiting and held views only. */
 		function panelOnShow() { const v = viewOf(state); return (v === "waiting" || v === "held") && panelShown(state, currentItem()); }
 		/** Takes a fresh snapshot into the store. */
@@ -1846,8 +1848,8 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			+ ".rq-split{flex:1;min-height:0;display:grid;grid-template-columns:minmax(260px,360px) 1fr}.rq-with-panel{grid-template-columns:minmax(260px,320px) minmax(320px,1fr) minmax(360px,1.3fr)}.rq-panel{min-width:0;min-height:0;display:flex;flex-direction:column;border-left:1px solid var(--rq-border);overflow:hidden}.rq-panel-h{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--rq-border)}.rq-panel>:last-child{flex:1;min-height:0;overflow:auto}.rq-side{border-right:1px solid var(--rq-border);overflow:auto;padding:10px;display:flex;flex-direction:column;gap:4px}"
 			+ ".rq-detail{overflow:auto;padding:16px 20px}.rq-row-i{display:flex;flex-direction:column;gap:2px;text-align:left;border:1px solid transparent!important;border-radius:8px;padding:8px 10px}"
 			+ ".rq-row-i{cursor:pointer}.rq-row-i:hover{background:var(--rq-hover)}.rq-row-i.sel,.rq-row-i[aria-selected=true]{background:var(--rq-hover);border-color:transparent!important}"
-			+ "@media (max-width:820px){.rq-split{display:block;overflow:auto}.rq-side{display:none}.rq-detail{display:none}.rq-split .rq-narrow{display:flex}.rq-with-panel .rq-narrow{display:none}.rq-with-panel .rq-panel{display:flex;border-left:0}}.rq-narrow{display:none;flex-direction:column;gap:12px;padding:12px}"
-			+ ".rq-changes{display:flex;flex-direction:column;align-items:flex-start;gap:2px;margin:8px 0}.rq-file{font-family:ui-monospace,Consolas,monospace}";
+			+ "@media (max-width:820px){.rq-split{display:block;overflow:auto}.rq-side{display:none}.rq-detail{display:none}.rq-split .rq-narrow{display:flex}.rq-with-panel .rq-panel{position:fixed;inset:12px;z-index:9985;border:1px solid var(--rq-border);border-radius:12px;background:var(--rq-base);box-shadow:0 12px 40px #000a}}.rq-narrow{display:none;flex-direction:column;gap:12px;padding:12px}"
+			+ ".rq-changes{display:flex;flex-direction:column;align-items:flex-start;gap:2px;margin:8px 0}.rq-file{font-family:ui-monospace,Consolas,monospace}.rq-diffview{display:flex;flex-direction:column;min-height:0}.rq-diffview>.gv{flex:1;min-height:0}";
 
 		let styled = false;
 		function ensureStyle() {
@@ -2168,7 +2170,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			if (!c) return null;
 			return h("div", { className: "rq-changes", "data-changes": item.id },
 				h("div", { className: "rq-sub" }, "Changes (" + c.total + " file" + (c.total === 1 ? "" : "s") + ")"),
-				c.files.map((f) => h("button", { key: f.path, type: "button", className: "rq-link rq-file", title: f.path, onClick: () => openPanel("diff", { sessionId: item.sessionId, itemId: item.id, path: f.path, scope: f.scope, status: f.status, files: c.files }) }, baseName(f.path) + " +" + f.added + " −" + f.deleted)),
+				c.files.map((f) => h("button", { key: f.path, type: "button", className: "rq-link rq-file", title: f.path, onClick: () => { selectItem(item.id); openPanel("diff", { sessionId: item.sessionId, itemId: item.id, path: f.path, scope: f.scope, status: f.status, files: c.files }); } }, baseName(f.path) + " +" + f.added + " −" + f.deleted)),
 				c.more > 0 ? h("div", { className: "rq-sub" }, "and " + c.more + " more") : null);
 		}
 
@@ -2207,7 +2209,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				mergedNote(item) ? h("div", { className: "rq-sub", "data-merged": item.id }, mergedNote(item)) : null,
 				triageNote(item) ? h("div", { className: "rq-sub rq-ai", "data-ai-note": item.id }, triageNote(item)) : null,
 				h(Body, { item, full }),
-				forceFull && isCommitCard(item) ? h(ChangesRow, { item }) : null,
+				full && isCommitCard(item) ? h(ChangesRow, { item }) : null,
 				st.errors[item.id] ? h("div", { className: "rq-err" }, st.errors[item.id]) : null,
 				h("div", { className: "rq-row" },
 					h("button", { className: "rq-btn rq-play", disabled: st.busy[item.id], title: reading ? "Stop reading" : "Read the whole message aloud", "aria-pressed": reading, onClick: () => (reading ? act("/v1/stop", {}, item.id) : act("/v1/read", { id: item.id }, item.id)) }, reading ? "■ Stop reading" : "▶ Read aloud"),
@@ -2541,7 +2543,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				snap && snap.triage && snap.triage.enabled === false ? h("button", { type: "button", className: "rq-count", "data-ai-off": true, title: aiOffTitle, onClick: () => setView("rules") }, "AI off") : null,
 				aiChip ? h("button", { type: "button", className: "rq-count", "data-ai-report": true, title: aiChip.title, onClick: () => { set({ filter: { ...state.filter, type: "all", query: "", resolvedBy: "ai" } }); setView("resolved"); } }, aiChip.label) : null,
 				h("span", { className: "rq-grow" }),
-				st.panel.view ? h("button", { type: "button", className: "rq-btn", "data-rq": "panel-toggle", "aria-pressed": !!st.panel.open, title: "Show or hide the panel", onClick: togglePanel }, "Panel") : null,
+				panelAvailable(st, st.snap && (viewOf(st) === "waiting" || viewOf(st) === "held") ? currentItem() : undefined) ? h("button", { type: "button", className: "rq-btn", "data-rq": "panel-toggle", "aria-pressed": !!st.panel.open, "aria-label": "Show or hide the panel", title: "Show or hide the panel", onClick: togglePanel }, "Panel") : null,
 				h("button", { className: "rq-btn pri", title: "Start a new session and follow it from this list", onClick: openTodoForm }, "+ New todo"),
 				h("button", { type: "button", className: "rq-iconx", title: "Close (Esc)", "aria-label": "Close (Esc)", onClick: () => setOverlay(false) }, "✕"));
 		}
@@ -2830,7 +2832,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		Object.assign(exports.__test, { patchForm, openTodoForm, closeTodoForm, installDraftFlush, canTune, nextFormAfterTune, tuneTodo, undoTune, setTuneAnswer, applyTuneAnswers, skipTuneQuestions, revealSessionRow, setHostOpen: (fn) => { hostApi.openSession = fn; }, setHostSidebar: (fn) => { hostApi.sidebar = fn; }, openGitTab, viewChanges, canViewChanges, imageFilesOf, addImages, removeImage, clearImages, TodoForm, loadEfforts });
 		Object.assign(exports.__test, { hotkeyAction, installHotkey, act, errorText, openSession, resolvedOpenAction, isButtonClick, Panel, PhoneHost, loadPhonePanel, viewOf, setView, nextTabId, openDialog, closeDialog, overlayKey, setPhoneImporter: (fn) => { phoneImporter = fn; phonePanel = undefined; } });
 		Object.assign(exports.__test, { loadGitView });
-		Object.assign(exports.__test, { registerPanelView, openPanel, closePanel, togglePanel, panelShown, PanelPane, Head });
+		Object.assign(exports.__test, { registerPanelView, openPanel, closePanel, togglePanel, panelShown, panelAvailable, PanelPane, Head });
 		Object.assign(exports.__test, { cardText, isCommitCard, changeLinks, loadChanges, ChangesRow, DiffPanelView });
 		return module.exports;
 	}

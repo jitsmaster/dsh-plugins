@@ -158,14 +158,17 @@ test('Panel adds the third column only while the panel is shown for the selected
   assert.equal(findAll(T.Panel(), (n) => n.type === T.PanelPane).length, 1)
 })
 
-test('the Head shows the panel toggle only when a view is set', () => {
+test('the Head shows the panel toggle only while the panel has a view for the selected card', () => {
   const { T } = load()
-  const toggles = () => findAll(T.Head({ snap: null }), (n) => n.props?.['data-rq'] === 'panel-toggle')
+  T.state.snap = { snapshotId: 'e:1', open: [item('a'), item('b')], resolved: [] }
+  T.set({ selected: 'a' })
+  const toggles = () => findAll(T.Head({ snap: T.state.snap }), (n) => n.props?.['data-rq'] === 'panel-toggle')
   assert.equal(toggles().length, 0)
   T.openPanel('x', { itemId: 'a' })
   let btn = toggles()
   assert.equal(btn.length, 1)
   assert.equal(btn[0].props['aria-pressed'], true)
+  assert.equal(btn[0].props['aria-label'], 'Show or hide the panel')
   assert.equal(btn[0].props.onClick, T.togglePanel)
   T.closePanel()
   btn = toggles()
@@ -173,9 +176,39 @@ test('the Head shows the panel toggle only when a view is set', () => {
   assert.equal(btn[0].props['aria-pressed'], false)
 })
 
-test('CSS: three columns with the panel, and the panel replaces the detail pane on a narrow screen', () => {
+test('the Head toggle is gone once the displayed card is not the panel card, and on views without a list', () => {
+  const { T } = load()
+  T.state.snap = { snapshotId: 'e:1', open: [item('a'), item('b')], resolved: [] }
+  T.set({ selected: 'a' })
+  const toggles = () => findAll(T.Head({ snap: T.state.snap }), (n) => n.props?.['data-rq'] === 'panel-toggle')
+  T.openPanel('x', { itemId: 'a' })
+  assert.equal(toggles().length, 1)
+  T.set({ selected: 'b' })
+  assert.equal(toggles().length, 0, 'another card is displayed: a toggle would do nothing')
+  T.set({ selected: 'a', showRules: true })
+  assert.equal(toggles().length, 0, 'the Rules view draws no panel')
+  T.set({ showRules: false, snap: { snapshotId: 'e:2', open: [item('b')], resolved: [] }, selected: null })
+  assert.equal(toggles().length, 0, 'the panel card left the queue')
+})
+
+test('Esc closes a panel that is open on the held view and leaves the overlay open', () => {
+  const { T } = load()
+  const held = item('h', { type: 'onhold' })
+  T.state.snap = { snapshotId: 'e:1', open: [held], resolved: [] }
+  T.set({ overlay: true, showHeld: true, selected: 'h' })
+  T.openPanel('x', { itemId: 'h' })
+  esc(T)
+  assert.equal(T.state.panel.open, false)
+  assert.equal(T.state.overlay, true)
+  esc(T)
+  assert.equal(T.state.overlay, false)
+})
+
+test('CSS: three columns with the panel, a pop-up over the overlay on a narrow screen, and a flex column for the diff', () => {
   const { T } = load()
   assert.match(T.CSS, /\.rq-with-panel\{grid-template-columns:[^;}]+ [^;}]+ [^;}]+\}/)
   const media = T.CSS.slice(T.CSS.indexOf('@media (max-width:820px)'))
-  assert.ok(media.includes('.rq-with-panel .rq-narrow{display:none}'))
+  assert.ok(!media.includes('.rq-with-panel .rq-narrow{display:none}'), 'the list stays behind the pop-up')
+  assert.match(media, /\.rq-with-panel \.rq-panel\{position:fixed;inset:\d+px;/)
+  assert.match(T.CSS, /\.rq-diffview\{display:flex;flex-direction:column;min-height:0\}\.rq-diffview>\.gv\{flex:1;min-height:0\}/)
 })

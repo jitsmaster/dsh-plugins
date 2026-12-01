@@ -222,3 +222,31 @@ test('the CSS has the Changes row rules', () => {
   assert.match(T.CSS, /\.rq-changes\{display:flex;flex-direction:column;align-items:flex-start;gap:2px;margin:8px 0\}/)
   assert.match(T.CSS, /\.rq-file\{font-family:ui-monospace,Consolas,monospace\}/)
 })
+
+test('ChangesRow loads the changes of its card from an effect keyed on the card id', async () => {
+  const effects = []
+  const calls = []
+  const { T } = withGv({ react: { createElement: el, useEffect: (fn, deps) => effects.push({ fn, deps }) }, fetchImpl: async (url) => { calls.push(url); return okJson(snapOf({ changes: [entry('a.js')] })) } })
+  T.ChangesRow({ item: question('Commit these changes?', { sessionId: 'sess/1' }) })
+  assert.equal(effects.length, 1)
+  assert.deepEqual(plain(effects[0].deps), ['q1'])
+  effects[0].fn()
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(calls, ['/git-view/v1/snapshot?session=sess%2F1'])
+  assert.equal(plain(T.state.changes.q1).total, 1)
+})
+
+test('Card also shows the Changes row when a list-side card is expanded (the narrow layout)', () => {
+  const { T } = withGv({ react: { createElement: el, useState: (v) => [typeof v === 'function' ? v() : v, () => {}] } })
+  const commit = question('Commit these changes?', { position: 1, createdAt: 1 })
+  T.set({ expanded: { q1: true } })
+  assert.equal(findAll(T.Card({ item: commit }), (n) => n.type === T.ChangesRow).length, 1)
+})
+
+test('a file link selects its card, so the panel belongs to the displayed card', () => {
+  const { T } = withGv()
+  T.set({ changes: { q1: plain(T.changeLinks(snapOf({ changes: [entry('a.js')] }))) }, selected: 'other' })
+  findAll(T.ChangesRow({ item: question('Commit these changes?') }), (n) => n.type === 'button')[0].props.onClick()
+  assert.equal(T.state.selected, 'q1')
+  assert.equal(T.state.panel.open, true)
+})
