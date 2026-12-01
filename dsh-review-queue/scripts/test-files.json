@@ -372,5 +372,6 @@
   "test/pr-status-core.test.mjs",
   "test/pr-status-fetch.test.mjs",
   "test/pr-status-run.test.mjs",
-  "test/pr-status-card.test.mjs"
+  "test/pr-status-card.test.mjs",
+  "test/pr-status-wiring.test.mjs"
 ]

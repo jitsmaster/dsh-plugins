@@ -69,6 +69,7 @@ import { createTaskbarBadge } from './taskbar.js'
 import { createSurveyLogReader } from './tip-survey.js'
 import { CHECK_MS, IDLE_MS, createIdleJudge, createIdleResumer, createLogReader } from './idle-resume.js'
 import { ASK_CHECK_MS, ASK_IDLE_MS, BEAT_MS, createIdleAsker, createSleepTracker } from './idle-ask.js'
+import { createPrStatus } from './pr-status.js'
 import { createTriageJudge } from './triage-judge.js'
 import { createQuestionMerge, createSameJudge } from './question-merge.js'
 import { createTriageLog } from './triage-log.js'
@@ -381,6 +382,27 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
     store.onChange(() => { void asker.archiveAnswered() })
   }
 
+  // PR status digest (pr-status.js): off unless prStatus: true or env DSH_RQ_PR_STATUS=1. One pr-status card (no session) for every "PR <n>" polling session, read with the PAT from the environment only (no az process).
+  // Tunables: prStatusStaleHours (8), prStatusDigestMinutes (120), prStatusStartMs (120000), prStatusCheckMs (600000); a non-finite or non-positive value falls back to the default (a start of 0 is allowed).
+  const prStatusWanted = config.prStatus === true || (config.prStatus !== false && process.env.DSH_RQ_PR_STATUS === '1')
+  const prStatusTimers = []
+  if (prStatusWanted) {
+    const positive = (v, fallback) => (Number.isFinite(v) && v > 0 ? v : fallback)
+    const prStatus = createPrStatus({
+      controllerOf, store, registryOf, heldIds, log,
+      scheduleOf: () => safe(() => ctx.get?.('schedule')),
+      staleMs: positive(config.prStatusStaleHours, 8) * 3600_000,
+      digestMs: positive(config.prStatusDigestMinutes, 120) * 60_000,
+      env: config.prStatusDeps?.env ?? process.env,
+      ...(config.prStatusDeps?.readPr ? { readPr: config.prStatusDeps.readPr } : {}),
+      io: stateDir ? fileIo(join(stateDir, 'pr-status.json')) : undefined,
+    })
+    const startMs = Number.isFinite(config.prStatusStartMs) && config.prStatusStartMs >= 0 ? config.prStatusStartMs : 120_000
+    const first = setTimeout(() => { void prStatus.check() }, startMs); first.unref?.()
+    const every = setInterval(() => { void prStatus.check() }, positive(config.prStatusCheckMs, 600_000)); every.unref?.()
+    prStatusTimers.push(first, every)
+  }
+
   // The ticket check of the held sessions every onHoldCheckMs (default 10 minutes; 0 turns it off; off in node --test runs unless onHoldCheckMs is set).
   const holdTimers = []
   const holdEvery = Number.isFinite(config.onHoldCheckMs) ? config.onHoldCheckMs : (process.env.NODE_TEST_CONTEXT === undefined ? 10 * 60_000 : 0)
@@ -403,7 +425,7 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
   const sessionsTimer = setInterval(() => { void queue.refreshSessions() }, config.sessionsRefreshMs ?? 5000)
   sessionsTimer.unref?.()
   let wiring
-  ctx.effect?.(() => async () => { clearInterval(autoClearTimer); clearInterval(pruneTimer); clearInterval(sessionsTimer); triage?.stop(); questionMerge?.stop(); aiReporter?.stop(); queue.stopTipSurvey?.(); pausedTimers.forEach(clearTimeout); try { let cancelTimer; await Promise.race([(async () => { await limitSignIn.cancel(); await limitSignIn.whenDone() })(), new Promise((resolve) => { cancelTimer = setTimeout(() => { log('limit-signin: cancel at shutdown timed out'); resolve() }, config.limitCancelTimeoutMs ?? 10_000); cancelTimer.unref?.() })]).finally(() => clearTimeout(cancelTimer)) } catch (error) { log('limit-signin: cancel at shutdown failed: ' + String(error?.message ?? error)) } idleTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); askTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); holdTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); capture.dispose(); reader.stop(); await taskbar?.dispose(); await wiring?.dispose() }, 'review-queue: stop')
+  ctx.effect?.(() => async () => { clearInterval(autoClearTimer); clearInterval(pruneTimer); clearInterval(sessionsTimer); triage?.stop(); questionMerge?.stop(); aiReporter?.stop(); queue.stopTipSurvey?.(); pausedTimers.forEach(clearTimeout); try { let cancelTimer; await Promise.race([(async () => { await limitSignIn.cancel(); await limitSignIn.whenDone() })(), new Promise((resolve) => { cancelTimer = setTimeout(() => { log('limit-signin: cancel at shutdown timed out'); resolve() }, config.limitCancelTimeoutMs ?? 10_000); cancelTimer.unref?.() })]).finally(() => clearTimeout(cancelTimer)) } catch (error) { log('limit-signin: cancel at shutdown failed: ' + String(error?.message ?? error)) } idleTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); askTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); holdTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); prStatusTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); capture.dispose(); reader.stop(); await taskbar?.dispose(); await wiring?.dispose() }, 'review-queue: stop')
 
   // Dev route: drive the real handlers with a fake agent so the whole path (item, card answer, expiry) can be tried
   // without a model. Off unless asked for.
