@@ -118,7 +118,7 @@ A question or permission card of a session that talks about a commit (its text c
 
 - **`dsh-git-view` is optional.** The list of changed files and the diff come from it (its snapshot and diff routes, read only; the queue adds no route of its own). Without it, or when the session has no workspace or git is busy, the row is not shown and the panel says "This view is not available". Nothing blocks answering the card.
 - **Toggle and Esc:** once a panel view is set, a **Panel** button in the header shows or hides it. **Esc** closes things in this order: dialog, todo form, panel (only while it is on screen on the *Waiting* or *On hold* view), Phone tab, the overlay. Selecting another card closes the panel, because its content belongs to the old card. The panel is not remembered across a reload (a diff would be stale).
-- **Narrow layout:** below 820px the panel replaces the card (one column; its ✕ goes back to the card).
+- **Narrow layout:** at 820px and narrower the panel replaces the card (one column; its ✕ goes back to the card).
 - **Other views:** the panel is generic. `registerPanelView(id, { title, Component })` in `lib/client.js` adds a view (`title` is a string or `(params) => string`; `Component` gets `{ params }`), and `openPanel(id, params)` shows it. `params.itemId` names the card the panel belongs to: the panel only shows while that card is selected. `closePanel()` and `togglePanel()` hide and show it. An unknown id shows "This view is not available". The built-in view is `diff`, with params `{ sessionId, itemId, path, scope, status, files }`.
 
 ## Install
