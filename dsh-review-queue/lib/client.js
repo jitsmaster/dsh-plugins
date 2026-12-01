@@ -298,7 +298,6 @@ window.__ModuleLoader__.load({
 		const isLimitSigninItem = (item) => !!(item && item.type === "paused" && item.payload && Array.isArray(item.payload.kinds) && item.payload.kinds.indexOf("limit-signin") >= 0);
 		/** An item that stands for a session (everything but the pinned sign-in card). */
 		const isSessionItem = (item) => !isLimitSigninItem(item);
-		/** Heading of a card: the task title, else the session title. */
 		/** All the text of a question or permission card (headers, questions, option labels and descriptions; summary, detail, tool name, reason); "" for every other type. */
 		function cardText(item) {
 			if (!item) return "";
@@ -328,6 +327,7 @@ window.__ModuleLoader__.load({
 			const files = all.slice(0, cap);
 			return { files, more: all.length - files.length, total: all.length };
 		}
+		/** Heading of a card: the task title, else the session title. */
 		const cardTitle = (item) => (isLimitSigninItem(item) ? "Session limit reached" : plainAction(item && (item.title || (isFollowUp(item) ? followUpTitle(item) : item.sessionTitle))) || "Untitled");
 
 		/** Id of the item to select once `id` leaves the list: the next one, else the previous one. */

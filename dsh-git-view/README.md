@@ -41,6 +41,21 @@ The host half records each session's cwd and the worktree its tool calls touch (
 
 Routes: `/v1/snapshot`, `/v1/commit`, `/v1/diff`, `/v1/history`, `/v1/blob`. The API is read-only and accepts requests only from the DSH web origin.
 
+## DiffPanel: one file's diff for another plugin
+
+The client module also exports `DiffPanel`, a React component that shows the diff of one file with the same renderer as the Git tab (word highlight, folding, image diffs, binary and large-file placeholders). The review queue embeds it in its right panel (`require("dsh-git-view/client")`, declared in its `dsh.client.external`).
+
+| Prop | Default | Meaning |
+| --- | --- | --- |
+| `sessionId` | | The DSH session whose folder is diffed (required; with no `sessionId` or `path` it shows "No file selected"). |
+| `path` | | Path of the file, as in the snapshot. |
+| `scope` | `all` | `all` is `git diff HEAD` (staged and unstaged tracked files, not untracked ones); use `untracked` for an untracked file. |
+| `status` | `M` | The file's status letter from the snapshot (`A`, `M`, `D`, ...). |
+| `diffMode` | `split` | `split` (side by side) or `inline`. |
+| `onBack` | no-op | Called by the diff's back button. |
+
+`DiffPanel` keeps its own view preferences (wrap, whitespace, whole file, mode) in component state: they are not persisted and do not touch the Git tab's saved preferences. It calls the same read-only `/git-view/v1/diff` route. `GitTab` is unchanged.
+
 ## Limits
 
 - No syntax highlighting in diffs.

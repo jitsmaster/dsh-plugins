@@ -365,5 +365,8 @@
   "test/swipe-reopen.test.mjs",
   "test/client-detail-scroll-reset.test.mjs",
   "test/mobile-item-scroll-reset.test.mjs",
-  "test/session-gone.test.mjs"
+  "test/session-gone.test.mjs",
+  "test/client-panel-gitview.test.mjs",
+  "test/client-panel.test.mjs",
+  "test/client-panel-changes.test.mjs"
 ]
