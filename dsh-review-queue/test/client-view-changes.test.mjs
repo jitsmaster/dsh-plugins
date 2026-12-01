@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { loadClient, need, tick, source } from './client-todo-helpers.mjs'
 
-// "View Changes" next to "Open session": opens the session like Open session does, then opens the Git tab (kind "git", dsh-git-view) in the
+// "Git view" next to "Open session": opens the session like Open session does, then opens the Git tab (kind "git", dsh-git-view) in the
 // right panel of that session. The right panel (ctx.sidebarRight) acts on the session on screen, so the call waits until that is the session.
 const timers = () => {
   const q = []
@@ -96,12 +96,12 @@ test('canViewChanges: needs both the session opener and the right panel service'
   assert.equal(T.canViewChanges(), false)
 })
 
-test('source: View Changes sits beside Open session on a started todo, an open card and a resolved card', () => {
+test('source: Git view sits beside Open session on a started todo, an open card and a resolved card', () => {
   const todo = source.slice(source.indexOf('function TodoBody'), source.indexOf('function FollowUpBody'))
   const card = source.slice(source.indexOf('function Card('), source.indexOf('function HoldButton'))
   const resolved = source.slice(source.indexOf('function ResolvedCard'), source.indexOf('function ResolvedList'))
   for (const [name, body] of [['todo', todo], ['card', card], ['resolved', resolved]]) {
-    assert.match(body, /View Changes/, name)
+    assert.match(body, /Git view/, name)
     assert.match(body, /viewChanges\(/, name)
     assert.match(body, /Open session/, name)
   }

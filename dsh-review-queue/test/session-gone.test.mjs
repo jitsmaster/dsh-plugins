@@ -9,7 +9,7 @@ import { createReviewQueue } from '../service.js'
 import { createSessionCounter } from '../sessions.js'
 import { canPost, hasThread } from '../lib/mobile/thread.js'
 
-// A resolved item stays in the list when its session is gone, but loses its session controls (Open session, View Changes; on the phone the
+// A resolved item stays in the list when its session is gone, but loses its session controls (Open session, Git view; on the phone the
 // conversation, the composer and Archive session). The app marks its own resolved items `sessionGone` from the session list.
 
 const GRACE = 60_000
@@ -195,7 +195,7 @@ function loadClient() {
   return registered.factory(() => stubReact).__test
 }
 
-test('desktop: no Open session control (or View Changes) on a resolved item whose session is gone', () => {
+test('desktop: no Open session control (or Git view) on a resolved item whose session is gone', () => {
   const T = loadClient()
   assert.equal(T.resolvedOpenAction({ sessionId: 's1', sessionGone: true }, true), 'none')
   assert.equal(T.openControl({ type: 'todo', sessionId: 's1', sessionGone: true }, true), 'none')
@@ -224,13 +224,13 @@ test('phone: a session that exists keeps them', () => {
   }
 })
 
-// ---- wiring: the cards use these predicates (a gone item shows no View Changes / Open session, no archive button, no conversation)
-test('desktop: View Changes and Open session sit inside the canOpen branch of ResolvedCard', () => {
+// ---- wiring: the cards use these predicates (a gone item shows no Git view / Open session, no archive button, no conversation)
+test('desktop: Git view and Open session sit inside the canOpen branch of ResolvedCard', () => {
   const start = source.indexOf('function ResolvedCard')
   const card = source.slice(start, source.indexOf('function ResolvedList'))
   const branch = card.slice(card.indexOf('canOpen ? h("div", { className: "rq-row" }'))
   assert.match(branch, /Open session/)
-  assert.match(branch, /View Changes/)
+  assert.match(branch, /Git view/)
   assert.match(card, /resolvedOpenAction\(it, !!hostApi\.openSession\) === "open"/)
 })
 
