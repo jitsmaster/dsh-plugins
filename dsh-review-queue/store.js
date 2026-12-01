@@ -249,11 +249,11 @@ export function createStore({ now = Date.now, uuid = () => randomUUID().slice(0,
       if (any) changed()
       return any
     },
-    /** Resolve open items whose session is not in liveIds (after a restart, or when sessions were deleted). */
+    /** Resolve open items whose session is not in liveIds (after a restart, or when sessions were deleted). A pr-status digest belongs to no session and is never closed here. */
     reconcile(liveIds) {
       let any = false
       for (const item of items.values()) {
-        if (item.status === 'open' && !liveIds.has(item.sessionId)) {
+        if (item.status === 'open' && item.type !== 'pr-status' && !liveIds.has(item.sessionId)) {
           item.status = 'resolved'; shownIds.delete(item.id); item.resolvedAt = now(); item.resolution = { kind: 'session-ended' }; reindex(item); emitResolved(item); any = true
         }
       }

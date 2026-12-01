@@ -20,7 +20,7 @@ export const ORPHAN_KEEP_MS = 24 * 3600 * 1000
 const ID = /^[A-Za-z0-9]{4,32}$/
 const ENDED = new Set(['question', 'permission'])
 /** Only work that outlives its process can change hands: a question or permission died with the app that held its promise. */
-const ADOPTABLE = new Set(['completed', 'pr-merged', 'archive', 'todo', 'onhold'])
+const ADOPTABLE = new Set(['completed', 'pr-merged', 'archive', 'todo', 'onhold', 'pr-status'])
 /** `decision` is written only by the app's own triage runner (local store). The owner sync carries it as a trusted op (hub-store validates its shape); every other path (agent ops) still cannot set it. */
 const BLOCKED = [...HUB_FIELDS, '__proto__']
 const TRUSTED = (inst) => ({ owner: inst.id, trusted: true })

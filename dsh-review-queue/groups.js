@@ -4,7 +4,7 @@
  * Items with no sessionId, and housekeeping types, stay single cards.
  */
 
-const SINGLE_TYPES = new Set(['todo', 'onhold', 'archive', 'pr-merged', 'paused'])
+const SINGLE_TYPES = new Set(['todo', 'onhold', 'archive', 'pr-merged', 'paused', 'pr-status'])
 
 /** The id of the group an item belongs to: its session, or `item:<id>` for a card that stands alone. */
 export function groupIdOf(item) {

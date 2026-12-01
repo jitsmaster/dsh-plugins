@@ -331,6 +331,20 @@ function ArchiveBody({ item }) {
   </div>`
 }
 
+/** The PR status digest: one line per polling session and a Reviewed button only (same lines as the desktop card, from the shared core). */
+function PrStatusBody({ item }) {
+  const st = useStore()
+  const busy = st.busy[item.id]
+  const lines = getCore().prStatusLines(item.payload, Date.now())
+  return html`<div>
+    <div class="text">${lines[0]}</div>
+    ${lines.slice(1).map((line, n) => html`<div class="sub" key=${n}>${line}</div>`)}
+    <div class="row">
+      <button class="btn pri" disabled=${busy} onClick=${async () => { if (await act('/v1/reviewed', { id: item.id }, item.id)) go('/') }}>Reviewed</button>
+    </div>
+  </div>`
+}
+
 function PrMergedBody({ item }) {
   const st = useStore()
   const [ask, setAsk] = useState(false)
@@ -1006,7 +1020,7 @@ function ItemView({ id }) {
   if (!item) return html`<div class="empty">${st.snap ? 'That item is no longer here.' : 'Loading…'}</div>`
   const late = resolved && item.type === 'question' && item.resolution && item.resolution.kind === 'expired'
   const lateDefault = false // the late answer starts closed until the user chooses
-  const Body = item.type === 'question' ? QuestionBody : item.type === 'permission' ? PermissionBody : item.type === 'pr-merged' ? PrMergedBody : item.type === 'archive' ? ArchiveBody : item.type === 'todo' ? TodoBody : item.type === 'paused' ? PausedBody : item.type === 'onhold' ? HeldBody : CompletedBody
+  const Body = item.type === 'question' ? QuestionBody : item.type === 'permission' ? PermissionBody : item.type === 'pr-merged' ? PrMergedBody : item.type === 'pr-status' ? PrStatusBody : item.type === 'archive' ? ArchiveBody : item.type === 'todo' ? TodoBody : item.type === 'paused' ? PausedBody : item.type === 'onhold' ? HeldBody : CompletedBody
   const chat = hasThread(item) // every item with a session (not a todo): its conversation below the actions
   const writable = canPost(item) // and a composer at the bottom, except for a paused one (it is resumed at the PC)
   return html`<article class="card">

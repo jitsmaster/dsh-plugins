@@ -235,11 +235,24 @@ window.__ModuleLoader__.load({
 		const text = (v) => (typeof v === "string" ? v : "");
 		const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 		/** The item types whose resolvedBody is decided by type alone (a todo also needs text); a test keeps this in step with resolvedBody. */
-		const BODY_TYPES = new Set(["question", "permission", "completed", "paused", "onhold", "pr-merged", "archive"]);
+		const BODY_TYPES = new Set(["question", "permission", "completed", "paused", "onhold", "pr-merged", "archive", "pr-status"]);
 		/** Whether resolvedBody would return a body, decided from the type (and a todo's text) alone, so a closed fold never builds its message. */
 		function hasResolvedBody(item) {
 			if (!item || typeof item !== "object") return false;
 			return item.type === "todo" ? typeof item.text === "string" && item.text !== "" : BODY_TYPES.has(item.type);
+		}
+		/**
+		 * The lines of a PR status digest: a headline, then "PR 6863 · waiting for reviewer · last comment 3 h ago · flag" per row. Only ids, states, times and flags: the card never holds a title.
+		 * A state or flag is plain text with its dashes read as spaces (never a closed list: "unknown" and "poll-failed" are states too); a malformed payload gives fewer lines, never a throw.
+		 */
+		function prStatusLines(p, now) {
+			const rows = (p && Array.isArray(p.rows) ? p.rows : []).filter((r) => !!r && typeof r === "object");
+			const plain = (v) => (typeof v === "string" || typeof v === "number" ? String(v) : "").replace(/-/g, " ");
+			const needs = p && typeof p.needsYou === "number" && p.needsYou > 0 ? Math.floor(p.needsYou) : 0;
+			return [rows.length + " active PR polling session" + (rows.length === 1 ? "" : "s") + (needs ? ", " + needs + " need you" : "")].concat(rows.map((r) => {
+				const flags = (Array.isArray(r.flags) ? r.flags : []).filter((f) => typeof f === "string" && f);
+				return "PR " + plain(r.prId) + " · " + (plain(r.state) || "unknown") + (typeof r.last === "number" && r.last > 0 && typeof now === "number" ? " · last comment " + fmtAge(now - r.last) : "") + (flags.length ? " · " + flags.join(", ") : "");
+			}));
 		}
 		/**
 		 * The original message of a resolved item as plain read-only data (a waiting card's body without any control), shared by the desktop and the phone:
@@ -247,7 +260,7 @@ window.__ModuleLoader__.load({
 		 *  permission { kind, summary, detail?, risks, reason? }
 		 *  completed  { kind, summary, reply? }
 		 *  paused / onhold  { kind: "facts", facts: [string] }
-		 *  todo / pr-merged / archive  { kind: "text", text }
+		 *  todo / pr-merged / archive / pr-status  { kind: "text", text }
 		 * Undefined for an unknown type. Text is data only: the renderers must show it as text nodes.
 		 */
 		function resolvedBody(item, now) {
@@ -279,6 +292,7 @@ window.__ModuleLoader__.load({
 				case "onhold": return { kind: "facts", facts: heldFacts(item, now) };
 				case "todo": return typeof item.text === "string" && item.text ? { kind: "text", text: item.text } : undefined;
 				case "pr-merged": return { kind: "text", text: (typeof p.prId === "string" || typeof p.prId === "number") && p.prId !== "" ? "Pull request " + p.prId + " was merged." : "A pull request was merged." };
+				case "pr-status": return { kind: "text", text: prStatusLines(p, now).join("\n") };
 				case "archive": return { kind: "text", text: "This session asked to be archived." + (text(p.reason) ? " Reason: " + p.reason : "") };
 				default: return undefined;
 			}
@@ -583,7 +597,7 @@ window.__ModuleLoader__.load({
 			return cards.map((c) => [c.id, c.state, (c.places || []).filter((p) => p.ticket).length, c.ticketNote !== undefined && c.ticketNote !== null ? c.ticketNote : "", c.ticketsPending ? "p" : ""].map((v) => String(v).replace(/\|/g, "/")).join(":")).join(",");
 		}
 
-		const TYPE = { question: "Question", permission: "Permission", completed: "Done", "pr-merged": "PR merged", archive: "Archive", todo: "Todo", paused: "Paused", onhold: "On hold" };
+		const TYPE = { question: "Question", permission: "Permission", completed: "Done", "pr-merged": "PR merged", archive: "Archive", todo: "Todo", paused: "Paused", onhold: "On hold", "pr-status": "PR status" };
 		const typeLabel = (t) => TYPE[t] || t;
 		/** The chip text of one item: the pinned session-limit card says "Session limit", every other item its type's label. */
 		const itemTypeLabel = (item) => (isLimitSigninItem(item) ? "Session limit" : typeLabel(item && item.type));
@@ -718,6 +732,7 @@ function imageFilesOf(data) {
 						if (isLimitSigninItem(item)) return row("limit-signin", "Session limit reached", "user", true);
 						return row("paused", "Paused by a restart", "session", false);
 				case "onhold": return row("held", "On hold", "ticket", false);
+				case "pr-status": return row("pr-status", "PR status", "user", !!item.payload && item.payload.needsYou > 0, true);
 				case "todo":
 					switch (item.state) {
 						case "awaiting-confirm": return row("todo-confirm", "Confirm the workspace", "user", true, true);
@@ -837,7 +852,7 @@ function imageFilesOf(data) {
 			return "Resuming: " + p.started + " of " + p.total + " started, " + p.running + " working" + (p.waiting > 0 ? ", " + p.waiting + " waiting for a place" : "") + "…";
 		}
 		/** The filter chips, in order ("all" first); the phone page draws the same set. */
-		const FILTER_TYPES = ["all", "completed", "question", "permission", "pr-merged", "todo", "paused"];
+		const FILTER_TYPES = ["all", "completed", "question", "permission", "pr-merged", "todo", "paused", "pr-status"];
 		/** Who resolved an item, for the Resolved filter. */
 		const RESOLVED_BY = ["all", "me", "ai"];
 		/** The tab labels of RESOLVED_BY (desktop and phone). */
@@ -1803,7 +1818,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			+ ".rq-empty{margin:auto;text-align:center;color:var(--rq-mute);padding:32px 24px}"
 			+ ".rq-card{border:1px solid var(--rq-border);border-radius:9px;background:var(--rq-layer);padding:12px 14px;display:flex;flex-direction:column;gap:10px}.rq-card.sel{border-color:var(--rq-accent)}"
 			+ ".rq-card-h{display:flex;align-items:center;gap:8px;cursor:pointer;min-width:0}.rq-chip{flex:none;padding:1px 8px;border-radius:9px;font-size:11px;font-weight:600;background:var(--rq-layer2)}.rq-tier{opacity:.85}.rq-group-h{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:6px 4px 0;border-bottom:1px solid var(--rq-layer2)}.rq-group-title{font-weight:600}.rq-row-i.new{background:color-mix(in srgb,var(--rq-ok,#22c55e) 14%,transparent);box-shadow:inset 3px 0 0 var(--rq-ok,#22c55e);font-weight:600}.rq-tier0{outline:1px solid var(--rq-err)}.rq-tier1{outline:1px solid var(--rq-warn)}"
-			+ ".rq-chip.question{color:var(--rq-accent)}.rq-chip.permission{color:var(--rq-warn)}.rq-chip.completed{color:var(--rq-ok)}.rq-chip.pr-merged{color:var(--rq-ok)}.rq-chip.archive{color:var(--rq-warn)}.rq-chip.todo{color:var(--rq-accent)}.rq-chip.paused{color:var(--rq-warn)}.rq-chip.onhold{color:var(--rq-mute)}.rq-pos{flex:none;color:var(--rq-mute);font-size:12px}"
+			+ ".rq-chip.question{color:var(--rq-accent)}.rq-chip.permission{color:var(--rq-warn)}.rq-chip.completed{color:var(--rq-ok)}.rq-chip.pr-merged{color:var(--rq-ok)}.rq-chip.pr-status{color:var(--rq-warn)}.rq-chip.archive{color:var(--rq-warn)}.rq-chip.todo{color:var(--rq-accent)}.rq-chip.paused{color:var(--rq-warn)}.rq-chip.onhold{color:var(--rq-mute)}.rq-pos{flex:none;color:var(--rq-mute);font-size:12px}"
 			+ ".rq-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.rq-meta{margin-left:auto;flex:none;color:var(--rq-mute);font-size:12px;display:flex;gap:8px}"
 			+ ".rq-left{color:var(--rq-warn);font-variant-numeric:tabular-nums}.rq-left.soon{color:var(--rq-err);font-weight:600}"
 			+ ".rq-text{white-space:pre-wrap;word-break:break-word}.rq-clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}"
@@ -2039,6 +2054,18 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 					h("button", { className: "rq-btn", disabled: busy, title: "Keep the session and clear this item", onClick: () => act("/v1/reviewed", { id: item.id }, item.id, { advance: true }) }, "Keep session")));
 		}
 
+		/** The PR status digest: one line per polling session and a Reviewed button only (it clears the card until something changes). */
+		function PrStatusBody({ item }) {
+			const st = useStore();
+			const busy = st.busy[item.id];
+			const lines = prStatusLines(item.payload, Date.now());
+			return h(React.Fragment, null,
+				h("div", { className: "rq-text" }, lines[0]),
+				h("ul", { className: "rq-sub" }, lines.slice(1).map((line, n) => h("li", { key: n }, line))),
+				h("div", { className: "rq-row" },
+					h("button", { className: "rq-btn pri", disabled: busy, title: "Clear this status until something changes", onClick: () => act("/v1/reviewed", { id: item.id }, item.id, { advance: true }) }, "Reviewed")));
+		}
+
 		/** The pinned "Claude session limit reached" card: sign in with another account, then resume what the limit stopped. The email and the code live only in this
 		 *  component's own state (never the store, the saved drafts or a snapshot); the code field is cleared the moment it is sent. */
 		function LimitSigninBody({ item }) {
@@ -2199,7 +2226,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const now = useNow(item.type === "question" && !!item.expiresAt);
 			const full = forceFull || !!st.expanded[item.id];
 			const left = item.expiresAt ? item.expiresAt - now : undefined;
-			const Body = item.type === "question" ? QuestionBody : item.type === "permission" ? PermissionBody : item.type === "pr-merged" ? PrMergedBody : item.type === "archive" ? ArchiveBody : item.type === "todo" ? (isFollowUp(item) ? FollowUpBody : TodoBody) : item.type === "paused" ? (isLimitSigninItem(item) ? LimitSigninBody : PausedBody) : item.type === "onhold" ? OnHoldBody : CompletedBody;
+			const Body = item.type === "question" ? QuestionBody : item.type === "permission" ? PermissionBody : item.type === "pr-merged" ? PrMergedBody : item.type === "pr-status" ? PrStatusBody : item.type === "archive" ? ArchiveBody : item.type === "todo" ? (isFollowUp(item) ? FollowUpBody : TodoBody) : item.type === "paused" ? (isLimitSigninItem(item) ? LimitSigninBody : PausedBody) : item.type === "onhold" ? OnHoldBody : CompletedBody;
 			const reading = !!(st.snap && st.snap.reading === item.id);
 			const chip = tierChip(item);
 			const toggle = () => { if (onSelect) onSelect(); if (!forceFull) set({ expanded: { ...st.expanded, [item.id]: !full } }); };
@@ -2832,7 +2859,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		}
 
 		/** Pure card helpers the phone page (lib/mobile) reuses by loading this file with a stub React; keep them free of React and of this module's state. */
-		exports.shared = { resolvedSessionLine, raisedText, resolvedBody, todoSendLabel, handoffFollowable, isAiResolved, isAutoCleared, isAiHandled, aiReportChip, stageOf, detachedNote, triageNote, tierChip, mergedNote, isReopenable, nextAfter, filterItems, similarCount, mdInline, mdBlocks, actionTokens, plainAction, cardTitle, fmtAge, fmtLeft, toggleChoice, buildAnswers, answerText, resolutionText, aiDetail, RESOLVED_BY, RESOLVED_LABELS, resolvedCounts, aiUnseenCount, typeLabel, itemTypeLabel, errorText, pruneSaved, sinceOf, sessionsText, sessionsTitle, tipSentences, detailsOpen, isSendKey, recommended, waitingCount, pausedCount, pausedFacts, heldCount, heldFacts, FILTER_TYPES, filterBarVisible, todoLine, todoCardState, todoSelect, todoTarget, recordText, promotionHint, ruleModeLabel, lessonLine };
+		exports.shared = { prStatusLines, resolvedSessionLine, raisedText, resolvedBody, todoSendLabel, handoffFollowable, isAiResolved, isAutoCleared, isAiHandled, aiReportChip, stageOf, detachedNote, triageNote, tierChip, mergedNote, isReopenable, nextAfter, filterItems, similarCount, mdInline, mdBlocks, actionTokens, plainAction, cardTitle, fmtAge, fmtLeft, toggleChoice, buildAnswers, answerText, resolutionText, aiDetail, RESOLVED_BY, RESOLVED_LABELS, resolvedCounts, aiUnseenCount, typeLabel, itemTypeLabel, errorText, pruneSaved, sinceOf, sessionsText, sessionsTitle, tipSentences, detailsOpen, isSendKey, recommended, waitingCount, pausedCount, pausedFacts, heldCount, heldFacts, FILTER_TYPES, filterBarVisible, todoLine, todoCardState, todoSelect, todoTarget, recordText, promotionHint, ruleModeLabel, lessonLine };
 		exports.inject = inject;
 		exports.apply = apply;
 		exports.HeaderAnchor = HeaderAnchor;
@@ -2842,7 +2869,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		Object.assign(exports.__test, { RESUME_AT_A_TIME, RESUME_SLOT_MS, RESUME_POLL_MS, RESUME_GRACE_MS, resumeProgressText, pollRunning, sleepFor, settledAfter, runResumeAll, resumeOne, pausedCount, isSessionItem, pausedFacts, heldCount, heldFacts, OnHoldBody, HoldButton, DialogHost, PausedBody, startResumeAll, LimitSigninBody, Card, isLimitSigninItem, itemTypeLabel });
 		Object.assign(exports.__test, { tierChip, mergedNote, groupHead, groupedList, groupOrder, loadGroupsUi, requestGroupsUi, setGroupsImporter: (fn) => { groupsImporter = fn; groupsUi = undefined; groupsAsked = false; groupsMod = undefined; } });
 		Object.assign(exports.__test, { enterAnswers, QuestionBody, recordText, promotionHint, ruleModeLabel, lessonLine });
-		Object.assign(exports.__test, { resolvedSessionLine, raisedText, resolvedBody, hasResolvedBody, ResolvedBody, mdNodes, Md, CompletedBody, PermissionBody, ResolvedCard, actionTokens, plainAction, actionNodes });
+		Object.assign(exports.__test, { PrStatusBody, resolvedSessionLine, raisedText, resolvedBody, hasResolvedBody, ResolvedBody, mdNodes, Md, CompletedBody, PermissionBody, ResolvedCard, actionTokens, plainAction, actionNodes });
 		Object.assign(exports.__test, { patchForm, openTodoForm, closeTodoForm, installDraftFlush, canTune, nextFormAfterTune, tuneTodo, undoTune, setTuneAnswer, applyTuneAnswers, skipTuneQuestions, revealSessionRow, setHostOpen: (fn) => { hostApi.openSession = fn; }, setHostSidebar: (fn) => { hostApi.sidebar = fn; }, openGitTab, viewChanges, canViewChanges, imageFilesOf, addImages, removeImage, clearImages, TodoForm, loadEfforts });
 		Object.assign(exports.__test, { hotkeyAction, installHotkey, act, errorText, openSession, resolvedOpenAction, isButtonClick, Panel, PhoneHost, loadPhonePanel, viewOf, setView, nextTabId, openDialog, closeDialog, overlayKey, setPhoneImporter: (fn) => { phoneImporter = fn; phonePanel = undefined; } });
 		Object.assign(exports.__test, { loadGitView });
