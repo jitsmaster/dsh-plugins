@@ -707,7 +707,7 @@ function flagRestartedQuestion(store, item, log) {
 
 /**
  * After a restart no request is waiting any more: open questions and permission requests can no longer be answered
- * from here, so they leave the queue. Finished-work and merged-PR items stay. A todo stays too; one that was being started
+ * from here, so they leave the queue. Finished-work, merged-PR and PR status items stay. A todo stays too; one that was being started
  * is a failed one now (Retry starts it, reusing a session that was already created); a follow-up that was being sent is failed with the may-have-been-sent warning instead (its prompt may be in the session already). With { only: Set<id> } just those items
  * are looked at; with { log } every item it cancels is named there.
  */
@@ -726,7 +726,7 @@ export function cancelStalePending(store, { only, log } = {}) {
       flagRestartedQuestion(store, item, log)
       continue
     }
-    if (item.type !== 'completed' && item.type !== 'pr-merged' && item.type !== 'archive' && store.resolve(item.id, { kind: 'cancelled', by: 'restart' })) {
+    if (item.type !== 'completed' && item.type !== 'pr-merged' && item.type !== 'archive' && item.type !== 'pr-status' && store.resolve(item.id, { kind: 'cancelled', by: 'restart' })) {
       n++
       log?.('capture: ' + item.type + ' ' + item.id + ' cancelled: its request died with the earlier process')
     }

@@ -112,7 +112,8 @@ test('cardTitle prefers the task title and falls back to the session title', () 
 
 test('the done card makes Send reply the primary button and Reviewed a plain one', () => {
   const src = readFileSync(file, 'utf8')
-  const body = src.slice(src.indexOf('function CompletedBody'), src.indexOf('function Card('))
+  const start = src.indexOf('function CompletedBody')
+  const body = src.slice(start, src.indexOf('\n\t\t}\n', start)) // this body only: other cards (the PR status one) have their own primary Reviewed button
   assert.match(body, /className: "rq-btn pri"[^\n]*"Send reply"/)
   assert.match(body, /className: "rq-btn"[^\n]*"Reviewed"/)
   assert.doesNotMatch(body, /rq-btn pri[^\n]*"Reviewed"/)

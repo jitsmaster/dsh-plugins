@@ -34,6 +34,7 @@ export function severityOf({ item, facts, judgment } = {}) {
   if (Array.isArray(facts?.riskFlags) && facts.riskFlags.length) return 'high'
   const type = item?.type
   if (type === 'todo') return 'high' // the user's own task: P0 with urgency blocked (sorts by its tier like any item)
+  if (type === 'pr-status') return item.payload?.needsYou > 0 ? 'medium' : 'housekeeping' // the PR digest: a row that needs the user is a real card, a quiet digest is housekeeping
   if (HOUSEKEEPING.has(type)) return 'housekeeping'
   let floor
   if (type === 'permission') floor = facts?.safe === true ? 'low' : 'high'

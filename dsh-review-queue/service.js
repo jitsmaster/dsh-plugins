@@ -31,9 +31,9 @@ const RUNNING_SHARE_MS = 1_500 // an answer of runningSessions is reused this lo
 const RUNNING_LIST_LIMIT_MS = RUNNING_POLL_LIST_MS + 1_000 // a list call that has not answered by then fails for every caller sharing it
 const GONE_GRACE_MS = 60_000 // a resolved item is judged "session gone" only this long after it was resolved (a session just created may not be listed yet)
 const GONE_MAX_WRITES = 500 // flag changes written per snapshot, in ONE batch (one save, one wake-up)
-const TYPES = ['question', 'permission', 'completed', 'pr-merged', 'archive', 'todo', 'paused', 'onhold']
-/** A todo being started, a session paused by a restart, or a session on hold (each has its own count or queue), is not waiting on the user. */
-const needsUser = (item) => (item.type !== 'paused' || isLimitSignin(item)) && item.type !== 'onhold' && !(item.type === 'todo' && item.state === 'starting')
+const TYPES = ['question', 'permission', 'completed', 'pr-merged', 'archive', 'todo', 'paused', 'onhold', 'pr-status']
+/** A todo being started, a session paused by a restart, a session on hold (each has its own count or queue) or a PR status digest with no row that needs the user is not waiting on the user. */
+const needsUser = (item) => (item.type !== 'paused' || isLimitSignin(item)) && item.type !== 'onhold' && !(item.type === 'todo' && item.state === 'starting') && !(item.type === 'pr-status' && !(item.payload?.needsYou > 0))
 
 // Show/hide commands for the browsers. The default state is module-level so that re-creating the queue inside one server run
 // (a plugin reload) does not reset the sequence: a tab that already saw seq N would otherwise ignore every later command.
@@ -788,7 +788,7 @@ export function createReviewQueue({ store, capture, controllerOf, instanceId, re
     markReviewed(id) {
       const item = openItem(id)
       if (!item) return { ok: false, error: 'not-open' }
-      if (item.type !== 'completed' && item.type !== 'pr-merged' && item.type !== 'archive') return { ok: false, error: 'not-completed' }
+      if (item.type !== 'completed' && item.type !== 'pr-merged' && item.type !== 'archive' && item.type !== 'pr-status') return { ok: false, error: 'not-completed' }
       return store.resolve(id, { kind: 'reviewed', by: 'card' }) ? { ok: true } : { ok: false, error: 'not-open' }
     },
     async reply(id, text, { images } = {}) {

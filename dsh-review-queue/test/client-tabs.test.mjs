@@ -272,7 +272,7 @@ test('Resolved: the Type select sets filter.resolvedType (not the Waiting type),
   assert.equal(select.props['aria-label'], 'Type')
   assert.equal(select.props.value, 'all')
   const opts = findAll(select, (n) => n.type === 'option').map((o) => [o.props.value, textOf(o)])
-  assert.deepEqual(opts, [['all', 'All types'], ['completed', 'Done'], ['question', 'Question'], ['permission', 'Permission'], ['pr-merged', 'PR merged'], ['todo', 'Todo'], ['paused', 'Paused']])
+  assert.deepEqual(opts, [['all', 'All types'], ['completed', 'Done'], ['question', 'Question'], ['permission', 'Permission'], ['pr-merged', 'PR merged'], ['todo', 'Todo'], ['paused', 'Paused'], ['pr-status', 'PR status']])
   select.props.onChange({ target: { value: 'permission' } })
   assert.deepEqual({ ...T.state.filter }, { type: 'all', query: 'q', resolvedBy: 'me', resolvedType: 'permission' })
   findAll(row, (n) => n.type === 'input')[0].props.onChange({ target: { value: 'ls' } })

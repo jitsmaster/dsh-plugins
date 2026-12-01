@@ -108,6 +108,7 @@ export function recommendedOf(question) {
 }
 
 const name = (item) => cleanText(item.sessionTitle, { maxWords: 8 }) || 'a session'
+const MAX_PR_LINES = 20 // PR lines read aloud from one digest
 const sentence = (text) => (/[.!?]$/.test(text) ? text : text + '.')
 
 /** "Item 3." for a queue position; '' for none. The lead is spoken as a chunk of its own (see chunkForSpeech). */
@@ -128,6 +129,23 @@ function followUpParts(item) {
     }
   }
   return { headline: line(say(300)), full: line(say(600)) }
+}
+
+/**
+ * The PR status digest: "PR status: N need you" / "PR status: all quiet", and one "PR <n> <state>" line per row. Only PR numbers, states and flags are
+ * spoken (the card never holds a title); a state or flag is plain text with its dashes read as spaces, so a new state needs no change here.
+ */
+function prStatusParts(item) {
+  const plain = (v, max) => cleanText(typeof v === 'string' || typeof v === 'number' ? String(v) : '', { maxChars: max }).replace(/-/g, ' ')
+  const rows = (Array.isArray(item.payload?.rows) ? item.payload.rows : []).filter((r) => r && typeof r === 'object')
+  const needs = Number(item.payload?.needsYou) > 0 ? Math.floor(Number(item.payload.needsYou)) : 0
+  const headline = needs ? 'PR status: ' + needs + (needs === 1 ? ' needs you' : ' need you') : 'PR status: all quiet'
+  const lines = rows.slice(0, MAX_PR_LINES).map((r) => {
+    const flags = (Array.isArray(r.flags) ? r.flags : []).map((f) => plain(f, 30)).filter(Boolean)
+    return 'PR ' + (plain(r.prId, 12) || 'unknown') + ' ' + (plain(r.state, 40) || 'unknown') + (flags.length ? ', ' + flags.join(', ') : '') + '.'
+  })
+  const more = rows.length > MAX_PR_LINES ? ' And ' + (rows.length - MAX_PR_LINES) + ' more.' : ''
+  return { headline, full: headline + '.' + (lines.length ? ' ' + lines.join(' ') + more : ' No PR polling sessions.') }
 }
 
 /** A todo: "Todo: <text>, start in <workspace>?" while it waits for the confirmation, and a line per other state. */
@@ -182,6 +200,7 @@ function bodyParts(item) {
     return { headline: pr + ' merged in ' + who + '.', full: pr + ' is merged in ' + who + '.' + told + ' You can archive this session.' }
   }
   if (item.type === 'todo') return todoParts(item)
+  if (item.type === 'pr-status') return prStatusParts(item)
   if (item.type === 'onhold') {
     const session = cleanText(item.sessionTitle, { maxWords: 8, maxChars: 80 })
     const reason = cleanText(item.payload?.reason, { maxChars: 200 })
@@ -233,6 +252,7 @@ export function titleFor(item) {
   }
   if (item.type === 'archive') return cleanText(item.sessionTitle, { maxWords: 10 }) || 'Archive this session?'
   if (item.type === 'pr-merged') return 'PR ' + cleanText(String(item.payload?.prId ?? ''), { maxChars: 12 }) + ' merged'
+  if (item.type === 'pr-status') return 'PR status'
   if (item.type === 'paused' && isLimitSignin(item)) return 'Session limit reached'
   if (item.type === 'paused') return cleanText(item.sessionTitle, { maxWords: 10 }) || 'Paused session'
   if (item.type === 'onhold') return cleanText(item.sessionTitle, { maxWords: 10 }) || 'Session on hold'
@@ -341,7 +361,7 @@ export function fullTextFor(item, position) {
     const reason = cleanText(item.payload?.reason, { maxChars: 600 })
     return withLead(position, reason ? base.replace(/ Say approve or deny\.$/, '') + ' Reason: ' + sentence(reason) + ' Say approve or deny.' : base, '\n\n')
   }
-  if (item.type === 'question' || item.type === 'pr-merged' || item.type === 'archive' || item.type === 'todo' || item.type === 'paused' || item.type === 'onhold') {
+  if (item.type === 'question' || item.type === 'pr-merged' || item.type === 'archive' || item.type === 'todo' || item.type === 'paused' || item.type === 'onhold' || item.type === 'pr-status') {
     return spokenFor(item, position).full
   }
   const reply = speakable(item.payload?.reply) || cleanText(item.summary) || 'Finished.'
