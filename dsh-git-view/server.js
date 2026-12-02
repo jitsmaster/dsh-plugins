@@ -210,8 +210,8 @@ export function startServer({ registry, logger, signal, port = GIT_VIEW_PORT, we
     let url
     try { url = new URL(req.url ?? '/', `http://${req.headers.host}`) } catch { res.statusCode = 400; return res.end() }
     // The vendored Monaco files are static and need no session; serveVendor answers 405 to anything but GET / HEAD.
-    // decodeURI (not decodeURIComponent) keeps `%2f` encoded, so serveVendor refuses it.
-    if (url.pathname.startsWith('/vendor/')) { serveVendor(req, res, decodeURI(url.pathname.slice('/vendor/'.length))).catch(() => { if (!res.headersSent) { res.statusCode = 500 } res.end() }); return }
+    // The raw (URL-normalised) path is passed on undecoded: serveVendor refuses any `%`, so `%2f` and malformed escapes (`%80`) both answer 404 and nothing here can throw.
+    if (url.pathname.startsWith('/vendor/')) { serveVendor(req, res, url.pathname.slice('/vendor/'.length)).catch(() => { if (!res.headersSent) { res.statusCode = 500 } res.end() }); return }
     // Method gate: only POST /v1/save may write; anything else that could be read as a mutation is refused before routing.
     const isSave = req.method === 'POST' && url.pathname === '/v1/save'
     if (req.method !== 'GET' && req.method !== 'HEAD' && !isSave) { res.setHeader('Allow', 'GET, HEAD, OPTIONS'); res.statusCode = 405; return res.end() }

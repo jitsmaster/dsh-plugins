@@ -92,6 +92,13 @@ test('GET /vendor serves loader.js without a session and refuses traversal', asy
   assert.equal((await call('/vendor/monaco-0.58.0/vs/loader.js', { method: 'POST', body: {} })).status, 405)
 })
 
+test('GET /vendor with a malformed percent escape answers 404 and the server stays up', async () => {
+  for (const bad of ['/vendor/monaco-0.58.0/%80', '/vendor/monaco-0.58.0/%E0%A4%A', '/vendor/%80', '/vendor/monaco-0.58.0/vs/loader.js%']) {
+    assert.equal((await call(bad)).status, 404, bad)
+  }
+  assert.equal((await call('/vendor/monaco-0.58.0/vs/loader.js')).status, 200)
+})
+
 test('GET /v1/sides and /v1/file answer for the session', async () => {
   writeFileSync(join(repo, 'a.txt'), 'one\ntwo\n')
   const sides = (await call('/v1/sides?session=sess&scope=unstaged&path=a.txt')).json
