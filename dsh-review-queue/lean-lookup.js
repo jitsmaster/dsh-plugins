@@ -36,14 +36,17 @@ export function leanCandidates({ env = process.env, home = homedir(), explicit }
 
 /** { leanSparc, source }: the first usable script, else the bundled copy (source 'bundled'). */
 export function loadLean({ env, home, explicit, log = () => {} } = {}) {
+  const bundled = require('./sparc-lean.cjs')
   for (const path of leanCandidates({ env, home, explicit })) {
     if (!existsSync(path)) continue
     try {
       delete require.cache[require.resolve(path)] // an edited script applies without a host restart
       const mod = require(path)
-      if (typeof mod?.leanSparc === 'function') return { leanSparc: mod.leanSparc, source: path }
-      log(`lean script ${path} does not export leanSparc(); skipped`)
+      if (typeof mod?.leanSparc !== 'function') { log(`lean script ${path} does not export leanSparc(); skipped`); continue }
+      // A numeric VERSION below the bundled one marks a stale shared copy; no VERSION (a custom override) is accepted.
+      if (typeof mod.VERSION === 'number' && mod.VERSION < bundled.VERSION) { log(`lean script ${path} is older than the bundled copy (VERSION ${mod.VERSION} < ${bundled.VERSION}); skipped`); continue }
+      return { leanSparc: mod.leanSparc, source: path }
     } catch (error) { log(`lean script ${path} failed to load: ${error}`) }
   }
-  return { leanSparc: require('./sparc-lean.cjs').leanSparc, source: 'bundled' }
+  return { leanSparc: bundled.leanSparc, source: 'bundled' }
 }

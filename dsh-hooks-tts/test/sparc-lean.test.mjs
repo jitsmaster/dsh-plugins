@@ -174,6 +174,26 @@ test('loadLean: an edited shared script applies on the next call without a resta
   assert.equal(loadLean({ home, env: {} }).leanSparc(''), 'v2')
 })
 
+test('loadLean: a shared script with a lower VERSION than the bundled one is stale and skipped with a log line', () => {
+  const { home, put } = fakeHome()
+  put('.claude', 'module.exports = { leanSparc: () => "stale", VERSION: 0 }')
+  const logs = []
+  const r = loadLean({ home, env: {}, log: (l) => logs.push(l) })
+  assert.equal(r.source, 'bundled')
+  assert.equal(logs.length, 1)
+  assert.match(logs[0], /older than the bundled/)
+})
+
+test('loadLean: a shared script with an equal or higher VERSION, or none (a custom override), still wins', () => {
+  const bundled = require('../sparc-lean.cjs').VERSION
+  const same = fakeHome(); const sameFile = same.put('.claude', `module.exports = { leanSparc: () => "same", VERSION: ${bundled} }`)
+  assert.equal(loadLean({ home: same.home, env: {} }).source, sameFile)
+  const newer = fakeHome(); newer.put('.claude', `module.exports = { leanSparc: () => "newer", VERSION: ${bundled + 1} }`)
+  assert.equal(loadLean({ home: newer.home, env: {} }).leanSparc(''), 'newer')
+  const custom = fakeHome(); custom.put('.claude', 'module.exports = { leanSparc: () => "custom" }')
+  assert.equal(loadLean({ home: custom.home, env: {} }).leanSparc(''), 'custom')
+})
+
 test('no hardcoded user path in the lookup or the bundled script', () => {
   for (const f of ['../lean-lookup.js', '../sparc-lean.cjs']) {
     const src = readFileSync(new URL(f, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')

@@ -31,6 +31,10 @@
         contextCapTokens: 400000
         # Where handoff notes are written. Default: ~/.dsh/handoffs
         # handoffDir: C:\path\to\handoffs
+        # The resume prompt embeds the DSH-lean text of the modes:sparc command (sections tagged "(not in DSH" dropped).
+        # sparcCommandPath: ~/.claude/commands/modes/sparc.md
+        # sparcLean: true  (false keeps the full text)
+        # sparcLeanScript: C:\path\to\lean.cjs  (default lookup: env SPARC_LEAN_SCRIPT, ~/.claude and ~/.agents skills/sparc-lean/lean.cjs, then the bundled copy)
         # --- Status widget (bottom-right). Percentages are measured against these budgets. ---
         refreshIntervalMs: 30000
         # Counts input + cache + output tokens, same basis as the "tok" figure in the stats pill.
