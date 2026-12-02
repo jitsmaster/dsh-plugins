@@ -194,6 +194,27 @@ test('loadLean: a shared script with an equal or higher VERSION, or none (a cust
   assert.equal(loadLean({ home: custom.home, env: {} }).leanSparc(''), 'custom')
 })
 
+test('leanCandidates ignores UNC paths and anything that is not a .cjs file name', () => {
+  const list = leanCandidates({ home: HOME, explicit: '\\\\host\\share\\lean.cjs', env: { SPARC_LEAN_SCRIPT: resolve(tmpdir(), 'x', 'lean.json'), CLAUDE_CONFIG_DIR: '' } })
+  assert.deepEqual(list, [rel('.claude', 'skills', 'sparc-lean', 'lean.cjs'), rel('.agents', 'skills', 'sparc-lean', 'lean.cjs')])
+  assert.deepEqual(leanCandidates({ home: HOME, explicit: '//host/share/lean.cjs', env: {} }), [rel('.claude', 'skills', 'sparc-lean', 'lean.cjs'), rel('.agents', 'skills', 'sparc-lean', 'lean.cjs')])
+})
+
+test('loadLean: a directory named like the script is skipped, not loaded through its index.js', () => {
+  const { home } = fakeHome()
+  const dir = join(home, '.claude', 'skills', 'sparc-lean', 'lean.cjs')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'index.js'), 'module.exports = { leanSparc: () => "from-dir-index" }')
+  const r = loadLean({ home, env: {} })
+  assert.equal(r.source, 'bundled')
+})
+
+test('loadLean: a script that returns a non-string yields an empty string so callers fall back to the full text', () => {
+  const { home, put } = fakeHome()
+  put('.claude', 'module.exports = { leanSparc: () => ({ not: "a string" }) }')
+  assert.equal(loadLean({ home, env: {} }).leanSparc('x'), '')
+})
+
 test('no hardcoded user path in the lookup or the bundled script', () => {
   for (const f of ['../lean-lookup.js', '../sparc-lean.cjs']) {
     const src = readFileSync(new URL(f, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
