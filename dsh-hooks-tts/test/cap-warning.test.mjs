@@ -9,7 +9,7 @@ import { createGroups, deriveGroupName } from '../groups.js'
 import { createHandoffTracker } from '../handoffs.js'
 import { withHandover } from '../pr-archive-guard.js'
 
-function harness({ cap = 400_000, prLines, archiveFails = false, noArchive = false, archiveGuard, dir: givenDir, ...extra } = {}) {
+function harness({ cap = 400_000, prLines, archiveFails = false, noArchive = false, archiveGuard, dir: givenDir, config: extraConfig = {}, ...extra } = {}) {
   const dir = givenDir ?? mkdtempSync(join(tmpdir(), 'cap-'))
   const settings = createSettings(dir, { contextCapTokens: cap, ...extra })
   const state = { tokens: 0, title: undefined, events: [], workspace: undefined, messages: [] }
@@ -37,7 +37,7 @@ function harness({ cap = 400_000, prLines, archiveFails = false, noArchive = fal
   }
   const groups = createGroups(dir)
   const handoffs = createHandoffTracker(dir)
-  const cap_ = installContextCap(ctx, { handoffDir: dir, sparcCommandPath: join(dir, 'sparc.md'), archiveDelayMs: 0 }, { skip: () => false, makeMessage: (text) => ({ text }), settings, prHandoff: prLines ? () => prLines : undefined, groups, handoffs, archiveGuard })
+  const cap_ = installContextCap(ctx, { handoffDir: dir, sparcCommandPath: join(dir, 'sparc.md'), archiveDelayMs: 0, ...extraConfig }, { skip: () => false, makeMessage: (text) => ({ text }), settings, prHandoff: prLines ? () => prLines : undefined, groups, handoffs, archiveGuard })
   const steered = []
   const agent = { id: 'a', session: { header: { cwd: 'C:/proj' }, snapshotEvents: () => state.events, deriveMessages: () => state.messages }, steer: (m) => steered.push(m) }
   const step = async (tokens) => {
@@ -217,6 +217,31 @@ test('resume: an explicit "Mode: plain" wins over a SPARC source; "Mode: sparc" 
   assert.match(await resumeWith(b, '# note\nMode: sparc\n'), /Remain in SPARC mode/)
 })
 
+test('resume (SPARC): the inlined sparc text is the DSH-lean one plus a do-not-reload note; sparcLean:false keeps the full text', async () => {
+  const body = '## Role\nROLE-KEEP\n\n## Step 0: Complexity (not in DSH)\nSTEP0-DROP\n'
+  const run = async (config) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cap-lean-'))
+    writeFileSync(join(dir, 'sparc.md'), body)
+    const h = harness({ dir, config })
+    h.state.title = 'feature'
+    return resumeWith(h, '# note\nMode: sparc\n')
+  }
+  const lean = await run({})
+  assert.match(lean, /ROLE-KEEP/)
+  assert.doesNotMatch(lean, /STEP0-DROP/)
+  assert.match(lean, /already included below: do not load the skill again/)
+  const full = await run({ sparcLean: false })
+  assert.match(full, /STEP0-DROP/)
+  assert.match(full, /already included below: do not load the skill again/)
+})
+
+test('resume (SPARC): without the sparc command file the prompt still asks for the skill and has no do-not-reload note', async () => {
+  const h = harness()
+  h.state.title = 'feature'
+  const text = await resumeWith(h, '# note\nMode: sparc\n')
+  assert.match(text, /Invoke Skill\(modes:sparc\) if available/)
+  assert.doesNotMatch(text, /do not load the skill again/)
+})
 
 // ---- PR created: two hand-overs, two sessions ----
 

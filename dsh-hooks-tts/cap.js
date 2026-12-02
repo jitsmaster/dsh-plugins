@@ -15,6 +15,7 @@ import { firstRequest, afterPrTitle } from './groups.js'
 import { recordSpawn } from './spawned.js'
 import { stripHold } from './hold.js'
 import { createGrowthTracker, effectiveLimit, handOffAhead } from './forecast.js'
+import { loadLean, SPARC_INLINED_NOTE } from './lean-lookup.js'
 const DEFAULT_HANDOFF_DIR = join(homedir(), '.dsh', 'handoffs')
 
 export function contextWindow(ctx, agent) {
@@ -280,10 +281,15 @@ export function installContextCap(ctx, config, { skip, makeMessage, settings, pr
     const file = config.sparcCommandPath ?? join(homedir(), '.claude', 'commands', 'modes', 'sparc.md')
     let body = ''
     try { body = readFileSync(file, 'utf8').replace(/^---[\s\S]*?\n---\s*/, '') } catch (error) { trace(`could not read ${file}: ${error}`) }
+    // DSH-lean text: drops the "(not in DSH" sections a DSH session never uses (shared script, bundled fallback; sparcLean:false keeps the full text).
+    if (body && config.sparcLean !== false) {
+      try { body = loadLean({ explicit: config.sparcLeanScript, log: trace }).leanSparc(body) || body } catch (error) { trace(`lean sparc failed: ${error}`) }
+    }
     const head = [
       `Continue from handoff at ${path}.`,
       'This is the /sparcr flow: the user already selected this handoff, so treat it as the answer to Step -1 and go directly to the "Resuming from a Handoff" steps of modes:sparc below (skip the handoff listing; do not run Step 0 onward until the handoff says so).',
       'Remain in SPARC mode for the whole session, including writing the next handoff in the sparc format when needed.',
+      ...(body ? [SPARC_INLINED_NOTE] : []),
     ].join('\n')
     return { sparc: true, value: withMarker(body ? `${head}\n\n--- modes:sparc skill content ---\n${body}` : `${head}\nInvoke Skill(modes:sparc) if available.`) }
   }

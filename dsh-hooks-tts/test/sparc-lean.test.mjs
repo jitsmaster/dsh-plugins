@@ -1,0 +1,198 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { homedir, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { leanCandidates, loadLean, SPARC_INLINED_NOTE } from '../lean-lookup.js'
+
+const require = createRequire(import.meta.url)
+const { leanSparc } = require('../sparc-lean.cjs')
+const SCRIPT = fileURLToPath(new URL('../sparc-lean.cjs', import.meta.url))
+
+const SAMPLE = [
+  '# Boomerang Commander',
+  'intro text',
+  '',
+  '## Role',
+  'ROLE-KEEP',
+  '',
+  '## Runtime: DSH (DeepSeek Harness)',
+  'RUNTIME-KEEP: skip every clause tagged "(not in DSH)" below.',
+  '',
+  '---',
+  '',
+  '## Step 0: Complexity Assessment (not in DSH)',
+  'STEP0-DROP',
+  '',
+  '## Multi-Phase Mode',
+  '### Handoff Document',
+  'HANDOFF-KEEP',
+  '```markdown',
+  '## Previous Work (summary only)',
+  'a fenced "(not in DSH)" line stays',
+  '```',
+  '### Phase 3→4 Gate: Pre-Review Handoff (conditional) (not in DSH: go straight to Phase 4)',
+  'GATE-DROP',
+  '### Phase 4: Reviews',
+  'REVIEWS-KEEP',
+  '',
+  '## Mid-Session Token Budget Check (not in DSH)',
+  'BUDGET-DROP',
+  '### Hard Session Token Cap',
+  'CAP-DROP',
+  '### Emergency Mid-Execution Handoff',
+  '```markdown',
+  '## Partial Work',
+  'EMERGENCY-DROP',
+  '```',
+  '',
+  '## Orchestration Rules',
+  '1. RULE-ONE-KEEP',
+  '3. **Complexity check first (not in DSH)**: RULE-THREE-DROP',
+  '- ✅ (Not in DSH) CHECKLIST-DROP',
+  '- ✅ CHECKLIST-KEEP',
+].join('\n')
+
+test('leanSparc drops sections and lines tagged "(not in DSH", keeps the rest', () => {
+  const out = leanSparc(SAMPLE)
+  for (const keep of ['ROLE-KEEP', 'HANDOFF-KEEP', 'REVIEWS-KEEP', 'RULE-ONE-KEEP', 'CHECKLIST-KEEP', '## Orchestration Rules']) assert.ok(out.includes(keep), `keeps ${keep}`)
+  for (const drop of ['STEP0-DROP', 'GATE-DROP', 'BUDGET-DROP', 'CAP-DROP', 'EMERGENCY-DROP', 'RULE-THREE-DROP', 'CHECKLIST-DROP', 'Partial Work']) assert.ok(!out.includes(drop), `drops ${drop}`)
+})
+
+test('leanSparc keeps the Runtime section whole, even its tagged line, and fenced lines of kept sections', () => {
+  const out = leanSparc(SAMPLE)
+  assert.ok(out.includes('RUNTIME-KEEP: skip every clause tagged "(not in DSH)" below.'))
+  assert.ok(out.includes('a fenced "(not in DSH)" line stays'))
+  assert.ok(out.includes('## Previous Work (summary only)'), 'a heading-looking line inside a fence is not a heading')
+})
+
+test('leanSparc normalises CRLF, collapses blank runs and tolerates empty or non-string input', () => {
+  const out = leanSparc(SAMPLE.replace(/\n/g, '\r\n'))
+  assert.ok(!out.includes('\r'))
+  assert.ok(!/\n{3,}/.test(out))
+  assert.ok(out.includes('ROLE-KEEP') && !out.includes('STEP0-DROP'))
+  assert.equal(leanSparc(''), '')
+  assert.equal(leanSparc(undefined), '')
+  assert.equal(leanSparc(42), '')
+})
+
+test('a dropped section ends at the next heading of its own or a higher level', () => {
+  const out = leanSparc('## A (not in DSH)\nA-DROP\n### child\nCHILD-DROP\n## B\nB-KEEP\n')
+  assert.ok(!out.includes('A-DROP') && !out.includes('CHILD-DROP'))
+  assert.ok(out.includes('B-KEEP'))
+})
+
+test('the inlined note tells the model not to load the skill again', () => {
+  assert.match(SPARC_INLINED_NOTE, /already included/i)
+  assert.match(SPARC_INLINED_NOTE, /do not load/i)
+})
+
+test('the real modes:sparc command shrinks and keeps what a DSH session needs (skipped without the file)', (t) => {
+  const file = join(homedir(), '.claude', 'commands', 'modes', 'sparc.md')
+  if (!existsSync(file)) return t.skip('no sparc.md on this machine')
+  const full = readFileSync(file, 'utf8')
+  const out = leanSparc(full)
+  assert.ok(out.length < full.length * 0.9, `lean ${out.length} vs full ${full.length}`)
+  for (const keep of ['Runtime: DSH', 'Resuming from a Handoff', 'Delegation Mechanism', 'Forward Mode', 'Secrets Handling', 'Single-Session Workflow']) assert.ok(out.includes(keep), `keeps ${keep}`)
+  // The kept Runtime section names these sections in prose, so check headings, not text.
+  for (const drop of ['Step 0: Complexity Assessment', 'Mid-Session Token Budget Check', 'Hard Session Token Cap', 'Emergency Mid-Execution Handoff']) assert.ok(!new RegExp(`^#{1,6} ${drop}`, 'm').test(out), `drops the ${drop} heading`)
+})
+
+// ---- lookup: no hardcoded path ----
+
+const HOME = resolve(tmpdir(), 'fake-home')
+const rel = (...p) => join(HOME, ...p)
+
+test('leanCandidates: explicit, env script, CLAUDE_CONFIG_DIR, ~/.claude, ~/.agents, in that order, absolute and de-duplicated', () => {
+  const cfg = resolve(tmpdir(), 'cfg')
+  const list = leanCandidates({ home: HOME, explicit: resolve(tmpdir(), 'x', 'e.cjs'), env: { SPARC_LEAN_SCRIPT: resolve(tmpdir(), 'x', 's.cjs'), CLAUDE_CONFIG_DIR: cfg } })
+  assert.deepEqual(list, [
+    resolve(tmpdir(), 'x', 'e.cjs'),
+    resolve(tmpdir(), 'x', 's.cjs'),
+    join(cfg, 'skills', 'sparc-lean', 'lean.cjs'),
+    rel('.claude', 'skills', 'sparc-lean', 'lean.cjs'),
+    rel('.agents', 'skills', 'sparc-lean', 'lean.cjs'),
+  ])
+  // Duplicates collapse (CLAUDE_CONFIG_DIR pointing at ~/.claude) and relative paths are ignored.
+  const dup = leanCandidates({ home: HOME, explicit: 'relative/path.cjs', env: { SPARC_LEAN_SCRIPT: 'also/relative.cjs', CLAUDE_CONFIG_DIR: rel('.claude') } })
+  assert.deepEqual(dup, [rel('.claude', 'skills', 'sparc-lean', 'lean.cjs'), rel('.agents', 'skills', 'sparc-lean', 'lean.cjs')])
+})
+
+function fakeHome() {
+  const home = mkdtempSync(join(tmpdir(), 'lean-home-'))
+  const put = (sub, body) => { const file = join(home, sub, 'skills', 'sparc-lean', 'lean.cjs'); mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, body); return file }
+  return { home, put }
+}
+
+test('loadLean: no shared script anywhere falls back to the bundled copy', () => {
+  const { home } = fakeHome()
+  const r = loadLean({ home, env: {} })
+  assert.equal(r.source, 'bundled')
+  assert.equal(typeof r.leanSparc, 'function')
+  assert.equal(r.leanSparc('## A (not in DSH)\nX\n## B\nY'), '## B\nY')
+})
+
+test('loadLean: the shared script in ~/.claude/skills wins over the bundled one and over ~/.agents', () => {
+  const { home, put } = fakeHome()
+  put('.agents', 'module.exports = { leanSparc: () => "from-agents" }')
+  const claude = put('.claude', 'module.exports = { leanSparc: () => "from-claude" }')
+  const r = loadLean({ home, env: {} })
+  assert.equal(r.source, claude)
+  assert.equal(r.leanSparc('x'), 'from-claude')
+})
+
+test('loadLean: explicit config beats the env var, which beats the default folders', () => {
+  const { home, put } = fakeHome()
+  put('.claude', 'module.exports = { leanSparc: () => "default" }')
+  const dir = mkdtempSync(join(tmpdir(), 'lean-x-'))
+  const env1 = join(dir, 'env.cjs'); writeFileSync(env1, 'module.exports = { leanSparc: () => "env" }')
+  const exp = join(dir, 'exp.cjs'); writeFileSync(exp, 'module.exports = { leanSparc: () => "explicit" }')
+  assert.equal(loadLean({ home, env: { SPARC_LEAN_SCRIPT: env1 } }).leanSparc(''), 'env')
+  assert.equal(loadLean({ home, env: { SPARC_LEAN_SCRIPT: env1 }, explicit: exp }).leanSparc(''), 'explicit')
+})
+
+test('loadLean: a script that throws, lacks leanSparc or is missing is skipped with a log line, never fatal', () => {
+  const { home, put } = fakeHome()
+  put('.claude', 'throw new Error("boom")')
+  put('.agents', 'module.exports = { other: 1 }')
+  const logs = []
+  const r = loadLean({ home, env: { SPARC_LEAN_SCRIPT: join(home, 'missing.cjs') }, log: (l) => logs.push(l) })
+  assert.equal(r.source, 'bundled')
+  assert.equal(logs.length, 2)
+  assert.match(logs[0], /failed to load/)
+  assert.match(logs[1], /does not export leanSparc/)
+})
+
+test('loadLean: an edited shared script applies on the next call without a restart', () => {
+  const { home, put } = fakeHome()
+  const file = put('.claude', 'module.exports = { leanSparc: () => "v1" }')
+  assert.equal(loadLean({ home, env: {} }).leanSparc(''), 'v1')
+  writeFileSync(file, 'module.exports = { leanSparc: () => "v2" }')
+  assert.equal(loadLean({ home, env: {} }).leanSparc(''), 'v2')
+})
+
+test('no hardcoded user path in the lookup or the bundled script', () => {
+  for (const f of ['../lean-lookup.js', '../sparc-lean.cjs']) {
+    const src = readFileSync(new URL(f, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    assert.doesNotMatch(src, /[A-Za-z]:[\\/]|awang|\/Users\/|\/home\//, `${f} has no drive letter or user name`)
+  }
+})
+
+// ---- CLI ----
+
+test('CLI: prints the lean text for a file and for stdin, with --stats on stderr; usage error without an argument', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lean-cli-'))
+  const file = join(dir, 'in.md')
+  writeFileSync(file, '## A (not in DSH)\nA-DROP\n## B\nB-KEEP\n')
+  const a = spawnSync(process.execPath, [SCRIPT, file, '--stats'], { encoding: 'utf8' })
+  assert.equal(a.status, 0)
+  assert.equal(a.stdout, '## B\nB-KEEP')
+  assert.match(a.stderr, /full \d+ chars, lean \d+ chars, saved [\d.]+%/)
+  const b = spawnSync(process.execPath, [SCRIPT, '-'], { encoding: 'utf8', input: '## A (not in DSH)\nX\n## B\nY' })
+  assert.equal(b.stdout, '## B\nY')
+  assert.equal(spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8' }).status, 2)
+  assert.equal(spawnSync(process.execPath, [SCRIPT, join(dir, 'nope.md')], { encoding: 'utf8' }).status, 1)
+})

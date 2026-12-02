@@ -54,6 +54,7 @@ import { installArchiveOffer } from './archive-offer.js'
 import { fetchTicketState } from './ado-ticket.js'
 import { adoBaseOf, createTask } from './ado-create.js'
 import { createReviewQueue } from './service.js'
+import { loadLean } from './lean-lookup.js'
 import { createReader } from './reader.js'
 import { listWorkspaces } from './todo.js'
 import { createRouter, PREFIX } from './server.js'
@@ -206,7 +207,13 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
   // Todo: recent session titles help the model pick a workspace (best effort), and a SPARC todo inlines the modes:sparc text like dsh-hooks-tts does.
   const titlesOf = createTitleReader(() => ctx.get?.('sessionQuery'), { log })
   const sparcText = () => {
-    try { return readFileSync(resolve(config.sparcCommandPath ?? join(homedir(), '.claude', 'commands', 'modes', 'sparc.md')), 'utf8').replace(/^---[\s\S]*?\n---\s*/, '') } catch { return '' }
+    let body = ''
+    try { body = readFileSync(resolve(config.sparcCommandPath ?? join(homedir(), '.claude', 'commands', 'modes', 'sparc.md')), 'utf8').replace(/^---[\s\S]*?\n---\s*/, '') } catch { return '' }
+    // DSH-lean text (shared script found by lean-lookup.js, bundled fallback); `sparcLean: false` keeps the full text.
+    if (body && config.sparcLean !== false) {
+      try { body = loadLean({ explicit: config.sparcLeanScript, log }).leanSparc(body) || body } catch (error) { log?.(`lean sparc failed: ${error}`) }
+    }
+    return body
   }
   // Every session this app can reach: live agents, the sessions of the workspaces, the ones capture has seen. The hub gives the app the unowned items of these.
   const reachableSessionIds = () => {
