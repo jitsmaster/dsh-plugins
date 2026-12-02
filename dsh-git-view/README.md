@@ -54,6 +54,8 @@ A single-file diff opens in the [Monaco](https://microsoft.github.io/monaco-edit
 
 Monaco 0.58.0 (`min/vs` build, MIT) lives in `vendor/monaco-0.58.0/`. The large language-service workers (ts, css, html, json) are dropped, since the diff only needs syntax colours. To regenerate it (needs `npm` and `tar`): `node scripts/vendor-monaco.mjs`.
 
+Loading the Monaco editor defines a global AMD `require` and `define` (`define.amd`) on the host page; a UMD script loaded after the first diff could notice it and register itself as an AMD module.
+
 ## DiffPanel: one file's diff for another plugin
 
 The client module also exports `DiffPanel`, a React component that shows the diff of one file with the same viewer as the Git tab (Monaco editor, with the built-in renderer for images, binary and large files). The review queue embeds it in its right panel (`require("dsh-git-view/client")`, declared in its `dsh.client.external`). Since the Monaco change it is the same Monaco diff editor, with the same props.

@@ -5,11 +5,13 @@ import { loadClient, need, el, findAll } from './client-todo-helpers.mjs'
 
 const GV = { DiffPanel: function DiffPanel() { return null } }
 const load = () => {
-  const r = loadClient({ react: { createElement: el }, globals: { AbortController, AbortSignal }, requireImpl: (spec) => { if (spec === 'dsh-git-view/client') return GV; throw new Error('unexpected ' + spec) } })
+  const posts = []
+  const fetchImpl = async (url, init) => { posts.push([url, init && init.body ? JSON.parse(init.body) : undefined]); return { ok: true, status: 200, json: async () => ({ ok: true }) } }
+  const r = loadClient({ fetchImpl, react: { createElement: el }, globals: { AbortController, AbortSignal }, requireImpl: (spec) => { if (spec === 'dsh-git-view/client') return GV; throw new Error('unexpected ' + spec) } })
   const asked = []
   r.win.confirmAnswer = false
   r.win.confirm = (m) => { asked.push(m); return r.win.confirmAnswer }
-  return { ...r, asked }
+  return { ...r, asked, posts }
 }
 const files = [{ path: 'a.js', status: 'M', scope: 'all', added: 1, deleted: 0 }, { path: 'n.txt', status: 'A', scope: 'untracked', added: 2, deleted: 0 }]
 const params = (over = {}) => ({ sessionId: 's1', itemId: 'q1', path: 'a.js', scope: 'all', status: 'M', files, ...over })
@@ -94,4 +96,104 @@ test('selecting another card asks while the panel is dirty; the card of the pane
   win.confirmAnswer = true
   assert.equal(T.selectItem('q2'), true)
   assert.deepEqual([T.state.selected, T.state.panel.open, T.isPanelDirty(), asked.length], ['q2', false, false, 2], 'confirmed')
+})
+
+// ---- the exits that used to drop unsaved edits silently, and the editor's own keystrokes
+
+test('the header Panel toggle asks only when it would hide a dirty open panel; refused keeps it open, confirmed hides it, showing never asks', () => {
+  const { T, win, asked } = load()
+  const { dp } = openDiff(T)
+  T.togglePanel()
+  assert.deepEqual([T.state.panel.open, asked.length], [false, 0], 'clean: hides without a prompt')
+  T.togglePanel()
+  assert.deepEqual([T.state.panel.open, asked.length], [true, 0], 'showing a hidden panel never asks')
+  dp.onDirtyChange(true)
+  T.togglePanel()
+  assert.deepEqual([T.state.panel.open, T.isPanelDirty(), asked], [true, true, ['Discard your unsaved edits?']], 'refused: still open and dirty')
+  win.confirmAnswer = true
+  T.togglePanel()
+  assert.deepEqual([T.state.panel.open, T.isPanelDirty(), asked.length], [false, false, 2], 'confirmed')
+})
+
+test('closing the overlay (setOverlay(false): X, Esc, Ctrl+Alt+L, header button) asks while dirty; refused keeps everything, confirmed closes; opening never asks', () => {
+  const { T, win, asked } = load()
+  T.setOverlay(true)
+  openDiff(T)
+  T.setOverlay(false)
+  assert.deepEqual([T.state.overlay, asked.length], [false, 0], 'clean: no prompt')
+  T.setOverlay(true)
+  const { dp } = openDiff(T); dp.onDirtyChange(true)
+  T.setOverlay(true)
+  assert.equal(asked.length, 0, 'opening never asks')
+  T.setOverlay(false)
+  assert.deepEqual([T.state.overlay, T.state.panel.open, T.isPanelDirty(), asked.length], [true, true, true, 1], 'refused: overlay and panel stay')
+  T.overlayKey({ key: 'Escape' }) // closes the panel first, asks, refused
+  assert.deepEqual([T.state.overlay, T.state.panel.open, asked.length], [true, true, 2])
+  win.confirmAnswer = true
+  T.setOverlay(false)
+  assert.deepEqual([T.state.overlay, T.state.panel.open, T.isPanelDirty(), asked.length], [false, false, false, 3], 'confirmed')
+})
+
+test('the backdrop press and the overlay X ask while dirty; refused keeps the overlay, confirmed closes it; a press inside the card never closes', () => {
+  const { T, win, asked } = load()
+  need(T, 'Overlay')
+  T.applySnapshot({ snapshotId: 'e:1', open: [{ id: 'q1', type: 'question', status: 'open', sessionId: 's1' }], resolved: [] })
+  T.setOverlay(true); T.set({ selected: 'q1' })
+  const { dp } = openDiff(T); dp.onDirtyChange(true)
+  const backdrop = () => T.Overlay().props
+  const x = () => findAll(T.Head({ snap: T.state.snap }), (n) => n.props?.className === 'rq-iconx')[0].props
+  const outer = {}
+  backdrop().onMouseDown({ target: {}, currentTarget: outer })
+  assert.deepEqual([T.state.overlay, asked.length], [true, 0], 'a press that did not start on the backdrop')
+  backdrop().onMouseDown({ target: outer, currentTarget: outer })
+  x().onClick()
+  assert.deepEqual([T.state.overlay, T.state.panel.open, T.isPanelDirty(), asked.length], [true, true, true, 2], 'both refused')
+  win.confirmAnswer = true
+  backdrop().onMouseDown({ target: outer, currentTarget: outer })
+  assert.deepEqual([T.state.overlay, T.state.panel.open, T.isPanelDirty(), asked.length], [false, false, false, 3], 'confirmed via the backdrop')
+  T.setOverlay(true); T.set({ selected: 'q1' })
+  openDiff(T).dp.onDirtyChange(true)
+  x().onClick()
+  assert.deepEqual([T.state.overlay, T.isPanelDirty(), asked.length], [false, false, 4], 'confirmed via the X')
+})
+test('advancing after a resolve asks before anything is posted; refused posts nothing and keeps the card and the panel, confirmed posts and advances', async () => {
+  const { T, win, asked, posts } = load()
+  const cards = [{ id: 'q1', type: 'question', status: 'open', sessionId: 's1' }, { id: 'q2', type: 'question', status: 'open', sessionId: 's2' }]
+  T.applySnapshot({ snapshotId: 'e:1', open: cards, resolved: [] })
+  T.set({ selected: 'q1' })
+  const { dp } = openDiff(T)
+  assert.equal(await T.act('/v1/reviewed', { id: 'q1' }, 'q1', { advance: true }), true)
+  assert.deepEqual([posts.length, asked.length, T.state.selected], [1, 0, 'q2'], 'clean: posts and advances, no prompt')
+  T.set({ selected: 'q1' }); openDiff(T); dp.onDirtyChange(true)
+  assert.equal(await T.act('/v1/reviewed', { id: 'q1' }, 'q1', { advance: true }), false)
+  assert.deepEqual([posts.length, asked.length, T.state.selected, T.state.panel.open, T.isPanelDirty(), !!T.state.busy.q1], [1, 1, 'q1', true, true, false], 'refused: nothing posted, nothing changed')
+  assert.equal(await T.act('/v1/read', { id: 'q1' }, 'q1'), true)
+  assert.deepEqual([posts.length, asked.length, T.state.panel.open], [2, 1, true], 'an action that does not advance never asks')
+  win.confirmAnswer = true
+  assert.equal(await T.act('/v1/reviewed', { id: 'q1' }, 'q1', { advance: true }), true)
+  assert.deepEqual([posts.length, asked.length, T.state.selected, T.state.panel.open, T.isPanelDirty()], [3, 2, 'q2', false, false], 'confirmed: posted and advanced')
+})
+
+// Monaco's focused element is div.native-edit-context (Chrome / Edge editContext): a DIV that is not contentEditable, only its ancestors tell it is the editor.
+const monacoTarget = (cls = '.monaco-editor') => ({ tagName: 'DIV', isContentEditable: false, closest: (sel) => (sel.includes(cls) ? {} : null) })
+test('keyAction ignores keystrokes typed in the Monaco editor (also the diff editor), but not on a plain DIV with closest', () => {
+  const { T } = load()
+  for (const target of [monacoTarget('.monaco-editor'), monacoTarget('.monaco-diff-editor')]) {
+    for (const [key, extra] of [['e', {}], ['r', {}], ['j', {}], ['k', {}], ['ArrowDown', {}], ['ArrowUp', {}], ['A', { shiftKey: true }], ['D', { shiftKey: true }]]) assert.equal(T.keyAction({ key, target, ...extra }), undefined, key)
+  }
+  assert.equal(T.keyAction({ key: 'e', target: { tagName: 'DIV', isContentEditable: false, closest: () => null } }), 'reviewed')
+  assert.equal(T.keyAction({ key: 'e', target: { tagName: 'DIV' } }), 'reviewed', 'a target without closest still works')
+})
+
+test('overlayKey does nothing for keys typed in the Monaco editor: no card action, no Esc close', () => {
+  const { T, posts, asked } = load()
+  T.applySnapshot({ snapshotId: 'e:1', open: [{ id: 'q1', type: 'question', status: 'open', sessionId: 's1' }, { id: 'q2', type: 'question', status: 'open', sessionId: 's2' }], resolved: [] })
+  T.setOverlay(true); T.set({ selected: 'q1' })
+  const { dp } = openDiff(T); dp.onDirtyChange(true)
+  const target = monacoTarget(), before = posts.length // opening the overlay itself may post (e.g. a seen mark)
+  let prevented = 0
+  for (const key of ['e', 'j', 'r']) T.overlayKey({ key, target, preventDefault() { prevented++ } })
+  T.overlayKey({ key: 'A', shiftKey: true, target, preventDefault() { prevented++ } })
+  T.overlayKey({ key: 'Escape', target, preventDefault() { prevented++ } })
+  assert.deepEqual([posts.length - before, prevented, T.state.selected, T.state.overlay, T.state.panel.open, T.isPanelDirty(), asked.length], [0, 0, 'q1', true, true, true, 0])
 })

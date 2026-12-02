@@ -352,11 +352,14 @@ window.__ModuleLoader__.load({
 			return n ? n.id : undefined;
 		}
 
-		/** Keyboard shortcut -> action name. Plain letters only when not typing; approving and denying need Shift so they cannot happen by accident. */
+		/** True when the key target is inside a Monaco editor: its focused element (div.native-edit-context, Chrome / Edge) is neither a field nor contentEditable, so only the ancestors tell. */
+		const inEditor = (t) => !!(t && typeof t.closest === "function" && t.closest(".monaco-editor, .monaco-diff-editor"));
+		/** Keyboard shortcut -> action name. Plain letters only when not typing (fields, contentEditable and the Monaco editor); approving and denying need Shift so they cannot happen by accident. */
 		function keyAction(e) {
 			if (!e || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return undefined;
 			const t = e.target;
 			if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return undefined;
+			if (inEditor(t)) return undefined;
 			if (e.shiftKey) return e.key === "A" ? "approve" : e.key === "D" ? "deny" : undefined;
 			switch (e.key) {
 				case "j": case "ArrowDown": return "next";
@@ -1082,7 +1085,7 @@ function imageFilesOf(data) {
 		function closePanel() { if (confirmLeavePanel()) closePanelNow(); }
 		function closePanelNow() { set({ panel: { ...state.panel, open: false, full: false } }); }
 		function togglePanelFull() { set({ panel: { ...state.panel, full: !state.panel.full } }); }
-		function togglePanel() { if (!state.panel.view) return; set({ panel: { ...state.panel, open: !state.panel.open } }); }
+		function togglePanel() { if (!state.panel.view) return; if (state.panel.open && !confirmLeavePanel()) return; set({ panel: { ...state.panel, open: !state.panel.open } }); }
 		/** The panel is on show only while it is open and the selected card is the one it was opened for. */
 		function panelShown(st, sel) { return !!(st.panel.open && panelAvailable(st, sel)); }
 		/** The panel has a view for the selected card (it was opened for that card): only then the header toggle has anything to show or hide. */
@@ -1182,8 +1185,11 @@ function imageFilesOf(data) {
 			const cur = opts && opts.advance ? currentItem() : undefined;
 			const nextId = cur && cur.id === id ? nextAfter(visibleOpen(), id) : undefined;
 			const advance = !!cur && cur.id === id;
+			const wasDirty = advance && panelDirty;
+			if (advance && !confirmLeavePanel()) return false; // advancing closes the panel: ask before the card is resolved, and a refusal does nothing at all
 			set({ busy: { ...state.busy, [id]: true }, errors: { ...state.errors, [id]: undefined } });
 			const error = await post(path, body);
+			if (error && wasDirty) panelDirty = true; // the action failed: the card and its editor stay, so the edits are still unsaved
 			set({ busy: { ...state.busy, [id]: false }, errors: { ...state.errors, [id]: error } });
 			if (!error && advance) selectItemNow(nextId || null); // the card was just resolved: no prompt
 			return !error;
@@ -1825,7 +1831,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				set({ scanning: false, scanNote: res.ok ? (j.added ? "Found " + j.added + " paused session" + (j.added === 1 ? "" : "s") + "." : "No new paused sessions.") : errorText(res.status, j) });
 			} catch (e) { set({ scanning: false, scanNote: "Request failed: " + String((e && e.message) || e) }); }
 		}
-		function setOverlay(on) { if (!on) stopReading(); storage.set(LS.overlay, on ? "1" : "0"); set({ overlay: on, hold: on && state.snap ? holdOf() : null, ...(on ? {} : { panel: { ...state.panel, open: false } }) }); if (pollCtl) pollCtl.abort(); }
+		function setOverlay(on) { if (!on && !confirmLeavePanel()) return; if (!on) stopReading(); storage.set(LS.overlay, on ? "1" : "0"); set({ overlay: on, hold: on && state.snap ? holdOf() : null, ...(on ? {} : { panel: { ...state.panel, open: false } }) }); if (pollCtl) pollCtl.abort(); }
 
 		// =====================================================================================
 		// Styles
@@ -2817,6 +2823,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		}
 		/** The keys of the open overlay. Esc closes an open dialog first, then the todo form, then the right panel; on the Phone tab it goes back to the tab you came from (so a pairing in progress is not lost); elsewhere it closes the overlay; the list keys (j / k / arrows, r, e, Shift+A, Shift+D) only act on the list views and never under a dialog. */
 		function overlayKey(e) {
+			if (inEditor(e.target)) return; // typing in the Monaco editor: neither the list keys nor Esc belong to the queue
 			if (e.key === "Escape") { if (state.dialog) dismissDialog(); else if (state.todoForm.open) closeTodoForm(); else if (panelOnShow()) { if (state.panel.full) togglePanelFull(); else closePanel(); } else if (state.showPhone) setView(state.phoneFrom || "waiting"); else setOverlay(false); return; }
 			if (state.dialog) return;
 			if (state.showResolved || state.showPhone || state.showRules) return;
@@ -2895,7 +2902,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		Object.assign(exports.__test, { patchForm, openTodoForm, closeTodoForm, installDraftFlush, canTune, nextFormAfterTune, tuneTodo, undoTune, setTuneAnswer, applyTuneAnswers, skipTuneQuestions, revealSessionRow, setHostOpen: (fn) => { hostApi.openSession = fn; }, setHostSidebar: (fn) => { hostApi.sidebar = fn; }, openGitTab, viewChanges, canViewChanges, imageFilesOf, addImages, removeImage, clearImages, TodoForm, loadEfforts });
 		Object.assign(exports.__test, { hotkeyAction, installHotkey, act, errorText, openSession, resolvedOpenAction, isButtonClick, Panel, PhoneHost, loadPhonePanel, viewOf, setView, nextTabId, openDialog, closeDialog, overlayKey, setPhoneImporter: (fn) => { phoneImporter = fn; phonePanel = undefined; } });
 		Object.assign(exports.__test, { loadGitView });
-		Object.assign(exports.__test, { registerPanelView, openPanel, closePanel, togglePanel, togglePanelFull, panelShown, panelAvailable, PanelPane, Head });
+		Object.assign(exports.__test, { Overlay, registerPanelView, openPanel, closePanel, togglePanel, togglePanelFull, panelShown, panelAvailable, PanelPane, Head });
 		Object.assign(exports.__test, { cardText, isCommitCard, changeLinks, loadChanges, ChangesRow, DiffPanelView, confirmLeavePanel, isPanelDirty: () => panelDirty });
 		return module.exports;
 	}
