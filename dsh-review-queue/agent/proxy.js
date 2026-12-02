@@ -19,6 +19,8 @@ import { surveyKeyOf } from '../tip-survey.js'
 const MODES = ['starting', 'hub', 'standalone', 'degraded']
 const LOCAL_ROUTES = new Set(['/v1/read', '/v1/read-tip', '/v1/tip-next', '/v1/tip-current', '/v1/tip-peek', '/v1/tip-deeper', '/v1/tip-todo', '/v1/tip-survey', '/v1/stop', '/v1/ui', '/v1/focus'])
 const HUB_ACTIONS = new Set(['/v1/answer', '/v1/late-answer', '/v1/approve', '/v1/deny', '/v1/reviewed', '/v1/archive', '/v1/archive-session', '/v1/follow-handoff', '/v1/paused-resume', '/v1/paused-dismiss', '/v1/hold', '/v1/hold-release', '/v1/hold-continue', '/v1/reply', '/v1/reopen', '/v1/approve-similar', '/v1/todo', '/v1/todo-confirm', '/v1/todo-cancel', '/v1/thread', '/v1/post', '/v1/dictation-clean'])
+/** Actions that name a workspace the hub must already know (the hub answers unknown-workspace otherwise). */
+const SYNC_FIRST = new Set(['/v1/todo', '/v1/todo-confirm'])
 /** A hub that answers one of these is as good as gone for this request (wrong secret, newer hub, shutting down). */
 const GONE_STATUS = new Set([401, 426, 503])
 const REFUSED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'EADDRNOTAVAIL'])
@@ -283,6 +285,8 @@ export function createProxy({ queue, serve, hubUrl, secret, instanceId, mirror =
     const body = await readJson(req)
     if (!body.value) return send(res, body.status, { error: 'bad-request' })
     if (mode !== 'hub') return localAction(req, res, body.value)
+    // The hub looks the workspace up when a todo arrives: right after an app start its list can still be the empty first report, so it is brought up to date first.
+    if (SYNC_FIRST.has(path)) await updateHubWorkspaces()
     const r = await callHub('POST', path, { body: body.value })
     if (r.status !== undefined) return send(res, r.status, r.json)
     if (r.badGateway) return send(res, 502, { ok: false, error: 'bad-gateway' })

@@ -82,6 +82,7 @@
   "test/hub-routing-stale-workspace.test.mjs",
   "test/agent-client-workspaces.test.mjs",
   "test/agent-proxy-workspaces.test.mjs",
+  "test/agent-proxy-todo-sync.test.mjs",
   "test/plugin-todo-hub.integration.test.mjs",
   "test/hub-ratelimit.test.mjs",
   "test/hub-file-acl.test.mjs",
