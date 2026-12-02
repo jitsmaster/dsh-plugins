@@ -11,7 +11,7 @@ import { startServer } from '../server.js'
 
 const sh = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 const sha256 = (s) => createHash('sha256').update(s).digest('hex')
-const PORT = 38085
+const PORT = 38087 // not 38085 (review-fixes2) or 38086 (review-fixes2 apply): files run concurrently
 const ORIGIN = 'http://127.0.0.1:3080'
 const MAX_BODY = 8 * 1024 * 1024
 let tmp, repo, handle

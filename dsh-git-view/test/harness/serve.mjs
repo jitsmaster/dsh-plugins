@@ -4,7 +4,7 @@
  * restarting DSH.
  *
  *   node test/harness/serve.mjs [--esbuild <path to esbuild main.js>] [--react <dir containing node_modules/react>]
- * then open http://127.0.0.1:3090/
+ * then open http://127.0.0.1:3090/ (the real server is mounted at http://127.0.0.1:3090/git-view/, like DSH's web server)
  */
 import http from 'node:http'
 import { createRequire } from 'node:module'
@@ -74,8 +74,9 @@ const registry = createSessionRegistry({ stateDir: join(tmpdir(), 'dsh-git-view-
 registry.seen('demo-session', repo)
 await registry.observe('demo-session', { command: `git -C "${wt}" status` })
 registry.seen('plain-session', repo)
-const API_PORT = 3083 // not 3082, which a running DSH may already hold
-startServer({ registry, logger: console, webUrl: ORIGIN, port: API_PORT })
+// Embedded mode: the real server's `serve` is mounted under /git-view on the harness origin, exactly like DSH's web server does
+// (the client's API base is the relative "/git-view"), so the vendored Monaco files and /v1/* routes are same-origin.
+const { serve } = startServer({ registry, logger: console, embedded: true })
 
 await esbuild.build({
   stdin: {
@@ -104,8 +105,9 @@ await esbuild.build({
 const page = `<!doctype html><meta charset=utf-8><title>dsh-git-view harness</title>
 <style>html,body{margin:0;height:100%;background:#151517;color:#f9fafb;font-family:-apple-system,"Segoe UI",sans-serif}
 #root{width:440px;height:100vh;border-right:1px solid #333}</style>
-<div id=root></div><script>window.__GIT_VIEW_PORT__=${API_PORT}</script><script src=/bundle.js></script><script src=/client.js></script>`
+<div id=root></div><script src=/bundle.js></script><script src=/client.js></script>`
 http.createServer((req, res) => {
+  if (req.url.startsWith('/git-view/')) { req.url = req.url.slice('/git-view'.length); return serve(req, res) }
   const path = req.url.split('?')[0]
   if (path === '/bundle.js') { res.setHeader('Content-Type', 'text/javascript'); return res.end(globalThis.__bundle) }
   if (path === '/client.js') { res.setHeader('Content-Type', 'text/javascript'); return res.end(readFileSync(join(here, '..', '..', 'lib', 'client.js'))) }
