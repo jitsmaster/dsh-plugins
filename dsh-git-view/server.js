@@ -7,13 +7,16 @@
  *    DNS rebinding);
  *  - the browser names a *session*, never a path. Directories come from SessionRegistry.resolve();
  *  - file paths are repo-relative, validated, and only ever passed to git after `--`;
- *  - strictly read-only: no route changes the repository, and the browser cannot choose the branch or worktree.
+ *  - read-only except `POST /v1/save`, which writes one validated working-tree file (see workfile.js); nothing stages, commits or changes branches,
+ *    and the browser cannot choose the branch or worktree.
  */
 import { createServer } from 'node:http'
 import {
   gitSaturated, readBranchCompare, readBranchName, readCommit, readDiff, readHistory, readSide, readStatus, resolveBaseRef, withGitSignal,
 } from './git.js'
 import { createPrLookup } from './pr.js'
+import { serveVendor } from './vendor.js'
+import { createSaveLimiter, readTextSides, readWorkFile, saveWorkFile } from './workfile.js'
 
 export const GIT_VIEW_PORT = 3082 // standalone server only (tests, tooling); the plugin mounts under GIT_VIEW_PREFIX instead
 export const GIT_VIEW_PREFIX = '/git-view'
@@ -79,6 +82,7 @@ export function startServer({ registry, logger, signal, port = GIT_VIEW_PORT, we
   const baseKey = (root, branch) => `${root}\0${branch ?? ''}`
   const branchOf = memo(shared((root) => readBranchName(root)))
   const prLookup = createPrLookup(prDeps)
+  const saveLimiter = createSaveLimiter()
   const prOf = shared((root, branch) => prLookup(root, branch))
   const baseOf = memo(shared((root, branch) => resolveBaseRef(root, { branch })))
   /** The base ref diffs are taken against: always the server's own choice, never a client-supplied ref. */
@@ -164,21 +168,57 @@ export function startServer({ registry, logger, signal, port = GIT_VIEW_PORT, we
         return res.end(out.data)
       }
 
+      case '/v1/sides': {
+        // `q` is built from the whitelisted parameters only, never the raw query (the compare base is the server's).
+        const scope = q.get('scope') ?? ''
+        const out = await readTextSides(root, { scope, path: q.get('path') ?? '', origPath: q.get('origPath') ?? undefined, base: scope === 'branch' ? await serverBase(target) : undefined, sha: q.get('sha') ?? undefined })
+        if (out.busy) return busy429(res) // retryable; checked before `reason`
+        return json(res, 200, out)
+      }
+
+      case '/v1/file':
+        return json(res, 200, await readWorkFile(root, q.get('path') ?? ''))
+
       default:
         return json(res, 404, { ok: false, error: 'not found' })
     }
   }
 
+  const MAX_SAVE_BODY = 8 * 1024 * 1024
+  /** The one write route: same-origin JSON only, size capped before and while reading, rate limited per session. */
+  async function handleSave(req, res, url) {
+    const origin = req.headers.origin
+    const sameHost = (() => { try { return origin && new URL(origin).host === req.headers.host } catch { return false } })()
+    if ((origin && !sameHost && !allowedOrigins.has(origin)) || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) return json(res, 403, { ok: false, error: 'forbidden origin' })
+    if (!/^application\/json\b/i.test(String(req.headers['content-type'] ?? ''))) return json(res, 415, { ok: false, error: 'application/json required' })
+    if (Number(req.headers['content-length'] ?? 0) > MAX_SAVE_BODY) { req.resume(); return json(res, 413, { ok: false, error: 'body too large' }) }
+    const session = url.searchParams.get('session')
+    if (!saveLimiter.take(String(session))) return busy429(res)
+    const chunks = []; let size = 0
+    for await (const c of req) { size += c.length; if (size > MAX_SAVE_BODY) return json(res, 413, { ok: false, error: 'body too large' }); chunks.push(c) }
+    let body
+    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return json(res, 400, { ok: false, error: 'invalid JSON' }) }
+    const target = await resolveCached(session, undefined, false)
+    if (target.busy) return busy429(res)
+    if (!target.ok) return json(res, 200, { ok: false, error: target.error })
+    const out = await saveWorkFile(target.root, { path: body?.path, content: body?.content, expectedSha256: body?.expectedSha256, force: body?.force === true })
+    return json(res, out.ok ? 200 : out.conflict ? 409 : 400, out)
+  }
+
   /** Serve one request that already passed the caller's origin / authentication fence. */
   const serve = (req, res) => {
-    // Read-only API: anything that could be read as a mutation is refused before routing.
-    if (req.method !== 'GET' && req.method !== 'HEAD') { res.setHeader('Allow', 'GET, HEAD, OPTIONS'); res.statusCode = 405; return res.end() }
     let url
     try { url = new URL(req.url ?? '/', `http://${req.headers.host}`) } catch { res.statusCode = 400; return res.end() }
+    // The vendored Monaco files are static and need no session; serveVendor answers 405 to anything but GET / HEAD.
+    // The raw (URL-normalised) path is passed on undecoded: serveVendor refuses any `%`, so `%2f` and malformed escapes (`%80`) both answer 404 and nothing here can throw.
+    if (url.pathname.startsWith('/vendor/')) { serveVendor(req, res, url.pathname.slice('/vendor/'.length)).catch(() => { if (!res.headersSent) { res.statusCode = 500 } res.end() }); return }
+    // Method gate: only POST /v1/save may write; anything else that could be read as a mutation is refused before routing.
+    const isSave = req.method === 'POST' && url.pathname === '/v1/save'
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !isSave) { res.setHeader('Allow', 'GET, HEAD, OPTIONS'); res.statusCode = 405; return res.end() }
     // Abort git work (queued jobs are skipped, running children killed) when the client disconnects early.
     const abort = new AbortController()
     res.on('close', () => { if (!res.writableFinished) abort.abort() })
-    withGitSignal(abort.signal, () => handle(req, res, url)).catch((error) => {
+    withGitSignal(abort.signal, () => (isSave ? handleSave(req, res, url) : handle(req, res, url))).catch((error) => {
       logger.warn(`git-view: ${url.pathname} failed: ${String(error?.stack ?? error)}`)
       if (!res.headersSent) json(res, 500, { ok: false, error: String(error?.message ?? error) })
       else res.end()
@@ -195,7 +235,7 @@ export function startServer({ registry, logger, signal, port = GIT_VIEW_PORT, we
     }
     res.setHeader('Access-Control-Allow-Origin', origin)
     res.setHeader('Vary', 'Origin')
-    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS')
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS')
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
     if (req.method === 'OPTIONS') { res.statusCode = 204; return res.end() }
     serve(req, res)

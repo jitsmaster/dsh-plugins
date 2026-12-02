@@ -250,7 +250,7 @@ export function parseNumstat(raw) {
   return stats
 }
 
-const looksBinary = (buf) => buf.subarray(0, 8000).includes(0)
+export const looksBinary = (buf) => buf.subarray(0, 8000).includes(0)
 
 /**
  * Line count of an untracked file, or `undefined` when it is binary / too large / unreadable.
@@ -561,7 +561,7 @@ async function isListedUntracked(root, rawPath, path) {
  * lstat on the file alone does not notice a directory symlink / junction in the middle of the path
  * (`lnk/secret.png` where `lnk` points outside), so the parent is resolved through every link.
  */
-async function parentInsideRoot(root, path, knownRealRoot) {
+export async function parentInsideRoot(root, path, knownRealRoot) {
   try {
     const [realRoot, realParent] = await Promise.all([knownRealRoot ?? realpath(root), realpath(dirname(join(root, path)))])
     const rel = relative(realRoot, realParent)
@@ -570,7 +570,7 @@ async function parentInsideRoot(root, path, knownRealRoot) {
 }
 
 /** Security: worktree-side reads only serve what git knows: a tracked path or one it lists as untracked (never ignored). */
-async function isTrackedOrUntracked(root, rawPath, path) {
+export async function isTrackedOrUntracked(root, rawPath, path) {
   const r = await git(root, ['ls-files', '-z', '--', path])
   if (r.code === 0 && r.stdout.split('\0').includes(path)) return true
   return isListedUntracked(root, rawPath, path)
@@ -668,28 +668,34 @@ export const mimeFor = (p) => { const ext = p.split('.').pop()?.toLowerCase() ??
 export async function readSide(root, q) {
   const path = safeRelPath(root, q.path)
   if (!path) return { ok: false, error: 'invalid path' }
-  const mime = mimeFor(path)
+  const mime = q.text ? 'text/plain' : mimeFor(path)
   if (!mime) return { ok: false, error: 'not a previewable image' }
+  // A rename's old side lives under the old name (validated like any other path).
+  let oldSide = path
+  if (q.side === 'old' && q.oldPath) {
+    oldSide = safeRelPath(root, q.oldPath)
+    if (!oldSide) return { ok: false, error: 'invalid path' }
+  }
   let spec
   switch (q.scope) {
-    case 'unstaged': spec = q.side === 'old' ? `:0:${path}` : 'worktree'; break
+    case 'unstaged': spec = q.side === 'old' ? `:0:${oldSide}` : 'worktree'; break
     case 'untracked':
       if (q.side === 'old') return { ok: true, missing: true, mime }
       if (!await isListedUntracked(root, q.path, path)) return { ok: false, error: 'not an untracked file' }
       spec = 'worktree'
       break
-    case 'staged': spec = q.side === 'old' ? `HEAD:${path}` : `:0:${path}`; break
-    case 'all': spec = q.side === 'old' ? `HEAD:${path}` : 'worktree'; break
+    case 'staged': spec = q.side === 'old' ? `HEAD:${oldSide}` : `:0:${path}`; break
+    case 'all': spec = q.side === 'old' ? `HEAD:${oldSide}` : 'worktree'; break
     case 'branch': {
       if (!q.base || !safeRef(q.base)) return { ok: false, error: 'base ref required' }
       const mb = q.side === 'old' ? await text(root, ['merge-base', q.base, 'HEAD']) : 'HEAD'
       if (!mb) return { ok: false, error: 'no common ancestor' }
-      spec = `${mb}:${path}`
+      spec = `${mb}:${q.side === 'old' ? oldSide : path}`
       break
     }
     case 'commit':
       if (!/^[0-9a-f]{4,64}$/i.test(q.sha ?? '')) return { ok: false, error: 'bad commit id' }
-      spec = q.side === 'old' ? `${q.sha}^:${path}` : `${q.sha}:${path}`
+      spec = q.side === 'old' ? `${q.sha}^:${oldSide}` : `${q.sha}:${path}`
       break
     default: return { ok: false, error: 'unknown scope' }
   }
@@ -703,12 +709,12 @@ export async function readSide(root, q) {
       if (st.isSymbolicLink()) return { ok: false, error: 'symlink: not followed' }
       if (!st.isFile()) return { ok: true, missing: true, mime }
       if (st.nlink > 1) return { ok: false, error: 'hard link: not read' }
-      if (st.size > MAX_BLOB_BYTES) return { ok: false, error: 'too large to preview' }
+      if (st.size > MAX_BLOB_BYTES) return { ok: false, error: 'too large to preview', reason: 'too-large' }
       return { ok: true, data: await readFile(full), mime }
     } catch { return { ok: true, missing: true, mime } }
   }
   const r = await git(root, ['cat-file', 'blob', spec], { buffer: true, maxBuffer: MAX_BLOB_BYTES })
-  if (r.overflow) return { ok: false, error: 'too large to preview' }
+  if (r.overflow) return { ok: false, error: 'too large to preview', reason: 'too-large' }
   // Busy / aborted is a retryable load-shedding signal, not "the file does not exist on this side" (204).
   if (r.busy || r.aborted) return { ok: false, busy: true, error: r.stderr }
   if (r.code !== 0) return { ok: true, missing: true, mime }

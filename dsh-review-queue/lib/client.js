@@ -352,11 +352,14 @@ window.__ModuleLoader__.load({
 			return n ? n.id : undefined;
 		}
 
-		/** Keyboard shortcut -> action name. Plain letters only when not typing; approving and denying need Shift so they cannot happen by accident. */
+		/** True when the key target is inside a Monaco editor: its focused element (div.native-edit-context, Chrome / Edge) is neither a field nor contentEditable, so only the ancestors tell. */
+		const inEditor = (t) => !!(t && typeof t.closest === "function" && t.closest(".monaco-editor, .monaco-diff-editor"));
+		/** Keyboard shortcut -> action name. Plain letters only when not typing (fields, contentEditable and the Monaco editor); approving and denying need Shift so they cannot happen by accident. */
 		function keyAction(e) {
 			if (!e || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return undefined;
 			const t = e.target;
 			if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return undefined;
+			if (inEditor(t)) return undefined;
 			if (e.shiftKey) return e.key === "A" ? "approve" : e.key === "D" ? "deny" : undefined;
 			switch (e.key) {
 				case "j": case "ArrowDown": return "next";
@@ -1052,15 +1055,37 @@ function imageFilesOf(data) {
 			const { [id]: _gone, ...rest } = state.fresh;
 			set({ ...extra, fresh: rest });
 		}
-		/** Selects an item and clears its new mark. */
-		function selectItem(id) { clearFresh(id, { selected: id, panel: state.panel.params && id === state.panel.params.itemId ? state.panel : { ...state.panel, open: false } }); } // the panel belongs to its card: another card closes it (re-selecting the displayed card, even through the open[0] fallback, keeps it)
+		// Unsaved edits in the right panel's editor: DiffPanelView sets this flag (git-view's onDirtyChange; its editor clears it when it goes away). Closing the panel, another file or another card ask first.
+		let panelDirty = false;
+		function setPanelDirty(d) { panelDirty = !!d; }
+		/** True when the panel may go away: nothing unsaved, or the user agreed to discard it (the flag is then cleared). `ask` is injectable; it defaults to window.confirm. */
+		function confirmLeavePanel(ask) {
+			if (!panelDirty) return true;
+			if (!(ask || ((m) => window.confirm(m)))("Discard your unsaved edits?")) return false;
+			panelDirty = false;
+			return true;
+		}
+		/** Selects an item and clears its new mark; false (nothing changes) when its panel holds unsaved edits and the user keeps them. */
+		function selectItem(id) {
+			if (!(state.panel.params && id === state.panel.params.itemId) && !confirmLeavePanel()) return false;
+			selectItemNow(id);
+			return true;
+		}
+		function selectItemNow(id) { clearFresh(id, { selected: id, panel: state.panel.params && id === state.panel.params.itemId ? state.panel : { ...state.panel, open: false } }); } // the panel belongs to its card: another card closes it (re-selecting the displayed card, even through the open[0] fallback, keeps it)
 		// The right panel: one view at a time, picked by id from a registry (registerPanelView); it shows beside the selected card only.
 		const PANEL_VIEWS = {};
 		function registerPanelView(id, def) { PANEL_VIEWS[id] = def; }
-		function openPanel(view, params) { set({ panel: { open: true, view, params, full: !!(state.panel.open && state.panel.full) } }); } // switching files inside the full-screen panel keeps it full
-		function closePanel() { set({ panel: { ...state.panel, open: false, full: false } }); }
+		/** Opens a panel view; showing another file or view while the editor holds unsaved edits asks first, and a refusal changes nothing. */
+		function openPanel(view, params) {
+			const cur = state.panel, p = params || {}, c = cur.params || {};
+			if (panelDirty && (view !== cur.view || p.path !== c.path || p.scope !== c.scope || p.itemId !== c.itemId) && !confirmLeavePanel()) return;
+			set({ panel: { open: true, view, params, full: !!(state.panel.open && state.panel.full) } }); // switching files inside the full-screen panel keeps it full
+		}
+		/** Closes the panel (the X button, Esc); asks first when it holds unsaved edits. */
+		function closePanel() { if (confirmLeavePanel()) closePanelNow(); }
+		function closePanelNow() { set({ panel: { ...state.panel, open: false, full: false } }); }
 		function togglePanelFull() { set({ panel: { ...state.panel, full: !state.panel.full } }); }
-		function togglePanel() { if (!state.panel.view) return; set({ panel: { ...state.panel, open: !state.panel.open } }); }
+		function togglePanel() { if (!state.panel.view) return; if (state.panel.open && !confirmLeavePanel()) return; set({ panel: { ...state.panel, open: !state.panel.open } }); }
 		/** The panel is on show only while it is open and the selected card is the one it was opened for. */
 		function panelShown(st, sel) { return !!(st.panel.open && panelAvailable(st, sel)); }
 		/** The panel has a view for the selected card (it was opened for that card): only then the header toggle has anything to show or hide. */
@@ -1160,10 +1185,13 @@ function imageFilesOf(data) {
 			const cur = opts && opts.advance ? currentItem() : undefined;
 			const nextId = cur && cur.id === id ? nextAfter(visibleOpen(), id) : undefined;
 			const advance = !!cur && cur.id === id;
+			const wasDirty = advance && panelDirty;
+			if (advance && !confirmLeavePanel()) return false; // advancing closes the panel: ask before the card is resolved, and a refusal does nothing at all
 			set({ busy: { ...state.busy, [id]: true }, errors: { ...state.errors, [id]: undefined } });
 			const error = await post(path, body);
+			if (error && wasDirty) panelDirty = true; // the action failed: the card and its editor stay, so the edits are still unsaved
 			set({ busy: { ...state.busy, [id]: false }, errors: { ...state.errors, [id]: error } });
-			if (!error && advance) selectItem(nextId || null);
+			if (!error && advance) selectItemNow(nextId || null); // the card was just resolved: no prompt
 			return !error;
 		}
 		const ERRORS = {
@@ -1260,9 +1288,16 @@ function imageFilesOf(data) {
 		/** The view a set of flags shows: one of the five primary tabs (phone wins over rules over resolved over held; none set = waiting). Pure. */
 		function viewOf(s) { return s && s.showPhone ? "phone" : s && s.showRules ? "rules" : s && s.showResolved ? "resolved" : s && s.showHeld ? "held" : "waiting"; }
 		/** Selects a primary tab: the flag of that view is set and the others cleared (as the old buttons did), nothing is selected in the list, a dialog is closed, and the rules are loaded when that tab opens. */
+		/** Whether the open panel is still drawn after switching to `view` (setView clears the selection): only on the same waiting/held tab, when the card shown without a selection is the one the panel belongs to. */
+		function panelStaysAfterSwitch(view, from) {
+			if (view !== from || (view !== "waiting" && view !== "held") || !state.panel.open || !state.panel.params) return false;
+			const open = visibleOpen(), next = open.find((i) => i.id === (state.snap && state.snap.focusId)) || open[0];
+			return !!next && next.id === state.panel.params.itemId;
+		}
 		function setView(view) {
 			const on = (v) => view === v;
 			const from = viewOf(state);
+			if (panelDirty && !panelStaysAfterSwitch(view, from) && !confirmLeavePanel()) return; // a tab that does not draw the panel (or selects another card) unmounts the editor: ask first, a refusal changes nothing
 			set({ showResolved: on("resolved"), showHeld: on("held"), showRules: on("rules"), showPhone: on("phone"), selected: null, dialog: null, rulesConfirm: null, rulesError: undefined, ...(on("phone") && from !== "phone" ? { phoneFrom: from } : {}) }); // a dialog belongs to the view it was opened in; Esc on the Phone tab goes back to phoneFrom
 			if (on("rules")) loadTriageRules();
 		}
@@ -1330,7 +1365,9 @@ function imageFilesOf(data) {
 		 *  and the card says so. The host call may be sync (throws) or async (rejects). */
 		function openSession(item, after) {
 			if (!hostApi.openSession) return;
-			const failed = () => set({ errors: { ...state.errors, [item.id]: "That session no longer exists." } });
+			const wasDirty = panelDirty;
+			if (!confirmLeavePanel()) return; // closing the overlay unmounts a dirty editor: ask before the host is called, and a refusal does nothing at all
+			const failed = () => { if (wasDirty) panelDirty = true; set({ errors: { ...state.errors, [item.id]: "That session no longer exists." } }); }; // the overlay and its editor stay, so the edits are still unsaved
 			const done = () => { stopReading(); set({ overlay: false }); storage.set(LS.overlay, "0"); revealSessionRow(item.sessionId); if (typeof after === "function") after(); };
 			let result;
 			try { result = hostApi.openSession(item.sessionId); } catch (e) { failed(); return; }
@@ -1803,7 +1840,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				set({ scanning: false, scanNote: res.ok ? (j.added ? "Found " + j.added + " paused session" + (j.added === 1 ? "" : "s") + "." : "No new paused sessions.") : errorText(res.status, j) });
 			} catch (e) { set({ scanning: false, scanNote: "Request failed: " + String((e && e.message) || e) }); }
 		}
-		function setOverlay(on) { if (!on) stopReading(); storage.set(LS.overlay, on ? "1" : "0"); set({ overlay: on, hold: on && state.snap ? holdOf() : null, ...(on ? {} : { panel: { ...state.panel, open: false } }) }); if (pollCtl) pollCtl.abort(); }
+		function setOverlay(on) { if (!on && !confirmLeavePanel()) return; if (!on) stopReading(); storage.set(LS.overlay, on ? "1" : "0"); set({ overlay: on, hold: on && state.snap ? holdOf() : null, ...(on ? {} : { panel: { ...state.panel, open: false } }) }); if (pollCtl) pollCtl.abort(); }
 
 		// =====================================================================================
 		// Styles
@@ -2206,7 +2243,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			if (!c) return null;
 			return h("div", { className: "rq-changes", "data-changes": item.id },
 				h("div", { className: "rq-sub" }, "Changes (" + c.total + " file" + (c.total === 1 ? "" : "s") + ")"),
-				c.files.map((f) => h("button", { key: f.path, type: "button", className: "rq-link rq-file", title: f.path, onClick: () => { selectItem(item.id); openPanel("diff", { sessionId: item.sessionId, itemId: item.id, path: f.path, scope: f.scope, status: f.status, files: c.files }); } }, baseName(f.path) + " +" + f.added + " −" + f.deleted)),
+				c.files.map((f) => h("button", { key: f.path, type: "button", className: "rq-link rq-file", title: f.path, onClick: () => { if (!selectItem(item.id)) return; openPanel("diff", { sessionId: item.sessionId, itemId: item.id, path: f.path, scope: f.scope, status: f.status, files: c.files }); } }, baseName(f.path) + " +" + f.added + " −" + f.deleted)),
 				c.more > 0 ? h("div", { className: "rq-sub" }, "and " + c.more + " more") : null);
 		}
 
@@ -2217,7 +2254,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const p = params || {};
 			return h("div", { className: "rq-diffview" },
 				(p.files || []).length ? h("div", { className: "rq-row", style: { flexWrap: "wrap", padding: "6px 12px" } }, p.files.map((f) => h("button", { key: f.path, type: "button", className: "rq-link rq-file", title: f.path, "aria-pressed": f.path === p.path, style: f.path === p.path ? { color: "var(--rq-fg)", fontWeight: 600 } : undefined, onClick: () => openPanel("diff", { ...p, path: f.path, scope: f.scope, status: f.status }) }, baseName(f.path)))) : null,
-				h(gv.DiffPanel, { sessionId: p.sessionId, scope: p.scope, path: p.path, status: p.status, diffMode: "split", onBack: closePanel }));
+				h(gv.DiffPanel, { sessionId: p.sessionId, scope: p.scope, path: p.path, status: p.status, diffMode: "split", onDirtyChange: setPanelDirty, onBack: () => { panelDirty = false; closePanelNow(); } })); // Back already asked inside the editor, so it closes without a second prompt
 		}
 		registerPanelView("diff", { title: (p) => (p && p.path ? p.path : "Diff"), Component: DiffPanelView });
 
@@ -2795,6 +2832,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		}
 		/** The keys of the open overlay. Esc closes an open dialog first, then the todo form, then the right panel; on the Phone tab it goes back to the tab you came from (so a pairing in progress is not lost); elsewhere it closes the overlay; the list keys (j / k / arrows, r, e, Shift+A, Shift+D) only act on the list views and never under a dialog. */
 		function overlayKey(e) {
+			if (inEditor(e.target)) return; // typing in the Monaco editor: neither the list keys nor Esc belong to the queue
 			if (e.key === "Escape") { if (state.dialog) dismissDialog(); else if (state.todoForm.open) closeTodoForm(); else if (panelOnShow()) { if (state.panel.full) togglePanelFull(); else closePanel(); } else if (state.showPhone) setView(state.phoneFrom || "waiting"); else setOverlay(false); return; }
 			if (state.dialog) return;
 			if (state.showResolved || state.showPhone || state.showRules) return;
@@ -2873,8 +2911,8 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		Object.assign(exports.__test, { patchForm, openTodoForm, closeTodoForm, installDraftFlush, canTune, nextFormAfterTune, tuneTodo, undoTune, setTuneAnswer, applyTuneAnswers, skipTuneQuestions, revealSessionRow, setHostOpen: (fn) => { hostApi.openSession = fn; }, setHostSidebar: (fn) => { hostApi.sidebar = fn; }, openGitTab, viewChanges, canViewChanges, imageFilesOf, addImages, removeImage, clearImages, TodoForm, loadEfforts });
 		Object.assign(exports.__test, { hotkeyAction, installHotkey, act, errorText, openSession, resolvedOpenAction, isButtonClick, Panel, PhoneHost, loadPhonePanel, viewOf, setView, nextTabId, openDialog, closeDialog, overlayKey, setPhoneImporter: (fn) => { phoneImporter = fn; phonePanel = undefined; } });
 		Object.assign(exports.__test, { loadGitView });
-		Object.assign(exports.__test, { registerPanelView, openPanel, closePanel, togglePanel, togglePanelFull, panelShown, panelAvailable, PanelPane, Head });
-		Object.assign(exports.__test, { cardText, isCommitCard, changeLinks, loadChanges, ChangesRow, DiffPanelView });
+		Object.assign(exports.__test, { Overlay, registerPanelView, openPanel, closePanel, togglePanel, togglePanelFull, panelShown, panelAvailable, PanelPane, Head });
+		Object.assign(exports.__test, { cardText, isCommitCard, changeLinks, loadChanges, ChangesRow, DiffPanelView, confirmLeavePanel, isPanelDirty: () => panelDirty });
 		return module.exports;
 	}
 });

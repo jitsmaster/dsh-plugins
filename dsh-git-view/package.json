@@ -9,9 +9,9 @@
     "./client": "./lib/client.js",
     "./package.json": "./package.json"
   },
-  "files": ["index.js", "git.js", "sessions.js", "server.js", "gitpath.js", "limiter.js", "lib", "cordis.patch.yml"],
+  "files": ["index.js", "git.js", "sessions.js", "server.js", "gitpath.js", "limiter.js", "workfile.js", "vendor.js", "vendor", "lib", "cordis.patch.yml"],
   "scripts": {
-    "test": "node --test test/git.test.mjs test/git-hardening.test.mjs test/sessions.test.mjs test/server.test.mjs test/server-hardening.test.mjs test/client.test.mjs test/security-hardening2.test.mjs test/perf-review.test.mjs test/review-fixes2.test.mjs test/pr.test.mjs test/diff-panel.test.mjs"
+    "test": "node --test test/vendor.test.mjs test/workfile.test.mjs test/server-save.test.mjs test/monaco-client.test.mjs test/git.test.mjs test/git-hardening.test.mjs test/sessions.test.mjs test/server.test.mjs test/server-hardening.test.mjs test/client.test.mjs test/security-hardening2.test.mjs test/perf-review.test.mjs test/review-fixes2.test.mjs test/pr.test.mjs test/diff-panel.test.mjs"
   },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },

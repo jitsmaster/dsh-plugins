@@ -31,7 +31,7 @@ export function loadClient({ stored = {}, fetchImpl, setItem, react, globals, re
   vm.runInNewContext(source, sandbox, { filename: file })
   const stubReact = { createElement: () => null, Fragment: Symbol('Fragment'), useState() {}, useEffect() {}, useRef() {}, useSyncExternalStore() {}, ...react }
   const mod = registered.factory((spec) => (requireImpl && spec !== 'react' ? requireImpl(spec) : stubReact))
-  return { mod, T: mod.__test, store, writes, timers }
+  return { mod, T: mod.__test, store, writes, timers, win: sandbox.window }
 }
 
 /** The saved draft as an object; null when nothing was saved. */

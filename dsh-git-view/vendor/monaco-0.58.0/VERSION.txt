@@ -1,0 +1,1 @@
+monaco-editor 0.58.0 (MIT), min/vs build, language-service workers removed. Regenerate: node scripts/vendor-monaco.mjs
