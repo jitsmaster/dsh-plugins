@@ -709,12 +709,12 @@ export async function readSide(root, q) {
       if (st.isSymbolicLink()) return { ok: false, error: 'symlink: not followed' }
       if (!st.isFile()) return { ok: true, missing: true, mime }
       if (st.nlink > 1) return { ok: false, error: 'hard link: not read' }
-      if (st.size > MAX_BLOB_BYTES) return { ok: false, error: 'too large to preview' }
+      if (st.size > MAX_BLOB_BYTES) return { ok: false, error: 'too large to preview', reason: 'too-large' }
       return { ok: true, data: await readFile(full), mime }
     } catch { return { ok: true, missing: true, mime } }
   }
   const r = await git(root, ['cat-file', 'blob', spec], { buffer: true, maxBuffer: MAX_BLOB_BYTES })
-  if (r.overflow) return { ok: false, error: 'too large to preview' }
+  if (r.overflow) return { ok: false, error: 'too large to preview', reason: 'too-large' }
   // Busy / aborted is a retryable load-shedding signal, not "the file does not exist on this side" (204).
   if (r.busy || r.aborted) return { ok: false, busy: true, error: r.stderr }
   if (r.code !== 0) return { ok: true, missing: true, mime }

@@ -104,7 +104,7 @@ const EDITABLE = new Set(['unstaged', 'untracked', 'all'])
 export async function readTextSides(root, q) {
   const side = async (which) => {
     const r = await readSide(root, { ...q, side: which, text: true, oldPath: which === 'old' ? q.origPath : undefined })
-    if (!r.ok) return fail(r.error)
+    if (!r.ok) return { ...fail(r.error, r.reason), ...(r.busy ? { busy: true } : {}) }
     if (r.missing) return { ok: true, missing: true }
     if (r.data.length > MAX_EDIT_BYTES) return fail('too large to edit', 'too-large')
     if (looksBinary(r.data)) return fail('binary file', 'binary')
@@ -114,7 +114,9 @@ export async function readTextSides(root, q) {
     return { ok: true, text: d.content, sha256: sha(r.data) }
   }
   const [original, modified] = await Promise.all([side('old'), side('new')])
-  for (const s of [original, modified]) if (!s.ok) return { ok: false, reason: s.reason ?? 'error', error: s.error }
+  const failed = [original, modified].filter((s) => !s.ok)
+  // A shed side makes the whole read retryable, even when the other side failed for a different reason.
+  if (failed.length) { const s = failed.find((f) => f.busy) ?? failed[0]; return { ok: false, ...(s.busy ? { busy: true } : {}), reason: s.reason ?? 'error', error: s.error } }
   const editable = EDITABLE.has(q.scope) && !modified.missing
   return { ok: true, original: { text: original.text, missing: !!original.missing }, modified: { text: modified.text, missing: !!modified.missing, sha256: modified.sha256 }, editable, eol: eolOf(modified.text ?? original.text ?? '') }
 }

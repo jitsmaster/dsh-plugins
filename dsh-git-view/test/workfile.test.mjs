@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, realpathSync, linkSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { MAX_BLOB_BYTES, withGitSignal } from '../git.js'
 import { readWorkFile, saveWorkFile, createSaveLimiter, readTextSides, MAX_EDIT_BYTES } from '../workfile.js'
 
 const sh = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
@@ -143,4 +144,26 @@ test('readTextSides reads the original side of a rename under the old name', asy
   const r = await readTextSides(repo, { scope: 'staged', path: 'new-name.txt', origPath: 'old-name.txt' })
   assert.equal(r.ok, true); assert.equal(r.original.text, 'orig\n'); assert.equal(r.modified.text, 'orig\n')
   assert.equal((await readTextSides(repo, { scope: 'staged', path: 'new-name.txt', origPath: '../x' })).ok, false)
+})
+
+test('readTextSides reports too-large for any oversize file, including one over the 12 MB blob cap', async () => {
+  for (const [name, bytes] of [['big3.txt', 3 * 1024 * 1024], ['big13.txt', MAX_BLOB_BYTES + 1024]]) {
+    writeFileSync(join(repo, name), Buffer.alloc(bytes, 0x61))
+    const r = await readTextSides(repo, { scope: 'untracked', path: name })
+    assert.equal(r.ok, false, name); assert.equal(r.reason, 'too-large', name)
+  }
+  // The committed side of a tracked file over the cap goes through the blob path (git cat-file) and must say the same.
+  writeFileSync(join(repo, 'big-tracked.txt'), Buffer.alloc(MAX_BLOB_BYTES + 1024, 0x61))
+  sh(repo, 'add', 'big-tracked.txt'); sh(repo, 'commit', '-qm', 'big')
+  const s = await readTextSides(repo, { scope: 'staged', path: 'big-tracked.txt' })
+  assert.equal(s.ok, false); assert.equal(s.reason, 'too-large')
+})
+
+test('readTextSides passes busy through when a git read is shed or cancelled', async () => {
+  const ac = new AbortController(); ac.abort()
+  const r = await withGitSignal(ac.signal, () => readTextSides(repo, { scope: 'staged', path: 'dir/x.txt' }))
+  assert.equal(r.ok, false); assert.equal(r.busy, true)
+  assert.equal(typeof r.error, 'string')
+  // A normal failure is not busy.
+  assert.equal((await readTextSides(repo, { scope: 'unstaged', path: 'bin.dat' })).busy, undefined)
 })
