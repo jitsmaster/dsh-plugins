@@ -1182,3 +1182,18 @@ test('handingOver: a failed hand-over (fallback note path) also ends', async () 
   await h.stop(10_000) // fallback, spawn
   assert.equal(h.handingOver('a'), undefined)
 })
+
+
+test('prCreated: the remaining-work note is requested in lean Forward Mode format (no Previous Work, Key Decisions or Current State)', async () => {
+  const h = harness({ autoResumeHandoff: false })
+  await startHandover(h)
+  const text = h.steered[0].text
+  assert.match(text, /"## Context Carried Forward"/)
+  assert.match(text, /"## What's Left"/)
+  assert.doesNotMatch(text, /"## Previous Work/)
+  assert.doesNotMatch(text, /"## Key Decisions"/)
+  assert.doesNotMatch(text, /"## Current State"/)
+  assert.match(text, /Worktree: none \(the resuming session creates its own from origin\/develop\)/)
+  assert.match(text, /NO-REMAINING-WORK/)
+  assert.match(text, /\(after merge\)/)
+})
