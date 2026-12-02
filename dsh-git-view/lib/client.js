@@ -243,6 +243,77 @@ window.__ModuleLoader__.load({
 		}
 
 		// =====================================================================================
+		// Monaco (vendored, lazy loaded): pure helpers, loader and save transport
+		// =====================================================================================
+
+		const MONACO_BASE = API + "/vendor/monaco-0.58.0/vs";
+		const EDITABLE_SCOPES = { unstaged: true, untracked: true, all: true };
+		function isEditableScope(scope) { return Object.hasOwn(EDITABLE_SCOPES, scope) && EDITABLE_SCOPES[scope]; }
+		const LANG_BY_EXT = { ts: "typescript", tsx: "typescript", js: "javascript", jsx: "javascript", mjs: "javascript", cjs: "javascript", json: "json", md: "markdown", css: "css", scss: "scss", less: "less", html: "html", htm: "html", xml: "xml", yml: "yaml", yaml: "yaml", py: "python", cs: "csharp", java: "java", go: "go", rs: "rust", sh: "shell", bash: "shell", ps1: "powershell", sql: "sql", rb: "ruby", php: "php", cpp: "cpp", c: "c", h: "cpp", kt: "kotlin", swift: "swift", ini: "ini", toml: "ini", txt: "plaintext" };
+		function monacoLanguageFor(path) {
+			const name = String(path).split(/[\\/]/).pop();
+			if (/^dockerfile$/i.test(name)) return "dockerfile";
+			const dot = name.lastIndexOf(".");
+			const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+			return Object.hasOwn(LANG_BY_EXT, ext) ? LANG_BY_EXT[ext] : "plaintext";
+		}
+		/** Which change (1-based) the cursor line is at or after, and how many there are; index 0 means before the first. */
+		function changeIndex(changes, line) {
+			let index = 0;
+			for (let i = 0; i < changes.length; i++) if (changes[i].modifiedStartLineNumber <= line) index = i + 1;
+			return { index, total: changes.length };
+		}
+		function confirmDiscard(dirty, ask) { return dirty ? !!ask("Discard your unsaved edits?") : true; }
+		/** Fallback for a Monaco without diffEditor.goToDiff: the modified line of the next / previous change, wrapping around. */
+		function nextChangeLine(changes, line, dir) {
+			const starts = changes.map((c) => Math.max(1, c.modifiedStartLineNumber));
+			if (!starts.length) return undefined;
+			if (dir === "next") { const n = starts.find((s) => s > line); return n === undefined ? starts[0] : n; }
+			for (let i = starts.length - 1; i >= 0; i--) if (starts[i] < line) return starts[i];
+			return starts[starts.length - 1];
+		}
+		/** The prefs-driven diff editor options: used when creating the editor and again by updateOptions, so toggling never re-creates it. */
+		function diffEditorOptions(prefs) {
+			return { renderSideBySide: prefs.diffMode === "split", wordWrap: prefs.wrap ? "on" : "off", lineNumbers: prefs.lineNumbers ? "on" : "off", ignoreTrimWhitespace: !!prefs.ws, hideUnchangedRegions: { enabled: !prefs.full } };
+		}
+
+		/** Lazy, cached loader for the vendored Monaco AMD build. Rejects after timeoutMs or on a script error (callers show the classic diff). */
+		function loadMonaco({ win = window, doc = document, base = MONACO_BASE, timeoutMs = 8000 } = {}) {
+			if (win.__dshGitViewMonaco) return win.__dshGitViewMonaco;
+			const p = new Promise((resolve, reject) => {
+				let done = false;
+				const finish = (fn, v) => { if (done) return; done = true; clearTimeout(timer); fn(v); };
+				const timer = setTimeout(() => finish(reject, new Error("Monaco load timed out")), timeoutMs);
+				const s = doc.createElement("script");
+				s.src = base + "/loader.js";
+				s.onerror = () => finish(reject, new Error("Monaco script failed to load"));
+				s.onload = () => {
+					try {
+						win.require.config({ paths: { vs: base } });
+						win.require(["vs/editor/editor.main"], () => finish(resolve, win.monaco), (e) => finish(reject, e instanceof Error ? e : new Error("Monaco failed to start")));
+					} catch (e) { finish(reject, e); }
+				};
+				doc.head.appendChild(s);
+			});
+			win.__dshGitViewMonaco = p;
+			p.catch(() => { if (win.__dshGitViewMonaco === p) win.__dshGitViewMonaco = undefined; });
+			return p;
+		}
+		/** The vendored build has no language-service workers: switch those features off so no worker is requested. */
+		function disableLanguageServices(monaco) {
+			const off = { completionItems: false, hovers: false, documentSymbols: false, definitions: false, references: false, documentHighlights: false, rename: false, diagnostics: false, documentRangeFormattingEdits: false, signatureHelp: false, onTypeFormattingEdits: false, codeActions: false, inlayHints: false, selectionRanges: false, foldingRanges: false, colors: false, links: false, documentFormattingEdits: false };
+			const l = monaco.languages;
+			for (const ns of [l.typescript && l.typescript.typescriptDefaults, l.typescript && l.typescript.javascriptDefaults, l.json && l.json.jsonDefaults, l.css && l.css.cssDefaults, l.css && l.css.scssDefaults, l.css && l.css.lessDefaults, l.html && l.html.htmlDefaults]) {
+				try { if (ns && ns.setModeConfiguration) ns.setModeConfiguration(off); } catch (_e) { /* a version without that key */ }
+			}
+		}
+		async function postSave(session, body) {
+			const res = await fetch(`${API}/v1/save?session=${encodeURIComponent(session)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), cache: "no-store" });
+			const json = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+			return { status: res.status, ...json };
+		}
+
+		// =====================================================================================
 		// Preferences
 		// =====================================================================================
 
@@ -326,6 +397,13 @@ display:flex;flex-direction:column;height:100%;min-height:0;color:var(--gv-fg);f
 .gv-dv{display:flex;flex-direction:column;height:100%;min-height:0}
 .gv-dv-tools{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:2px;padding:6px 8px;border-bottom:1px solid var(--gv-border)}
 .gv-dv-body{flex:1;min-height:0;overflow:auto}
+.gv-dv-editor{flex:1;min-height:0;overflow:hidden}
+.gv-dv>.gv-banner{flex:none}
+.gv-dv-count{padding:0 6px;font-size:11px;color:var(--gv-mute);white-space:nowrap;min-width:64px;text-align:center}
+.gv-dirty{color:var(--gv-warn)}
+.gv-banner.ok{border-color:color-mix(in srgb,var(--gv-ok) 50%,transparent);background:color-mix(in srgb,var(--gv-ok) 8%,transparent)}
+.gv-banner-acts{display:flex;flex-wrap:wrap;gap:6px}
+.gv-banner-acts .gv-btn{border:1px solid var(--gv-border);color:var(--gv-fg)}
 .gv-fsec{border-bottom:1px solid var(--gv-border)}
 .gv-fsec-h{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:6px;padding:5px 8px;background:var(--dsw-alias-bg-layer-1,#232324);cursor:pointer;border-bottom:1px solid var(--gv-border)}
 .gv-diffwrap{overflow-x:auto}
@@ -558,7 +636,8 @@ tr.fold:hover td{background:var(--gv-layer2)}
 		// Diff view (single file or all files of a scope)
 		// =====================================================================================
 
-		function DiffView({ spec, params, prefs, setPrefs, onBack, onNavigate }) {
+		/** The hand-built read-only renderer: View all, images, and the fallback when Monaco or a file's text sides are unavailable. */
+		function ClassicDiffView({ spec, params, prefs, setPrefs, onBack, onNavigate, banner }) {
 			const [state, setState] = useState({ loading: true, files: [] });
 			const [collapsed, setCollapsed] = useState({});
 			const [viewed, setViewed] = useState({});
@@ -637,6 +716,7 @@ tr.fold:hover td{background:var(--gv-layer2)}
 						h(Btn, { key: "t", icon: "tree", title: "File tree", on: prefs.fileTree, onClick: () => setPrefs({ fileTree: !prefs.fileTree }) })] : null),
 				multi && prefs.fileTree && files.length ? h("div", { className: "gv-tree" }, tree.flatMap((n) => renderTreeNode(n, 0))) : null,
 				h("div", { className: "gv-dv-body" },
+					banner ? h("div", { className: "gv-banner warn" }, banner) : null,
 					state.loading ? h("div", { className: "gv-empty" }, h("span", { className: "gv-spin" })) : null,
 					state.error ? h("div", { className: "gv-banner bad" }, h("b", null, "Could not load diff"), state.error) : null,
 					state.note ? h("div", { className: "gv-banner warn" }, state.note) : null,
@@ -651,6 +731,177 @@ tr.fold:hover td{background:var(--gv-layer2)}
 							sectionRef: (el) => { refs.current[f.path] = el; },
 						});
 					})));
+		}
+
+		/** One file through Monaco (editable for the working-tree scopes); View all, images and any failure keep the classic renderer. */
+		function DiffView({ spec, params, prefs, setPrefs, onBack, onNavigate }) {
+			const props = { spec, params, prefs, setPrefs, onBack, onNavigate };
+			if (spec.mode === "multi" || !spec.file || IMAGE_EXT.test(spec.file.path)) return h(ClassicDiffView, props);
+			return h(SingleFileDiff, props);
+		}
+
+		/** Loads Monaco once, then shows MonacoDiff; a load failure or a file Monaco cannot show falls back to ClassicDiffView with a note. */
+		function SingleFileDiff(props) {
+			const { spec } = props;
+			const [lib, setLib] = useState("pending"); // pending | ready | failed
+			const [libNote, setLibNote] = useState();
+			const [fb, setFb] = useState(); // { key, note }: this file cannot be shown in Monaco
+			const fbKey = [spec.scope, spec.sha, spec.file.path, spec.file.origPath].join("\0");
+			useEffect(() => {
+				let alive = true;
+				loadMonaco().then((m) => { if (alive) { disableLanguageServices(m); setLib("ready"); } },
+					(e) => { if (alive) { setLibNote("Editor unavailable (" + (e && e.message || e) + "); showing the read-only diff."); setLib("failed"); } });
+				return () => { alive = false; };
+			}, [spec.file.path]);
+			if (lib === "pending") return h("div", { className: "gv-dv" }, h("div", { className: "gv-empty" }, h("span", { className: "gv-spin" })));
+			const note = lib === "failed" ? libNote : fb && fb.key === fbKey ? fb.note : undefined;
+			if (note) return h(ClassicDiffView, { ...props, banner: note });
+			return h(MonacoDiff, { ...props, onFallback: (why) => setFb({ key: fbKey, note: why }) });
+		}
+
+		const SIDES_FALLBACK = {
+			binary: "Binary file: showing the read-only diff.",
+			"too-large": "File too large to edit (over 2 MB): showing the read-only diff.",
+			"not-utf8": "File is not UTF-8 text: showing the read-only diff.",
+		};
+
+		function MonacoDiff({ spec, params, prefs, setPrefs, onBack, onNavigate, onFallback }) {
+			const path = spec.file.path;
+			const [ready, setReady] = useState(false);
+			const [editable, setEditable] = useState(false);
+			const [dirty, setDirty] = useState(false);
+			const [saving, setSaving] = useState(false);
+			const [counter, setCounter] = useState(null); // { index, total }; null until Monaco has computed the diff
+			const [banner, setBanner] = useState(); // { kind: "ok" | "bad" | "conflict", text, current }
+			const box = useRef();
+			const live = useRef({}); // the loaded editor, models, saved text and hash, go() and save() of the current file
+			const prefsRef = useRef(prefs); prefsRef.current = prefs;
+			const fallbackRef = useRef(onFallback); fallbackRef.current = onFallback;
+
+			// One editor per file: created after the sides load, disposed when the file changes or the view closes. Prefs never re-create it (effect below).
+			useEffect(() => {
+				let alive = true;
+				const ctrl = new AbortController();
+				const r = { editable: false, saving: false };
+				setReady(false); setEditable(false); setDirty(false); setSaving(false); setCounter(null); setBanner(undefined);
+				(async () => {
+					try {
+						const sides = await getJson("/v1/sides", { session: params.session, scope: spec.scope, sha: spec.sha, path: spec.file.path, origPath: spec.file.origPath }, ctrl.signal, true);
+						if (!alive) return;
+						if (!sides.ok) { fallbackRef.current(Object.hasOwn(SIDES_FALLBACK, sides.reason) ? SIDES_FALLBACK[sides.reason] : "The editor could not load this file: showing the read-only diff."); return; }
+						const monaco = await loadMonaco();
+						if (!alive) return;
+						r.editable = !!sides.editable && isEditableScope(spec.scope);
+						const lang = monacoLanguageFor(path);
+						r.original = monaco.editor.createModel(sides.original.text || "", lang);
+						r.modified = monaco.editor.createModel(sides.modified.text || "", lang);
+						r.diff = monaco.editor.createDiffEditor(box.current, { ...diffEditorOptions(prefsRef.current), originalEditable: false, readOnly: !r.editable, automaticLayout: true, scrollBeyondLastLine: false, theme: isDarkTheme() ? "vs-dark" : "vs" });
+						r.diff.setModel({ original: r.original, modified: r.modified });
+						const me = r.diff.getModifiedEditor();
+						r.savedText = r.modified.getValue(); // the model's own text (Monaco may normalise mixed line endings), so a fresh load is never dirty
+						r.hash = sides.modified.sha256;
+
+						const refreshCounter = () => { const ch = r.diff.getLineChanges(); const pos = me.getPosition(); if (ch) setCounter(changeIndex(ch, pos ? pos.lineNumber : 1)); };
+						r.diff.onDidUpdateDiff(refreshCounter);
+						me.onDidChangeCursorPosition(refreshCounter);
+						r.modified.onDidChangeContent(() => { setDirty(r.modified.getValue() !== r.savedText); setBanner((b) => (b && b.kind === "ok" ? undefined : b)); });
+
+						r.go = (dir) => {
+							if (typeof r.diff.goToDiff === "function") { r.diff.goToDiff(dir); return; }
+							const pos = me.getPosition();
+							const line = nextChangeLine(r.diff.getLineChanges() || [], pos ? pos.lineNumber : 1, dir);
+							if (line) { me.setPosition({ lineNumber: line, column: 1 }); me.revealLineInCenter(line); }
+						};
+						r.save = async (force) => {
+							if (!r.editable || r.saving) return;
+							const content = r.modified.getValue();
+							if (!force && content === r.savedText) return;
+							r.saving = true; setSaving(true);
+							let out;
+							try { out = await postSave(params.session, { path, content, expectedSha256: r.hash, force }); }
+							catch (e) { out = { status: 0, ok: false, error: String(e && e.message || e) }; }
+							r.saving = false;
+							if (!alive) return;
+							setSaving(false);
+							if (out.ok) { r.hash = out.sha256; r.savedText = content; setDirty(r.modified.getValue() !== content); setBanner({ kind: "ok", text: "Saved" }); }
+							else if (out.status === 409 && out.current && typeof out.current.content === "string") setBanner({ kind: "conflict", current: out.current });
+							else setBanner({ kind: "bad", text: out.error || `Save failed (HTTP ${out.status})` }); // edits stay in the editor
+						};
+						for (const ed of [r.diff.getOriginalEditor(), me]) {
+							ed.addCommand(monaco.KeyCode.F7, () => r.go("next"));
+							ed.addCommand(monaco.KeyMod.Shift | monaco.KeyCode.F7, () => r.go("previous"));
+							ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => r.save(false));
+						}
+						live.current = r;
+						setEditable(r.editable); setReady(true);
+					} catch (e) {
+						if (alive && !(e && e.name === "AbortError")) fallbackRef.current("Editor unavailable (" + String(e && e.message || e) + "); showing the read-only diff.");
+					}
+				})();
+				return () => {
+					alive = false; ctrl.abort();
+					if (live.current === r) live.current = {};
+					if (r.diff) r.diff.dispose(); // the editor first, then the models it shows
+					if (r.original) r.original.dispose();
+					if (r.modified) r.modified.dispose();
+				};
+			}, [params.session, spec.scope, spec.sha, path, spec.file.origPath]);
+
+			// Toggles in the toolbar update the live editor in place, so edits and scroll survive them and file switches.
+			useEffect(() => {
+				const d = live.current.diff;
+				if (!d) return;
+				d.updateOptions(diffEditorOptions(prefs));
+				d.layout();
+			}, [prefs.diffMode, prefs.wrap, prefs.lineNumbers, prefs.ws, prefs.full, ready]);
+
+			// A dirty editor makes closing the page ask first.
+			useEffect(() => {
+				if (!dirty) return undefined;
+				const warn = (e) => { e.preventDefault(); e.returnValue = ""; };
+				window.addEventListener("beforeunload", warn);
+				return () => window.removeEventListener("beforeunload", warn);
+			}, [dirty]);
+
+			const sib = spec.siblings, idx = sib ? sib.findIndex((f) => f.path === path) : -1;
+			const guarded = (fn) => () => { if (confirmDiscard(dirty, window.confirm)) fn(); };
+			const total = counter ? counter.total : 0;
+			const save = (force) => { if (live.current.save) live.current.save(force); };
+			const reload = () => {
+				const r = live.current, cur = banner && banner.current;
+				if (!r.modified || !cur) return;
+				r.modified.setValue(cur.content);
+				r.savedText = r.modified.getValue(); r.hash = cur.sha256;
+				setDirty(false); setBanner(undefined);
+			};
+
+			return h("div", { className: "gv-dv" },
+				h("div", { className: "gv-dv-tools" },
+					h("button", { type: "button", className: "gv-back", title: "Back to changes", "aria-label": "Back to changes", onClick: guarded(onBack) }, h(Icon, { name: "back", size: 18 }), "Back"),
+					sib && sib.length > 1 ? [
+						h(Btn, { key: "p", icon: "arrowUp", title: "Previous file", disabled: idx <= 0, onClick: guarded(() => onNavigate(sib[idx - 1])) }),
+						h(Btn, { key: "n", icon: "arrowDown", title: "Next file", disabled: idx < 0 || idx >= sib.length - 1, onClick: guarded(() => onNavigate(sib[idx + 1])) })] : null,
+					h("span", { className: "gv-grow gv-ell", title: path, style: { fontWeight: 600, padding: "0 4px" } }, path, dirty ? h("span", { className: "gv-dirty", title: "Unsaved edits" }, " ●") : null),
+					ready && !editable ? h("span", { className: "gv-chip", title: "This diff cannot be edited (staged, committed or branch changes, or a deleted file)" }, "Read-only") : null,
+					h(Btn, { icon: "arrowUp", title: "Previous change", disabled: !total, onClick: () => live.current.go && live.current.go("previous") }),
+					h("span", { className: "gv-dv-count" }, !ready ? "" : counter ? (total ? `${counter.index} of ${total}` : "No changes") : "…"),
+					h(Btn, { icon: "arrowDown", title: "Next change", disabled: !total, onClick: () => live.current.go && live.current.go("next") }),
+					h(Btn, { icon: prefs.diffMode === "split" ? "columns" : "rows", title: prefs.diffMode === "split" ? "Switch to inline" : "Switch to side by side", onClick: () => setPrefs({ diffMode: prefs.diffMode === "split" ? "inline" : "split" }) }),
+					h(Btn, { icon: "wrap", title: "Word wrap", on: prefs.wrap, onClick: () => setPrefs({ wrap: !prefs.wrap }) }),
+					h(Btn, { icon: "ws", title: prefs.ws ? "Showing whitespace changes: off" : "Ignore whitespace changes", on: prefs.ws, onClick: () => setPrefs({ ws: !prefs.ws }) }),
+					h(Btn, { icon: "hash", title: "Line numbers", on: prefs.lineNumbers, onClick: () => setPrefs({ lineNumbers: !prefs.lineNumbers }) }),
+					h(Btn, { icon: "full", title: prefs.full ? "Show changed hunks only" : "Show whole file", on: prefs.full, onClick: () => setPrefs({ full: !prefs.full }) }),
+					editable ? h(Btn, { title: "Save (Ctrl+S)", disabled: !dirty || !editable || saving, onClick: () => save(false) }, saving ? "Saving…" : "Save") : null),
+				banner && banner.kind === "ok" ? h("div", { className: "gv-banner ok" }, banner.text) : null,
+				banner && banner.kind === "bad" ? h("div", { className: "gv-banner bad" }, h("b", null, "Save failed"), banner.text) : null,
+				banner && banner.kind === "conflict" ? h("div", { className: "gv-banner warn" },
+					h("b", null, "This file changed on disk since the diff loaded."),
+					h("div", { className: "gv-banner-acts" },
+						h(Btn, { title: "Replace the file on disk with my edits", onClick: () => { setBanner(undefined); save(true); } }, "Overwrite"),
+						h(Btn, { title: "Discard my edits and load the file from disk", onClick: reload }, "Reload"),
+						h(Btn, { title: "Dismiss and keep my edits", onClick: () => setBanner(undefined) }, "Keep editing"))) : null,
+				ready ? null : h("div", { className: "gv-empty" }, h("span", { className: "gv-spin" })),
+				h("div", { className: "gv-dv-editor", ref: box, style: ready ? undefined : { display: "none" } }));
 		}
 
 		// =====================================================================================
@@ -1006,7 +1257,7 @@ tr.fold:hover td{background:var(--gv-layer2)}
 		exports.apply = apply;
 		exports.GitTab = GitTab;
 		exports.DiffPanel = DiffPanel;
-		exports.__test = { panelPrefs, findPrSessionId, parseUnifiedDiff, intraline, segmentHunk, pairRows, buildTree, relTime, cleanRef, filePlaceholder, CSS };
+		exports.__test = { isEditableScope, monacoLanguageFor, changeIndex, confirmDiscard, loadMonaco, postSave, disableLanguageServices, panelPrefs, findPrSessionId, parseUnifiedDiff, intraline, segmentHunk, pairRows, buildTree, relTime, cleanRef, filePlaceholder, CSS };
 		return module.exports;
 	}
 });
