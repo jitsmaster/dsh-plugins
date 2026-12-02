@@ -4,14 +4,16 @@ import assert from 'node:assert/strict'
 import { loadClient, need, el, findAll } from './client-todo-helpers.mjs'
 
 const GV = { DiffPanel: function DiffPanel() { return null } }
-const load = () => {
+const load = (opts = {}) => {
   const posts = []
-  const fetchImpl = async (url, init) => { posts.push([url, init && init.body ? JSON.parse(init.body) : undefined]); return { ok: true, status: 200, json: async () => ({ ok: true }) } }
+  const fetchImpl = async (url, init) => { posts.push([url, init && init.body ? JSON.parse(init.body) : undefined]); return opts.failPosts ? { ok: false, status: 500, json: async () => ({ ok: false }) } : { ok: true, status: 200, json: async () => ({ ok: true }) } }
   const r = loadClient({ fetchImpl, react: { createElement: el }, globals: { AbortController, AbortSignal }, requireImpl: (spec) => { if (spec === 'dsh-git-view/client') return GV; throw new Error('unexpected ' + spec) } })
   const asked = []
   r.win.confirmAnswer = false
   r.win.confirm = (m) => { asked.push(m); return r.win.confirmAnswer }
-  return { ...r, asked, posts }
+  const host = []
+  r.T.setHostOpen((id) => { host.push(id); if (opts.hostFails) throw new Error('gone'); return opts.hostRejects ? Promise.reject(new Error('gone')) : undefined })
+  return { ...r, asked, posts, host }
 }
 const files = [{ path: 'a.js', status: 'M', scope: 'all', added: 1, deleted: 0 }, { path: 'n.txt', status: 'A', scope: 'untracked', added: 2, deleted: 0 }]
 const params = (over = {}) => ({ sessionId: 's1', itemId: 'q1', path: 'a.js', scope: 'all', status: 'M', files, ...over })
@@ -196,4 +198,83 @@ test('overlayKey does nothing for keys typed in the Monaco editor: no card actio
   T.overlayKey({ key: 'A', shiftKey: true, target, preventDefault() { prevented++ } })
   T.overlayKey({ key: 'Escape', target, preventDefault() { prevented++ } })
   assert.deepEqual([posts.length - before, prevented, T.state.selected, T.state.overlay, T.state.panel.open, T.isPanelDirty(), asked.length], [0, 0, 'q1', true, true, true, 0])
+})
+// ---- opening a session and switching tabs also drop the panel: they ask first too
+
+test('act(advance) whose post fails keeps the dirty flag: the card and its editor stay, so the edits are still unsaved', async () => {
+  const { T, win, asked } = load({ failPosts: true })
+  T.applySnapshot({ snapshotId: 'e:1', open: [{ id: 'q1', type: 'question', status: 'open', sessionId: 's1' }, { id: 'q2', type: 'question', status: 'open', sessionId: 's2' }], resolved: [] })
+  T.set({ selected: 'q1' })
+  const { dp } = openDiff(T); dp.onDirtyChange(true)
+  win.confirmAnswer = true
+  assert.equal(await T.act('/v1/reviewed', { id: 'q1' }, 'q1', { advance: true }), false)
+  assert.deepEqual([asked.length, T.state.selected, T.state.panel.open, T.isPanelDirty()], [1, 'q1', true, true])
+})
+
+const twoCards = (T) => { T.applySnapshot({ snapshotId: 'e:1', open: [{ id: 'q1', type: 'question', status: 'open', sessionId: 's1' }, { id: 'q2', type: 'question', status: 'open', sessionId: 's2' }], resolved: [] }); T.set({ selected: 'q1' }) }
+
+test('openSession (Open session, Git view, answer-then-open) asks while dirty before the host is called; refused does nothing, confirmed opens and closes the overlay', () => {
+  const { T, win, asked, host } = load()
+  twoCards(T); T.setOverlay(true)
+  const item = { id: 'q1', type: 'question', sessionId: 's1' }
+  const { dp } = openDiff(T)
+  T.openSession(item)
+  assert.deepEqual([host, asked.length, T.state.overlay], [['s1'], 0, false], 'clean: opens without a prompt')
+  T.setOverlay(true); openDiff(T).dp.onDirtyChange(true)
+  T.openSession(item)
+  assert.deepEqual([host.length, asked, T.state.overlay, T.state.panel.open, T.isPanelDirty()], [1, ['Discard your unsaved edits?'], true, true, true], 'refused: host not called, overlay, panel and flag stay')
+  T.viewChanges(item)
+  assert.deepEqual([host.length, asked.length, T.state.overlay, T.isPanelDirty()], [1, 2, true, true], 'Git view asks too and is refused')
+  win.confirmAnswer = true
+  T.openSession(item)
+  assert.deepEqual([host.length, asked.length, T.state.overlay, T.isPanelDirty()], [2, 3, false, false], 'confirmed: opened')
+  void dp
+})
+
+test('openSession without a host does nothing and does not ask', () => {
+  const { T, asked } = load()
+  T.setHostOpen(undefined)
+  T.setOverlay(true); openDiff(T).dp.onDirtyChange(true)
+  T.openSession({ id: 'q1', type: 'question', sessionId: 's1' })
+  assert.deepEqual([asked.length, T.state.overlay, T.isPanelDirty()], [0, true, true])
+})
+
+test('openSession whose host call fails after a confirmed prompt keeps the overlay and puts the dirty flag back (sync throw and async reject)', async () => {
+  for (const opts of [{ hostFails: true }, { hostRejects: true }]) {
+    const { T, win, asked, host } = load(opts)
+    twoCards(T); T.setOverlay(true); openDiff(T).dp.onDirtyChange(true)
+    win.confirmAnswer = true
+    T.openSession({ id: 'q1', type: 'question', sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 0))
+    assert.deepEqual([host.length, asked.length, T.state.overlay, T.state.panel.open, T.isPanelDirty(), T.state.errors.q1], [1, 1, true, true, true, 'That session no longer exists.'], JSON.stringify(opts))
+  }
+})
+
+test('setView asks while the panel is dirty and the switch drops it (Resolved, Rules, Phone, the AI chips); refused changes nothing, confirmed switches; clean never asks', () => {
+  const { T, win, asked } = load()
+  twoCards(T); T.setOverlay(true)
+  const { dp } = openDiff(T)
+  T.setView('resolved')
+  assert.deepEqual([T.state.showResolved, asked.length], [true, 0], 'clean: no prompt')
+  T.setView('waiting'); T.set({ selected: 'q1' }); openDiff(T).dp.onDirtyChange(true)
+  for (const view of ['resolved', 'rules', 'phone', 'held']) {
+    T.setView(view)
+    assert.deepEqual([T.state.showResolved, T.state.showRules, T.state.showPhone, T.state.showHeld, T.state.selected, T.state.panel.open, T.isPanelDirty()], [false, false, false, false, 'q1', true, true], view + ' refused')
+  }
+  assert.equal(asked.length, 4)
+  win.confirmAnswer = true
+  T.setView('rules')
+  assert.deepEqual([T.state.showRules, T.isPanelDirty(), asked.length], [true, false, 5], 'confirmed')
+})
+
+test('setView on the current tab asks only when selecting nothing would drop the panel, never when the panel stays on its card', () => {
+  const { T, asked } = load()
+  twoCards(T); T.setOverlay(true)
+  openDiff(T).dp.onDirtyChange(true)
+  T.setView('waiting') // q1 is open[0]: with nothing selected the panel stays on it
+  assert.deepEqual([asked.length, T.state.panel.open, T.isPanelDirty()], [0, true, true])
+  const { dp } = openDiff(T); dp.onDirtyChange(false)
+  T.set({ selected: 'q2' }); T.openPanel('diff', params({ itemId: 'q2' })); dp.onDirtyChange(true) // the panel belongs to q2, which is not open[0]
+  T.setView('waiting')
+  assert.deepEqual([asked.length, T.state.selected, T.state.panel.open, T.isPanelDirty()], [1, 'q2', true, true], 'clicking the tab would select q1 and drop the q2 panel: asks, refused')
 })

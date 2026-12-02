@@ -1288,9 +1288,16 @@ function imageFilesOf(data) {
 		/** The view a set of flags shows: one of the five primary tabs (phone wins over rules over resolved over held; none set = waiting). Pure. */
 		function viewOf(s) { return s && s.showPhone ? "phone" : s && s.showRules ? "rules" : s && s.showResolved ? "resolved" : s && s.showHeld ? "held" : "waiting"; }
 		/** Selects a primary tab: the flag of that view is set and the others cleared (as the old buttons did), nothing is selected in the list, a dialog is closed, and the rules are loaded when that tab opens. */
+		/** Whether the open panel is still drawn after switching to `view` (setView clears the selection): only on the same waiting/held tab, when the card shown without a selection is the one the panel belongs to. */
+		function panelStaysAfterSwitch(view, from) {
+			if (view !== from || (view !== "waiting" && view !== "held") || !state.panel.open || !state.panel.params) return false;
+			const open = visibleOpen(), next = open.find((i) => i.id === (state.snap && state.snap.focusId)) || open[0];
+			return !!next && next.id === state.panel.params.itemId;
+		}
 		function setView(view) {
 			const on = (v) => view === v;
 			const from = viewOf(state);
+			if (panelDirty && !panelStaysAfterSwitch(view, from) && !confirmLeavePanel()) return; // a tab that does not draw the panel (or selects another card) unmounts the editor: ask first, a refusal changes nothing
 			set({ showResolved: on("resolved"), showHeld: on("held"), showRules: on("rules"), showPhone: on("phone"), selected: null, dialog: null, rulesConfirm: null, rulesError: undefined, ...(on("phone") && from !== "phone" ? { phoneFrom: from } : {}) }); // a dialog belongs to the view it was opened in; Esc on the Phone tab goes back to phoneFrom
 			if (on("rules")) loadTriageRules();
 		}
@@ -1358,7 +1365,9 @@ function imageFilesOf(data) {
 		 *  and the card says so. The host call may be sync (throws) or async (rejects). */
 		function openSession(item, after) {
 			if (!hostApi.openSession) return;
-			const failed = () => set({ errors: { ...state.errors, [item.id]: "That session no longer exists." } });
+			const wasDirty = panelDirty;
+			if (!confirmLeavePanel()) return; // closing the overlay unmounts a dirty editor: ask before the host is called, and a refusal does nothing at all
+			const failed = () => { if (wasDirty) panelDirty = true; set({ errors: { ...state.errors, [item.id]: "That session no longer exists." } }); }; // the overlay and its editor stay, so the edits are still unsaved
 			const done = () => { stopReading(); set({ overlay: false }); storage.set(LS.overlay, "0"); revealSessionRow(item.sessionId); if (typeof after === "function") after(); };
 			let result;
 			try { result = hostApi.openSession(item.sessionId); } catch (e) { failed(); return; }
