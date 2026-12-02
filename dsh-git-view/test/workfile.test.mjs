@@ -137,6 +137,15 @@ test('readTextSides modified.sha256 hashes the full on-disk bytes (BOM included)
   assert.equal(s.modified.text.charCodeAt(0) === 0xfeff, false, 'the BOM is not part of the text')
 })
 
+test('readTextSides strips the BOM from the original side exactly as from the modified side (no bogus line-1 diff)', async () => {
+  // bom.txt is committed with a BOM ("hi"); an earlier test saved "hello" over it on disk, keeping the BOM there
+  const s = await readTextSides(repo, { scope: 'unstaged', path: 'bom.txt' })
+  assert.equal(s.ok, true)
+  assert.equal(s.original.text, 'hi\n', 'the original text has no BOM')
+  assert.equal(s.modified.text, 'hello\n', 'the modified text has no BOM')
+  assert.deepEqual([s.original.text, s.modified.text].map((t) => t.charCodeAt(0) === 0xfeff), [false, false])
+})
+
 test('readTextSides reads the original side of a rename under the old name', async () => {
   writeFileSync(join(repo, 'old-name.txt'), 'orig\n')
   sh(repo, 'add', 'old-name.txt'); sh(repo, 'commit', '-qm', 'old-name')

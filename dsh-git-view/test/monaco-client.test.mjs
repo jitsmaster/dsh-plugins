@@ -368,8 +368,8 @@ function makeRuntime() {
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)) }
 
 /** A fake Monaco recording what the component does to it. */
-function fakeMonaco({ goToDiff = true, changes = [{ modifiedStartLineNumber: 3 }, { modifiedStartLineNumber: 10 }] } = {}) {
-  const log = [], models = [], gos = [], updates = [], commands = {}, reveals = []
+function fakeMonaco({ goToDiff = true, changes = [{ modifiedStartLineNumber: 3 }, { modifiedStartLineNumber: 10 }], defaultEol = '\r\n' } = {}) {
+  const log = [], models = [], gos = [], updates = [], commands = {}, reveals = [], eolCalls = []
   const mkEditor = (name) => ({ name, cursor: 1, addCommand: (key, fn) => { commands[name + ':' + key] = fn }, onDidChangeCursorPosition(f) { this.cursorCb = f }, getPosition() { return { lineNumber: this.cursor } }, setPosition(p) { this.cursor = p.lineNumber }, revealLineInCenter: (l) => reveals.push(l) })
   const orig = mkEditor('o'), mod2 = mkEditor('m')
   const diff = { changes, getOriginalEditor: () => orig, getModifiedEditor: () => mod2, setModel(m) { log.push('setModel'); this.model = m }, getLineChanges() { return this.changes }, onDidUpdateDiff(f) { this.updateCb = f }, updateOptions: (o) => updates.push(o), layout() {}, dispose: () => log.push('diff.dispose') }
@@ -377,15 +377,25 @@ function fakeMonaco({ goToDiff = true, changes = [{ modifiedStartLineNumber: 3 }
   const monaco = {
     KeyCode: { F7: 65, KeyS: 49 }, KeyMod: { Shift: 1024, CtrlCmd: 2048 },
     editor: {
+      // Like Monaco: the model takes the line ending of its text (the majority one, LF on a tie) and the platform default (CRLF here, as on Windows) when the text has no line break.
       createModel: (text, lang) => {
-        let v = text; const m = { lang, listeners: [], getValue: () => v, setValue(t) { v = t; this.listeners.forEach((f) => f()) }, onDidChangeContent(f) { this.listeners.push(f) } }
+        const detect = (t) => { const crlf = (t.match(/\r\n/g) || []).length, lf = (t.match(/\n/g) || []).length - crlf; return crlf + lf === 0 ? defaultEol : crlf > lf ? '\r\n' : '\n' }
+        let raw = text.replace(/\r\n/g, '\n'), eol = detect(text)
+        const m = {
+          lang, listeners: [], getValue: () => raw.split('\n').join(eol), getEOL: () => eol,
+          setEOL(seq) { eolCalls.push(models.indexOf(m) + ':' + (seq === 1 ? 'crlf' : 'lf')); eol = seq === 1 ? '\r\n' : '\n' },
+          setValue(t) { raw = t.replace(/\r\n/g, '\n'); eol = detect(t); this.listeners.forEach((f) => f()) }, // like Monaco, setValue takes the line ending of the new text
+          edit(t) { raw = t; this.listeners.forEach((f) => f()) }, // a keystroke: the model keeps its own line ending
+          onDidChangeContent(f) { this.listeners.push(f) },
+        }
         m.dispose = () => log.push('model.dispose:' + models.indexOf(m)); models.push(m); return m
       },
+      EndOfLineSequence: { LF: 0, CRLF: 1 },
       createDiffEditor: (container, opts) => { log.push('createDiffEditor'); diff.opts = opts; return diff },
     },
     languages: {},
   }
-  return { monaco, diff, orig, mod: mod2, models, log, gos, updates, commands, reveals }
+  return { monaco, diff, orig, mod: mod2, models, log, gos, updates, commands, reveals, eolCalls }
 }
 
 const SIDES_OK = { ok: true, original: { text: 'a\n', missing: false }, modified: { text: 'a\nb\n', missing: false, sha256: 'sha-1' }, editable: true, eol: 'lf' }
@@ -612,4 +622,73 @@ test('MonacoDiff removes its beforeunload warning when it unmounts while dirty',
   assert.equal(t.listeners.add.length, 1)
   t.view.unmount()
   assert.equal(t.listeners.remove.length, 1)
+})
+
+// ---- Fix round 1: line endings are kept, and the host can see (and guard) unsaved edits ----
+
+test('MonacoDiff sets both models to the file\'s line ending before it captures the saved text, so a one-line LF file is not saved as CRLF', async () => {
+  // the fake (like Monaco on Windows) gives a text without a line break the CRLF default
+  const t = await mountMonaco({ sides: { ...SIDES_OK, original: { text: '', missing: true }, modified: { text: 'one line', missing: false, sha256: 'sha-1' }, eol: 'lf' } })
+  assert.deepEqual(t.fm.eolCalls, ['0:lf', '1:lf'])
+  assert.deepEqual(t.fm.models.map((m) => m.getEOL()), ['\n', '\n'])
+  t.fm.models[1].edit('one line\nsecond'); await settle()
+  t.fm.commands['m:' + KEY.ctrlS](); await settle()
+  assert.equal(t.saves[0].body.content, 'one line\nsecond', 'no \\r\\n appears')
+})
+
+test('MonacoDiff applies a CRLF file\'s line ending too, and a fresh load is not dirty', async () => {
+  const t = await mountMonaco({ monacoOpts: { defaultEol: '\n' }, sides: { ...SIDES_OK, original: { text: 'a\nb', missing: false }, modified: { text: 'a\nb', missing: false, sha256: 'sha-1' }, eol: 'crlf' } })
+  assert.deepEqual(t.fm.eolCalls, ['0:crlf', '1:crlf'])
+  assert.equal(t.fm.models[1].getValue(), 'a\r\nb')
+  assert.equal(t.view.find('Save (Ctrl+S)').props.disabled, true)
+  t.fm.commands['m:' + KEY.ctrlS](); await settle()
+  assert.deepEqual(t.saves, [], 'savedText was captured after setEOL, so nothing is dirty and Ctrl+S posts nothing')
+  t.fm.models[1].edit('a\nb\nc'); await settle()
+  t.fm.commands['m:' + KEY.ctrlS](); await settle()
+  assert.equal(t.saves[0].body.content, 'a\r\nb\r\nc')
+})
+
+test('MonacoDiff keeps the line ending when a conflict is reloaded from disk', async () => {
+  const t = await mountMonaco({ sides: { ...SIDES_OK, modified: { text: 'a\nb', missing: false, sha256: 'sha-1' }, eol: 'lf' }, save: () => ({ status: 409, ok: false, current: { content: 'only one line', sha256: 'sha-9' } }) })
+  t.fm.models[1].edit('a\nb\nc'); await settle()
+  t.fm.commands['m:' + KEY.ctrlS](); await settle()
+  t.view.find('Discard my edits and load the file from disk').props.onClick(); await settle()
+  assert.equal(t.fm.models[1].getEOL(), '\n')
+  assert.equal(t.view.find('Save (Ctrl+S)').props.disabled, true, 'reloaded text is the saved text')
+})
+
+test('MonacoDiff reports dirtiness to the host through onDirtyChange: true after an edit, false after a save and on unmount', async () => {
+  const seen = []
+  const t = await mountMonaco({ props: { onDirtyChange: (d) => seen.push(d) } })
+  assert.ok(!seen.includes(true), 'a fresh load is not dirty')
+  t.fm.models[1].edit('a\nb\nc\n'); await settle()
+  assert.equal(seen.at(-1), true)
+  t.fm.commands['m:' + KEY.ctrlS](); await settle()
+  assert.equal(seen.at(-1), false, 'saved')
+  t.fm.models[1].edit('again\n'); await settle()
+  assert.equal(seen.at(-1), true)
+  t.view.unmount()
+  assert.equal(seen.at(-1), false, 'unmount clears it so the host never keeps a stale true')
+})
+
+test('MonacoDiff reports false when the file changes while dirty', async () => {
+  const seen = []
+  const t = await mountMonaco({ props: { onDirtyChange: (d) => seen.push(d) } })
+  t.fm.models[1].edit('x\n'); await settle()
+  assert.equal(seen.at(-1), true)
+  t.view.rerender({ spec: { mode: 'file', scope: 'unstaged', file: { path: 'src/b.css' } } }); await settle()
+  assert.equal(seen.at(-1), false)
+})
+
+test('MonacoDiff works without an onDirtyChange prop', async () => {
+  const t = await mountMonaco()
+  t.fm.models[1].edit('x\n'); await settle()
+  assert.match(t.view.texts(), /●/)
+  t.view.unmount()
+})
+
+test('DiffPanel passes onDirtyChange down to the diff view (source check)', () => {
+  assert.match(source, /function DiffPanel\(\{[^}]*onDirtyChange[^}]*\}\)/)
+  assert.match(source, /h\(DiffView, \{[^\n]*onNavigate: \(\) => \{\}, onDirtyChange \}/)
+  assert.match(source, /function DiffView\(\{[^}]*onDirtyChange[^}]*\}\)/)
 })

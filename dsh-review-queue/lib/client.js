@@ -1052,13 +1052,35 @@ function imageFilesOf(data) {
 			const { [id]: _gone, ...rest } = state.fresh;
 			set({ ...extra, fresh: rest });
 		}
-		/** Selects an item and clears its new mark. */
-		function selectItem(id) { clearFresh(id, { selected: id, panel: state.panel.params && id === state.panel.params.itemId ? state.panel : { ...state.panel, open: false } }); } // the panel belongs to its card: another card closes it (re-selecting the displayed card, even through the open[0] fallback, keeps it)
+		// Unsaved edits in the right panel's editor: DiffPanelView sets this flag (git-view's onDirtyChange; its editor clears it when it goes away). Closing the panel, another file or another card ask first.
+		let panelDirty = false;
+		function setPanelDirty(d) { panelDirty = !!d; }
+		/** True when the panel may go away: nothing unsaved, or the user agreed to discard it (the flag is then cleared). `ask` is injectable; it defaults to window.confirm. */
+		function confirmLeavePanel(ask) {
+			if (!panelDirty) return true;
+			if (!(ask || ((m) => window.confirm(m)))("Discard your unsaved edits?")) return false;
+			panelDirty = false;
+			return true;
+		}
+		/** Selects an item and clears its new mark; false (nothing changes) when its panel holds unsaved edits and the user keeps them. */
+		function selectItem(id) {
+			if (!(state.panel.params && id === state.panel.params.itemId) && !confirmLeavePanel()) return false;
+			selectItemNow(id);
+			return true;
+		}
+		function selectItemNow(id) { clearFresh(id, { selected: id, panel: state.panel.params && id === state.panel.params.itemId ? state.panel : { ...state.panel, open: false } }); } // the panel belongs to its card: another card closes it (re-selecting the displayed card, even through the open[0] fallback, keeps it)
 		// The right panel: one view at a time, picked by id from a registry (registerPanelView); it shows beside the selected card only.
 		const PANEL_VIEWS = {};
 		function registerPanelView(id, def) { PANEL_VIEWS[id] = def; }
-		function openPanel(view, params) { set({ panel: { open: true, view, params, full: !!(state.panel.open && state.panel.full) } }); } // switching files inside the full-screen panel keeps it full
-		function closePanel() { set({ panel: { ...state.panel, open: false, full: false } }); }
+		/** Opens a panel view; showing another file or view while the editor holds unsaved edits asks first, and a refusal changes nothing. */
+		function openPanel(view, params) {
+			const cur = state.panel, p = params || {}, c = cur.params || {};
+			if (panelDirty && (view !== cur.view || p.path !== c.path || p.scope !== c.scope || p.itemId !== c.itemId) && !confirmLeavePanel()) return;
+			set({ panel: { open: true, view, params, full: !!(state.panel.open && state.panel.full) } }); // switching files inside the full-screen panel keeps it full
+		}
+		/** Closes the panel (the X button, Esc); asks first when it holds unsaved edits. */
+		function closePanel() { if (confirmLeavePanel()) closePanelNow(); }
+		function closePanelNow() { set({ panel: { ...state.panel, open: false, full: false } }); }
 		function togglePanelFull() { set({ panel: { ...state.panel, full: !state.panel.full } }); }
 		function togglePanel() { if (!state.panel.view) return; set({ panel: { ...state.panel, open: !state.panel.open } }); }
 		/** The panel is on show only while it is open and the selected card is the one it was opened for. */
@@ -1163,7 +1185,7 @@ function imageFilesOf(data) {
 			set({ busy: { ...state.busy, [id]: true }, errors: { ...state.errors, [id]: undefined } });
 			const error = await post(path, body);
 			set({ busy: { ...state.busy, [id]: false }, errors: { ...state.errors, [id]: error } });
-			if (!error && advance) selectItem(nextId || null);
+			if (!error && advance) selectItemNow(nextId || null); // the card was just resolved: no prompt
 			return !error;
 		}
 		const ERRORS = {
@@ -2206,7 +2228,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			if (!c) return null;
 			return h("div", { className: "rq-changes", "data-changes": item.id },
 				h("div", { className: "rq-sub" }, "Changes (" + c.total + " file" + (c.total === 1 ? "" : "s") + ")"),
-				c.files.map((f) => h("button", { key: f.path, type: "button", className: "rq-link rq-file", title: f.path, onClick: () => { selectItem(item.id); openPanel("diff", { sessionId: item.sessionId, itemId: item.id, path: f.path, scope: f.scope, status: f.status, files: c.files }); } }, baseName(f.path) + " +" + f.added + " −" + f.deleted)),
+				c.files.map((f) => h("button", { key: f.path, type: "button", className: "rq-link rq-file", title: f.path, onClick: () => { if (!selectItem(item.id)) return; openPanel("diff", { sessionId: item.sessionId, itemId: item.id, path: f.path, scope: f.scope, status: f.status, files: c.files }); } }, baseName(f.path) + " +" + f.added + " −" + f.deleted)),
 				c.more > 0 ? h("div", { className: "rq-sub" }, "and " + c.more + " more") : null);
 		}
 
@@ -2217,7 +2239,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const p = params || {};
 			return h("div", { className: "rq-diffview" },
 				(p.files || []).length ? h("div", { className: "rq-row", style: { flexWrap: "wrap", padding: "6px 12px" } }, p.files.map((f) => h("button", { key: f.path, type: "button", className: "rq-link rq-file", title: f.path, "aria-pressed": f.path === p.path, style: f.path === p.path ? { color: "var(--rq-fg)", fontWeight: 600 } : undefined, onClick: () => openPanel("diff", { ...p, path: f.path, scope: f.scope, status: f.status }) }, baseName(f.path)))) : null,
-				h(gv.DiffPanel, { sessionId: p.sessionId, scope: p.scope, path: p.path, status: p.status, diffMode: "split", onBack: closePanel }));
+				h(gv.DiffPanel, { sessionId: p.sessionId, scope: p.scope, path: p.path, status: p.status, diffMode: "split", onDirtyChange: setPanelDirty, onBack: () => { panelDirty = false; closePanelNow(); } })); // Back already asked inside the editor, so it closes without a second prompt
 		}
 		registerPanelView("diff", { title: (p) => (p && p.path ? p.path : "Diff"), Component: DiffPanelView });
 
@@ -2874,7 +2896,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		Object.assign(exports.__test, { hotkeyAction, installHotkey, act, errorText, openSession, resolvedOpenAction, isButtonClick, Panel, PhoneHost, loadPhonePanel, viewOf, setView, nextTabId, openDialog, closeDialog, overlayKey, setPhoneImporter: (fn) => { phoneImporter = fn; phonePanel = undefined; } });
 		Object.assign(exports.__test, { loadGitView });
 		Object.assign(exports.__test, { registerPanelView, openPanel, closePanel, togglePanel, togglePanelFull, panelShown, panelAvailable, PanelPane, Head });
-		Object.assign(exports.__test, { cardText, isCommitCard, changeLinks, loadChanges, ChangesRow, DiffPanelView });
+		Object.assign(exports.__test, { cardText, isCommitCard, changeLinks, loadChanges, ChangesRow, DiffPanelView, confirmLeavePanel, isPanelDirty: () => panelDirty });
 		return module.exports;
 	}
 });

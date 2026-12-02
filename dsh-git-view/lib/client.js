@@ -734,8 +734,8 @@ tr.fold:hover td{background:var(--gv-layer2)}
 		}
 
 		/** One file through Monaco (editable for the working-tree scopes); View all, images and any failure keep the classic renderer. */
-		function DiffView({ spec, params, prefs, setPrefs, onBack, onNavigate }) {
-			const props = { spec, params, prefs, setPrefs, onBack, onNavigate };
+		function DiffView({ spec, params, prefs, setPrefs, onBack, onNavigate, onDirtyChange }) {
+			const props = { spec, params, prefs, setPrefs, onBack, onNavigate, onDirtyChange };
 			if (spec.mode === "multi" || !spec.file || IMAGE_EXT.test(spec.file.path)) return h(ClassicDiffView, props);
 			return h(SingleFileDiff, props);
 		}
@@ -765,7 +765,7 @@ tr.fold:hover td{background:var(--gv-layer2)}
 			"not-utf8": "File is not UTF-8 text: showing the read-only diff.",
 		};
 
-		function MonacoDiff({ spec, params, prefs, setPrefs, onBack, onNavigate, onFallback }) {
+		function MonacoDiff({ spec, params, prefs, setPrefs, onBack, onNavigate, onFallback, onDirtyChange }) {
 			const path = spec.file.path;
 			const [ready, setReady] = useState(false);
 			const [editable, setEditable] = useState(false);
@@ -777,6 +777,10 @@ tr.fold:hover td{background:var(--gv-layer2)}
 			const live = useRef({}); // the loaded editor, models, saved text and hash, go() and save() of the current file
 			const prefsRef = useRef(prefs); prefsRef.current = prefs;
 			const fallbackRef = useRef(onFallback); fallbackRef.current = onFallback;
+			const dirtyCbRef = useRef(onDirtyChange); dirtyCbRef.current = onDirtyChange;
+			const reported = useRef(false);
+			/** Tells the host (optional prop) whenever the unsaved-edits state flips, so it can ask before it closes or switches this editor. */
+			const reportDirty = (d) => { if (reported.current === d) return; reported.current = d; if (typeof dirtyCbRef.current === "function") dirtyCbRef.current(d); };
 
 			// One editor per file: created after the sides load, disposed when the file changes or the view closes. Prefs never re-create it (effect below).
 			useEffect(() => {
@@ -795,6 +799,9 @@ tr.fold:hover td{background:var(--gv-layer2)}
 						const lang = monacoLanguageFor(path);
 						r.original = monaco.editor.createModel(sides.original.text || "", lang);
 						r.modified = monaco.editor.createModel(sides.modified.text || "", lang);
+						// Keep the file's own line endings: Monaco would pick the platform default for a text without a line break and the majority one for a mixed text.
+						r.applyEol = (model) => model.setEOL(sides.eol === "crlf" ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF);
+						r.applyEol(r.original); r.applyEol(r.modified);
 						r.diff = monaco.editor.createDiffEditor(box.current, { ...diffEditorOptions(prefsRef.current), originalEditable: false, readOnly: !r.editable, automaticLayout: true, scrollBeyondLastLine: false, theme: isDarkTheme() ? "vs-dark" : "vs" });
 						r.diff.setModel({ original: r.original, modified: r.modified });
 						const me = r.diff.getModifiedEditor();
@@ -840,6 +847,7 @@ tr.fold:hover td{background:var(--gv-layer2)}
 				})();
 				return () => {
 					alive = false; ctrl.abort();
+					reportDirty(false);
 					if (live.current === r) live.current = {};
 					if (r.diff) r.diff.dispose(); // the editor first, then the models it shows
 					if (r.original) r.original.dispose();
@@ -854,6 +862,8 @@ tr.fold:hover td{background:var(--gv-layer2)}
 				d.updateOptions(diffEditorOptions(prefs));
 				d.layout();
 			}, [prefs.diffMode, prefs.wrap, prefs.lineNumbers, prefs.ws, prefs.full, ready]);
+
+			useEffect(() => { reportDirty(dirty); }, [dirty]);
 
 			// A dirty editor makes closing the page ask first.
 			useEffect(() => {
@@ -871,6 +881,7 @@ tr.fold:hover td{background:var(--gv-layer2)}
 				const r = live.current, cur = banner && banner.current;
 				if (!r.modified || !cur) return;
 				r.modified.setValue(cur.content);
+				if (r.applyEol) r.applyEol(r.modified); // setValue takes the line ending of the new text
 				r.savedText = r.modified.getValue(); r.hash = cur.sha256;
 				setDirty(false); setBanner(undefined);
 			};
@@ -1209,13 +1220,13 @@ tr.fold:hover td{background:var(--gv-layer2)}
 
 		function panelPrefs(diffMode) { return { ...DEFAULT_PREFS, diffMode: diffMode === "inline" ? "inline" : "split", fileTree: false }; }
 		/** One file's diff for an embedding plugin (the review queue). Own prefs, not persisted, side by side by default. */
-		function DiffPanel({ sessionId, scope = "all", path, status, diffMode = "split", onBack }) {
+		function DiffPanel({ sessionId, scope = "all", path, status, diffMode = "split", onBack, onDirtyChange }) {
 			const [prefs, setPrefs] = useState(() => panelPrefs(diffMode));
 			const patch = useCallback((p) => setPrefs((cur) => ({ ...cur, ...(typeof p === "function" ? p(cur) : p) })), []);
 			const dark = useMemo(isDarkTheme, []);
 			if (!sessionId || !path) return h("div", { className: "gv-empty" }, "No file selected");
 			return h("div", { className: "gv " + (dark ? "dark" : "light") }, h("style", null, CSS),
-				h(DiffView, { spec: { mode: "file", scope, file: { path, status: status || "M" } }, params: { session: sessionId }, prefs, setPrefs: patch, onBack: onBack || (() => {}), onNavigate: () => {} }));
+				h(DiffView, { spec: { mode: "file", scope, file: { path, status: status || "M" } }, params: { session: sessionId }, prefs, setPrefs: patch, onBack: onBack || (() => {}), onNavigate: () => {}, onDirtyChange }));
 		}
 
 		// =====================================================================================
