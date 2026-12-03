@@ -12,7 +12,7 @@
  * The same file lives in dsh-review-queue (plugins cannot import each other); a test keeps the copies identical.
  */
 import { spawnSync } from 'node:child_process'
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { extname, isAbsolute, join } from 'node:path'
@@ -70,11 +70,17 @@ function nodeExe({ env, versions }) {
 }
 
 function runChild(exe, path, mode, input, timeoutMs) {
+  // The permission model needs the real path: a junction or symlink would be denied.
+  let real = path
+  try { real = realpathSync(path) } catch { /* the spawn reports it */ }
   // Node permission model: the script may read itself and stdin, but not write, spawn or use the network. SIGKILL: a trapped SIGTERM must not hang the host.
-  const r = spawnSync(exe, ['--permission', `--allow-fs-read=${path}`, '-e', RUNNER, path, mode], { input, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true, env: childEnv(), cwd: tmpdir() })
+  const r = spawnSync(exe, ['--permission', `--allow-fs-read=${real}`, '-e', RUNNER, real, mode], { input, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true, env: childEnv(), cwd: tmpdir() })
   if (r.error) throw new Error(r.error.code === 'ETIMEDOUT' ? `timed out after ${timeoutMs} ms` : String(r.error))
   let parsed
-  try { parsed = JSON.parse(r.stdout) } catch { throw new Error(`no result (exit ${r.status})`) }
+  try { parsed = JSON.parse(r.stdout) } catch {
+    const firstLine = String(r.stderr ?? '').split(/\r?\n/).find((l) => l.trim())?.trim().slice(0, 200)
+    throw new Error(`no result (exit ${r.status})${firstLine ? `: ${firstLine}` : ''}`)
+  }
   if (parsed.error) throw new Error(parsed.error)
   return parsed
 }

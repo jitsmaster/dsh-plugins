@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -330,6 +330,27 @@ test('loadLean under Electron ignores relative PATH entries', (t) => {
   const { home, put } = fakeHome()
   put('.claude', 'module.exports = { leanSparc: () => "shared" }')
   assert.equal(loadLean({ home, env: { PATH: rel, Path: rel }, versions: { electron: '30' } }).source, 'bundled')
+})
+
+test('loadLean: a script reached through a junction or symlink still runs (the real path goes to the permission model)', () => {
+  const real = mkdtempSync(join(tmpdir(), 'lean-real-'))
+  writeFileSync(join(real, 'lean.cjs'), 'module.exports = { leanSparc: () => "via-link" }')
+  const link = join(mkdtempSync(join(tmpdir(), 'lean-link-')), 'dir')
+  symlinkSync(real, link, 'junction')
+  const r = loadLean({ home: fakeHome().home, env: {}, explicit: join(link, 'lean.cjs') })
+  assert.notEqual(r.source, 'bundled')
+  assert.equal(r.leanSparc('x'), 'via-link')
+})
+
+test('loadLean: a child that exits non-zero logs the first line of its stderr', () => {
+  const { home, put } = fakeHome()
+  put('.claude', 'module.exports = { leanSparc: () => "x" }')
+  const logs = []
+  // An unreadable-by-the-child script path is simulated by a script that kills the child before it can answer.
+  const bad = fakeHome()
+  bad.put('.claude', 'process.stderr.write("BOOM-STDERR\\nsecond line\\n"); process.exit(3)')
+  loadLean({ home: bad.home, env: {}, log: (l) => logs.push(l) })
+  assert.ok(logs.some((l) => /BOOM-STDERR/.test(l) && !/second line/.test(l)), logs.join(' | '))
 })
 
 test('no hardcoded user path in the lookup or the bundled script', () => {
