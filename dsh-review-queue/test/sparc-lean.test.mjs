@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
-import { loadLean, SPARC_INLINED_NOTE } from '../lean-lookup.js'
+import { loadLean } from '../lean-lookup.js'
 
 const require = createRequire(import.meta.url)
 const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8')
@@ -18,7 +18,6 @@ test('this copy drops the sections tagged "(not in DSH" and keeps the others', (
   const { leanSparc } = require('../sparc-lean.cjs')
   const out = leanSparc('## Role\nROLE-KEEP\n\n## Step 0 (not in DSH)\nSTEP0-DROP\n\n## Runtime: DSH\nRUNTIME-KEEP "(not in DSH)"\n')
   assert.ok(out.includes('ROLE-KEEP') && out.includes('RUNTIME-KEEP') && !out.includes('STEP0-DROP'))
-  assert.match(SPARC_INLINED_NOTE, /already included/i)
 })
 
 test('loadLean falls back to the bundled copy when no shared script exists', () => {

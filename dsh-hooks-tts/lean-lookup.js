@@ -76,7 +76,7 @@ function runChild(exe, path, mode, input, timeoutMs) {
   // The permission model needs the real path: a junction or symlink would be denied.
   let real = path
   try { real = realpathSync(path) } catch { /* the spawn reports it */ }
-  // Node permission model: the script may read itself and stdin, but not write, spawn or use the network. SIGKILL: a trapped SIGTERM must not hang the host.
+  // Node permission model: the script may read itself and stdin, but not write files or use child processes, workers or addons. The network is NOT restricted: the script is user-installed code that sees only sparc.md (not secret) and a minimal env. SIGKILL: a trapped SIGTERM must not hang the host.
   const r = spawnSync(exe, ['--permission', `--allow-fs-read=${real}`, '-e', RUNNER, real, mode], { input, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true, env: childEnv(), cwd: tmpdir() })
   if (r.error) throw new Error(r.error.code === 'ETIMEDOUT' ? `timed out after ${timeoutMs} ms` : String(r.error))
   let parsed

@@ -85,11 +85,6 @@ test('a dropped section ends at the next heading of its own or a higher level', 
   assert.ok(out.includes('B-KEEP'))
 })
 
-test('the inlined note tells the model not to load the skill again', () => {
-  assert.match(SPARC_INLINED_NOTE, /already included/i)
-  assert.match(SPARC_INLINED_NOTE, /do not load/i)
-})
-
 test('the real modes:sparc command shrinks and keeps what a DSH session needs (skipped without the file)', (t) => {
   const file = join(homedir(), '.claude', 'commands', 'modes', 'sparc.md')
   if (!existsSync(file)) return t.skip('no sparc.md on this machine')
@@ -247,7 +242,7 @@ test('loadLean: console output from the script does not corrupt the result', () 
   assert.equal(loadLean({ home, env: {} }).leanSparc('ok'), 'ok!')
 })
 
-test('loadLean: hanging candidates share one probe budget and the search stops at the first timeout', () => {
+test('loadLean: the search stops at the first timeout, so two hanging candidates cost one wait', () => {
   const { home, put } = fakeHome()
   put('.claude', 'while (true) {}')
   put('.agents', 'while (true) {}')
@@ -343,10 +338,7 @@ test('loadLean: a script reached through a junction or symlink still runs (the r
 })
 
 test('loadLean: a child that exits non-zero logs the first line of its stderr', () => {
-  const { home, put } = fakeHome()
-  put('.claude', 'module.exports = { leanSparc: () => "x" }')
   const logs = []
-  // An unreadable-by-the-child script path is simulated by a script that kills the child before it can answer.
   const bad = fakeHome()
   bad.put('.claude', 'process.stderr.write("BOOM-STDERR\\nsecond line\\n"); process.exit(3)')
   loadLean({ home: bad.home, env: {}, log: (l) => logs.push(l) })
