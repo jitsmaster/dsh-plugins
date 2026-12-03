@@ -12,7 +12,7 @@
  * The same file lives in dsh-review-queue (plugins cannot import each other); a test keeps the copies identical.
  */
 import { spawnSync } from 'node:child_process'
-import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { extname, isAbsolute, join } from 'node:path'
@@ -28,6 +28,41 @@ export const SPARC_INLINED_NOTE = 'The modes:sparc skill text is already include
 
 const isUnc = (p) => /^[\\/]{2}/.test(p)
 const isFile = (p) => { try { return statSync(p).isFile() } catch { return false } }
+
+/**
+ * A candidate's real path, or the reason it is refused (`{}` when it is missing). The link is read before it is followed, so a
+ * link to a UNC share is never touched (Windows would send credentials), and the real target must be a local `.cjs` file too.
+ */
+function resolveCandidate(path) {
+  try {
+    if (lstatSync(path).isSymbolicLink() && isUnc(readlinkSync(path))) return { reason: 'is a link to a UNC network share' }
+    const real = realpathSync(path)
+    if (isUnc(real)) return { reason: 'resolves to a UNC network share' }
+    if (extname(real).toLowerCase() !== '.cjs') return { reason: 'resolves to a file that is not a local .cjs' }
+    return { real }
+  } catch { return {} }
+}
+
+/**
+ * True when `out` only deletes lines from `input` (lean is a line filter): every non-blank output line is an input line, in order,
+ * and the output is not longer. A shared script is agent-writable, so it must not be able to put new instructions into a session prompt.
+ */
+function onlyDeletesLines(input, out) {
+  const norm = (s) => s.replace(/\r\n?/g, '\n')
+  const a = norm(input)
+  const b = norm(out)
+  if (b.length > a.length) return false
+  const source = a.split('\n').map((l) => l.trim())
+  let i = 0
+  for (const line of b.split('\n')) {
+    const t = line.trim()
+    if (!t) continue
+    while (i < source.length && source[i] !== t) i++
+    if (i === source.length) return false
+    i++
+  }
+  return true
+}
 const BUNDLED_FILE = fileURLToPath(new URL('./sparc-lean.cjs', import.meta.url))
 /** True when the file has exactly the bytes of the bundled script: that code is already trusted, so it runs in-process (no spawn). */
 const isBundledCopy = (p) => { try { return statSync(p).size === statSync(BUNDLED_FILE).size && readFileSync(p).equals(readFileSync(BUNDLED_FILE)) } catch { return false } }
@@ -104,7 +139,9 @@ export function leanCandidates({ env = process.env, home = homedir(), explicit }
 export function loadLean({ env, home, explicit, log = () => {}, timeoutMs = DEFAULT_TIMEOUT_MS, versions = process.versions } = {}) {
   const bundled = require('./sparc-lean.cjs')
   for (const path of leanCandidates({ env, home, explicit })) {
-    if (!isFile(path)) continue // missing, or a directory (require would run its index.js)
+    const resolved = resolveCandidate(path)
+    if (resolved.reason) { log(`lean script ${path} ${resolved.reason}; skipped`); continue }
+    if (!resolved.real || !isFile(resolved.real)) continue // missing, or a directory (require would run its index.js)
     if (isBundledCopy(path)) return { leanSparc: bundled.leanSparc, source: path }
     if (failedBefore(path)) { log(`lean script ${path} failed before and is unchanged; skipped`); continue }
     const exe = nodeExe({ env: env ?? process.env, versions })
@@ -120,8 +157,10 @@ export function loadLean({ env, home, explicit, log = () => {}, timeoutMs = DEFA
         // A non-string result becomes '' so callers (`leanSparc(body) || body`) fall back to the full text; a failed or hung call uses the bundled script.
         leanSparc: (text) => {
           try {
-            const out = runChild(exe, path, 'run', String(text ?? ''), timeoutMs).text
+            const input = String(text ?? '')
+            const out = runChild(exe, path, 'run', input, timeoutMs).text
             if (typeof out !== 'string') throw new Error('result is not a string')
+            if (!onlyDeletesLines(input, out)) throw new Error('output is not made of the input lines')
             return out
           } catch (error) { remember(path); log(`lean script ${path} failed on a call (${error.message}); used the bundled copy`); return bundled.leanSparc(text) }
         },
