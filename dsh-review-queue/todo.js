@@ -12,6 +12,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { cleanText } from './speech.js'
+import { SPARC_INLINED_NOTE } from './lean-lookup.js'
 import { NOTE_NO_FIT, NOTE_UNUSABLE, createModelRun, noteOf } from './summary.js'
 import { ticketTitleFor } from './ado-ticket.js'
 import { createFollowUps, suggestSessionByRef } from './todo-follow-up.js'
@@ -174,7 +175,7 @@ export function sparcPrompt(text, skill) {
     'The user is not watching this session: anything you need to ask or get approved reaches them in their Coding Boss Review Queue, so use ask_user_question when you need a decision.',
     'Remain in SPARC mode for the whole session, including writing the next handoff in the sparc format when needed.',
   ].join('\n')
-  return typeof skill === 'string' && skill.trim() ? head + '\n\n--- modes:sparc skill content ---\n' + skill : head + '\nInvoke Skill(modes:sparc) if available.'
+  return typeof skill === 'string' && skill.trim() ? head + '\n' + SPARC_INLINED_NOTE + '\n\n--- modes:sparc skill content ---\n' + skill : head + '\nInvoke Skill(modes:sparc) if available.'
 }
 
 /** The effort a new todo asks for: an id of the default model's reasoning efforts, at most this long. */

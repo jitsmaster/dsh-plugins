@@ -21,7 +21,7 @@
  *
  * `taskbarBadge` (default on, Windows only; env DSH_RQ_TASKBAR=0 turns it off): the number of waiting items as a badge on the app's taskbar button (taskbar.js).
  *
- * Config (all optional): `sparcCommandPath` (the modes:sparc command file a "Use SPARC" todo inlines, default ~/.claude/commands/modes/sparc.md), `stateDir` (where queue.json lives), `ttsClient` (path of dsh-hooks-tts's tts-client.ps1, default the
+ * Config (all optional): `sparcCommandPath` (the modes:sparc command file a "Use SPARC" todo inlines, default ~/.claude/commands/modes/sparc.md), `sparcLean` (false keeps the full text instead of the DSH-lean one), `sparcLeanScript` (absolute path of a shared lean .cjs, see lean-lookup.js), `stateDir` (where queue.json lives), `ttsClient` (path of dsh-hooks-tts's tts-client.ps1, default the
  * sibling plugin folder), `voice` ('male' default, or 'female') for the play button, `dev` (true, or env DSH_REVIEW_QUEUE_DEV=1, enables the
  * /v1/dev/ask route that creates fake questions, permissions and completions for testing the UI), `pushSubject` (the mailto: or https: contact
  * the push services see in the VAPID token) and `sendPush` (replaces the real Web Push delivery, for tests).
@@ -54,6 +54,7 @@ import { installArchiveOffer } from './archive-offer.js'
 import { fetchTicketState } from './ado-ticket.js'
 import { adoBaseOf, createTask } from './ado-create.js'
 import { createReviewQueue } from './service.js'
+import { createSparcText } from './sparc-text.js'
 import { createReader } from './reader.js'
 import { listWorkspaces } from './todo.js'
 import { createRouter, PREFIX } from './server.js'
@@ -205,9 +206,7 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
   const prGuardOf = () => { try { return ctx.get?.('prArchiveGuard') ?? undefined } catch { return undefined } }
   // Todo: recent session titles help the model pick a workspace (best effort), and a SPARC todo inlines the modes:sparc text like dsh-hooks-tts does.
   const titlesOf = createTitleReader(() => ctx.get?.('sessionQuery'), { log })
-  const sparcText = () => {
-    try { return readFileSync(resolve(config.sparcCommandPath ?? join(homedir(), '.claude', 'commands', 'modes', 'sparc.md')), 'utf8').replace(/^---[\s\S]*?\n---\s*/, '') } catch { return '' }
-  }
+  const sparcText = createSparcText({ config, log })
   // Every session this app can reach: live agents, the sessions of the workspaces, the ones capture has seen. The hub gives the app the unowned items of these.
   const reachableSessionIds = () => {
     const ids = new Set(capture.seenSessionIds())
