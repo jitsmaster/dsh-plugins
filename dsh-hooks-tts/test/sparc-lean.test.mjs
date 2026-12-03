@@ -215,6 +215,38 @@ test('loadLean: a script that returns a non-string yields an empty string so cal
   assert.equal(loadLean({ home, env: {} }).leanSparc('x'), '')
 })
 
+test('loadLean: a shared script runs in a child process, not in the host (no global leak, no host env)', () => {
+  const { home, put } = fakeHome()
+  put('.claude', 'globalThis.__leanHostMarker = 1; module.exports = { leanSparc: () => String(process.env.DSH_LEAN_TEST_SECRET) }')
+  process.env.DSH_LEAN_TEST_SECRET = 'host-secret'
+  try {
+    const r = loadLean({ home, env: {} })
+    assert.notEqual(r.source, 'bundled')
+    assert.equal(r.leanSparc('x'), 'undefined', 'the child does not inherit the host environment')
+    assert.equal(globalThis.__leanHostMarker, undefined, 'the script never ran inside the host process')
+  } finally { delete process.env.DSH_LEAN_TEST_SECRET }
+})
+
+test('loadLean: a script that hangs at load is skipped after the timeout, one that hangs on a call falls back to the bundled text', () => {
+  const a = fakeHome()
+  a.put('.claude', 'while (true) {}')
+  const logs = []
+  assert.equal(loadLean({ home: a.home, env: {}, timeoutMs: 400, log: (l) => logs.push(l) }).source, 'bundled')
+  assert.match(logs[0], /timed out/)
+  const b = fakeHome()
+  b.put('.claude', 'module.exports = { leanSparc: () => { while (true) {} } }')
+  const logs2 = []
+  const r = loadLean({ home: b.home, env: {}, timeoutMs: 400, log: (l) => logs2.push(l) })
+  assert.equal(r.leanSparc('## A (not in DSH)\nX\n## B\nY'), '## B\nY')
+  assert.match(logs2[0], /timed out/)
+})
+
+test('loadLean: console output from the script does not corrupt the result', () => {
+  const { home, put } = fakeHome()
+  put('.claude', 'console.log("noise"); module.exports = { leanSparc: (t) => { console.log("more noise"); return t + "!" } }')
+  assert.equal(loadLean({ home, env: {} }).leanSparc('ok'), 'ok!')
+})
+
 test('no hardcoded user path in the lookup or the bundled script', () => {
   for (const f of ['../lean-lookup.js', '../sparc-lean.cjs']) {
     const src = readFileSync(new URL(f, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
