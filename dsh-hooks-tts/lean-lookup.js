@@ -12,10 +12,11 @@
  * The same file lives in dsh-review-queue (plugins cannot import each other); a test keeps the copies identical.
  */
 import { spawnSync } from 'node:child_process'
-import { statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { extname, isAbsolute, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const require = createRequire(import.meta.url)
 
@@ -27,6 +28,9 @@ export const SPARC_INLINED_NOTE = 'The modes:sparc skill text is already include
 
 const isUnc = (p) => /^[\\/]{2}/.test(p)
 const isFile = (p) => { try { return statSync(p).isFile() } catch { return false } }
+const BUNDLED_FILE = fileURLToPath(new URL('./sparc-lean.cjs', import.meta.url))
+/** True when the file has exactly the bytes of the bundled script: that code is already trusted, so it runs in-process (no spawn). */
+const isBundledCopy = (p) => { try { return readFileSync(p).equals(readFileSync(BUNDLED_FILE)) } catch { return false } }
 
 const DEFAULT_TIMEOUT_MS = 5000
 
@@ -45,8 +49,21 @@ try {
 
 const childEnv = () => Object.fromEntries(['SystemRoot', 'windir', 'TEMP', 'TMP'].filter((k) => process.env[k]).map((k) => [k, process.env[k]]))
 
-function runChild(path, mode, input, timeoutMs) {
-  const r = spawnSync(process.execPath, ['-e', RUNNER, path, mode], { input, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, windowsHide: true, env: childEnv() })
+/** The executable for the child: the host's own when it is plain Node, else a `node` found on PATH (Electron's exe is never used: `-e` is not Node semantics there). */
+function nodeExe({ env, versions }) {
+  if (!versions?.electron) return process.execPath
+  const windows = process.platform === 'win32'
+  const key = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH'
+  for (const dir of String(env[key] ?? '').split(windows ? ';' : ':')) {
+    if (!dir) continue
+    const candidate = join(dir, windows ? 'node.exe' : 'node')
+    if (isFile(candidate)) return candidate
+  }
+  return undefined
+}
+
+function runChild(exe, path, mode, input, timeoutMs) {
+  const r = spawnSync(exe, ['-e', RUNNER, path, mode], { input, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, windowsHide: true, env: childEnv() })
   if (r.error) throw new Error(r.error.code === 'ETIMEDOUT' ? `timed out after ${timeoutMs} ms` : String(r.error))
   let parsed
   try { parsed = JSON.parse(r.stdout) } catch { throw new Error(`no result (exit ${r.status})`) }
@@ -67,19 +84,22 @@ export function leanCandidates({ env = process.env, home = homedir(), explicit }
 }
 
 /** { leanSparc, source }: the first usable script, else the bundled copy (source 'bundled'). */
-export function loadLean({ env, home, explicit, log = () => {}, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export function loadLean({ env, home, explicit, log = () => {}, timeoutMs = DEFAULT_TIMEOUT_MS, versions = process.versions } = {}) {
   const bundled = require('./sparc-lean.cjs')
   for (const path of leanCandidates({ env, home, explicit })) {
     if (!isFile(path)) continue // missing, or a directory (require would run its index.js)
+    if (isBundledCopy(path)) return { leanSparc: bundled.leanSparc, source: path }
+    const exe = nodeExe({ env: env ?? process.env, versions })
+    if (!exe) { log(`no plain node found for the shared lean script ${path} (host is Electron); used the bundled copy`); break }
     try {
-      const probe = runChild(path, 'probe', '', timeoutMs) // a fresh child each time: an edited script applies without a host restart
+      const probe = runChild(exe, path, 'probe', '', timeoutMs) // a fresh child each time: an edited script applies without a host restart
       if (!probe.fn) { log(`lean script ${path} does not export leanSparc(); skipped`); continue }
       // A numeric VERSION below the bundled one marks a stale shared copy; no VERSION (a custom override) is accepted.
       if (typeof probe.version === 'number' && probe.version < bundled.VERSION) { log(`lean script ${path} is older than the bundled copy (VERSION ${probe.version} < ${bundled.VERSION}); skipped`); continue }
       return {
         // A non-string result becomes '' so callers (`leanSparc(body) || body`) fall back to the full text; a failed or hung call uses the bundled script.
         leanSparc: (text) => {
-          try { return runChild(path, 'run', String(text ?? ''), timeoutMs).text }
+          try { return runChild(exe, path, 'run', String(text ?? ''), timeoutMs).text }
           catch (error) { log(`lean script ${path} failed on a call (${error.message}); used the bundled copy`); return bundled.leanSparc(text) }
         },
         source: path,

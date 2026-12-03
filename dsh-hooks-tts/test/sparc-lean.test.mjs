@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { leanCandidates, loadLean, SPARC_INLINED_NOTE } from '../lean-lookup.js'
 
@@ -269,3 +269,33 @@ test('CLI: prints the lean text for a file and for stdin, with --stats on stderr
   assert.equal(spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8' }).status, 2)
   assert.equal(spawnSync(process.execPath, [SCRIPT, join(dir, 'nope.md')], { encoding: 'utf8' }).status, 1)
 })
+
+test('loadLean: under Electron the child runs on a node found on PATH; with none, the shared script is skipped (no spawn of the host exe)', () => {
+  const { home, put } = fakeHome()
+  put('.claude', 'module.exports = { leanSparc: () => "shared" }')
+  const logs = []
+  const none = loadLean({ home, env: { PATH: '', Path: '' }, versions: { electron: '30' }, log: (l) => logs.push(l) })
+  assert.equal(none.source, 'bundled')
+  assert.match(logs[0], /no plain node/i)
+  const found = loadLean({ home, env: { PATH: dirname(process.execPath), Path: dirname(process.execPath) }, versions: { electron: '30' } })
+  assert.notEqual(found.source, 'bundled')
+  assert.equal(found.leanSparc('x'), 'shared')
+})
+
+test('loadLean: a candidate byte-identical to the bundled script runs in-process (no child, works with no node on PATH under Electron)', () => {
+  const { home, put } = fakeHome()
+  const copy = put('.claude', readFileSync(SCRIPT, 'utf8'))
+  const logs = []
+  const r = loadLean({ home, env: { PATH: '', Path: '' }, versions: { electron: '30' }, log: (l) => logs.push(l) })
+  assert.equal(r.source, copy)
+  assert.equal(r.leanSparc('## A (not in DSH)\nX\n## B\nY'), '## B\nY')
+  assert.equal(logs.length, 0)
+  globalThis.__leanHostMarker = undefined
+})
+
+test('loadLean: a differing shared script is not treated as the bundled one', () => {
+  const { home, put } = fakeHome()
+  put('.claude', readFileSync(SCRIPT, 'utf8') + '\n// edited\nmodule.exports.leanSparc = () => "edited"\n')
+  assert.equal(loadLean({ home, env: {} }).leanSparc('x'), 'edited')
+})
+
