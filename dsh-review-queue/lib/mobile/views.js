@@ -8,7 +8,7 @@ import { detailOpen } from './toggles.js'
 import { HOLD_MS, holdState } from './hold.js'
 import { PairView } from './pairing.js'
 import { SettingsView } from './settings.js'
-import { backHref, cardError, groupedRows, heldView, listModel, markWrongView, navCounts, nextTabIndex, pausedNote, pausedView, resolvedNavLabel, rowBadges, screenFor, todoCancelBody, todoCardModel, todoConfirmBody } from './model.js'
+import { backHref, cardError, groupedRows, heldView, listModel, markWrongView, navCounts, nextItemRoute, nextTabIndex, pausedNote, pausedView, resolvedNavLabel, rowBadges, screenFor, todoCancelBody, todoCardModel, todoConfirmBody } from './model.js'
 import { viewIssue } from './view-guard.js'
 import { platformInfo, installHint, isStandalone } from './platform.js'
 import { createDictation } from './dictation.js'
@@ -41,6 +41,14 @@ export function useRoute() {
   return route
 }
 const go = (path) => { location.hash = path }
+/** Opens the highest-priority open card other than `id` (and the `exclude` ids the same action resolved), else the list. */
+const goNext = (id, exclude) => go(nextItemRoute(getCore(), state.snap, state.filter, id, state.groupsUi, exclude))
+/** Posts an action and, when it worked, opens the highest-priority remaining card (else the list). True on success, like act. */
+async function actGo(path, body, id, exclude) {
+  if (!(await act(path, body, id))) return false
+  goNext(id, exclude)
+  return true
+}
 
 const now = () => Date.now() + state.skew
 const ageOf = (item, key = 'createdAt') => getCore().fmtAge(now() - (item[key] || 0))
@@ -228,7 +236,7 @@ function QuestionBody({ item, path = '/v1/answer', sendLabel = 'Send answer' }) 
   const setDraft = (qid, next) => set({ drafts: { ...state.drafts, [item.id]: { ...(state.drafts[item.id] || {}), [qid]: next } } })
   const answers = c.buildAnswers(questions, drafts)
   const note = path === '/v1/answer' ? c.detachedNote(item) : undefined
-  const send = async () => { if (await act(path, { id: item.id, answers }, item.id)) { set({ drafts: { ...state.drafts, [item.id]: undefined } }); if (path === '/v1/answer') go('/') } }
+  const send = async () => { if (await act(path, { id: item.id, answers }, item.id)) { set({ drafts: { ...state.drafts, [item.id]: undefined } }); if (path === '/v1/answer') goNext(item.id) } }
   return html`<div>
     ${note ? html`<div class="sub">${note}</div>` : null}
     ${questions.map((q) => {
@@ -260,15 +268,15 @@ function PermissionBody({ item }) {
   const risks = item.risks || []
   const same = c.similarCount(st.snap ? st.snap.open : [], item)
   const command = p.detail && p.detail !== p.summary ? p.detail : p.summary || p.toolName
-  const approve = async (extra) => { setAsk(null); if (await act('/v1/approve', { id: item.id, via: 'phone', confirmed: true, ...extra }, item.id)) go('/') }
-  const approveAll = async () => { setAsk(null); if (await act('/v1/approve-similar', { id: item.id, via: 'phone', confirmed: true }, item.id)) go('/') }
+  const approve = async (extra) => { setAsk(null); await actGo('/v1/approve', { id: item.id, via: 'phone', confirmed: true, ...extra }, item.id) }
+  const approveAll = async () => { setAsk(null); await actGo('/v1/approve-similar', { id: item.id, via: 'phone', confirmed: true }, item.id, c.similarIds(st.snap ? st.snap.open : [], item)) }
   return html`<div>
     ${risks.length ? html`<div class="risks">${risks.map((r) => html`<span class="risk">⚠ ${r.label}</span>`)}</div>` : null}
     <pre class="mono">${command}</pre>
     ${p.reason ? html`<div class="sub"><${ActionText} text=${p.reason} /></div>` : null}
     <div class="row">
       <button class="btn pri" disabled=${busy} onClick=${() => setAsk('approve')}>Approve…</button>
-      <button class="btn bad" disabled=${busy} onClick=${async () => { if (await act('/v1/deny', { id: item.id }, item.id)) go('/') }}>Deny</button>
+      <button class="btn bad" disabled=${busy} onClick=${() => actGo('/v1/deny', { id: item.id }, item.id)}>Deny</button>
     </div>
     ${same > 1 ? html`<div class="row"><button class="btn" disabled=${busy} onClick=${() => setAsk('similar')}>Approve all ${same} identical…</button></div>` : null}
     ${ask === 'approve' ? html`<${Sheet} title="Approve this request?" lines=${[(item.sessionTitle || 'A session') + ' wants to run:']} mono=${command} risks=${risks}
@@ -303,14 +311,14 @@ function CompletedBody({ item }) {
     <${DecisionOptions} item=${item} st=${st} />
     ${item.payload && item.payload.reply ? html`<details open=${detailOpen(st.toggles, item.id, 'reply', replyDefault)} onToggle=${(e) => rememberDetail(item.id, 'reply', e.currentTarget.open, replyDefault)}><summary class="sub">Full reply</summary><${Md} text=${item.payload.reply} /></details>` : null}
     <div class="row">
-      <button class="btn" disabled=${busy} onClick=${async () => { if (await act('/v1/reviewed', { id: item.id }, item.id)) go('/') }}>Reviewed</button>
+      <button class="btn" disabled=${busy} onClick=${() => actGo('/v1/reviewed', { id: item.id }, item.id)}>Reviewed</button>
       ${getCore().handoffFollowable(item) ? html`<button class="btn" disabled=${busy} title="Open a new session that resumes this handoff (SPARC)" onClick=${() => setAskFollow(true)}>Follow handoff</button>` : null}
-      <${ArchiveSessionButton} item=${item} inline onDone=${() => go('/')} />
+      <${ArchiveSessionButton} item=${item} inline onDone=${(same) => goNext(item.id, same)} />
       <${OnHoldButton} item=${item} />
     </div>
     <${OnHoldForm} item=${item} />
     ${askFollow ? html`<${Sheet} title="Follow this handoff?" lines=${['Open a new session that resumes this handoff and archive this one?']} confirmLabel="Follow handoff"
-    onConfirm=${async () => { setAskFollow(false); if (await act('/v1/follow-handoff', { id: item.id, confirmed: true }, item.id)) go('/') }} onCancel=${() => setAskFollow(false)} />` : null}
+    onConfirm=${async () => { setAskFollow(false); await actGo('/v1/follow-handoff', { id: item.id, confirmed: true }, item.id, getCore().sessionIds(st.snap ? st.snap.open : [], item)) }} onCancel=${() => setAskFollow(false)} />` : null}
   </div>`
 }
 
@@ -324,10 +332,10 @@ function ArchiveBody({ item }) {
     ${reason ? html`<div class="sub">Reason: ${reason}</div>` : null}
     <div class="row">
       <button class="btn pri" disabled=${busy} onClick=${() => setAsk(true)}>${busy ? 'Archiving…' : 'Archive session…'}</button>
-      <button class="btn" disabled=${busy} onClick=${async () => { if (await act('/v1/reviewed', { id: item.id }, item.id)) go('/') }}>Keep session</button>
+      <button class="btn" disabled=${busy} onClick=${() => actGo('/v1/reviewed', { id: item.id }, item.id)}>Keep session</button>
     </div>
     ${ask ? html`<${Sheet} title="Archive this session?" lines=${[item.sessionTitle || 'This session', 'Anything it is still running is stopped.']} confirmLabel="Archive"
-      onConfirm=${async () => { setAsk(false); if (await act('/v1/archive', { id: item.id }, item.id)) go('/') }} onCancel=${() => setAsk(false)} />` : null}
+      onConfirm=${async () => { setAsk(false); await actGo('/v1/archive', { id: item.id }, item.id, getCore().sessionIds(state.snap ? state.snap.open : [], item)) }} onCancel=${() => setAsk(false)} />` : null}
   </div>`
 }
 
@@ -340,7 +348,7 @@ function PrStatusBody({ item }) {
     <div class="text">${lines[0]}</div>
     ${lines.slice(1).map((line, n) => html`<div class="sub" key=${n}>${line}</div>`)}
     <div class="row">
-      <button class="btn pri" disabled=${busy} onClick=${async () => { if (await act('/v1/reviewed', { id: item.id }, item.id)) go('/') }}>Reviewed</button>
+      <button class="btn pri" disabled=${busy} onClick=${() => actGo('/v1/reviewed', { id: item.id }, item.id)}>Reviewed</button>
     </div>
   </div>`
 }
@@ -356,10 +364,10 @@ function PrMergedBody({ item }) {
     <div class="sub">${followUps.length ? (followUps.length === 1 ? 'Follow-up session told to start: ' : 'Follow-up sessions told to start: ') + followUps.map((f) => f.title || f.id).join(', ') : 'No follow-up session was waiting for this PR.'}</div>
     <div class="row">
       <button class="btn pri" disabled=${busy} onClick=${() => setAsk(true)}>${busy ? 'Archiving…' : 'Archive session…'}</button>
-      <button class="btn" disabled=${busy} onClick=${async () => { if (await act('/v1/reviewed', { id: item.id }, item.id)) go('/') }}>Keep session</button>
+      <button class="btn" disabled=${busy} onClick=${() => actGo('/v1/reviewed', { id: item.id }, item.id)}>Keep session</button>
     </div>
     ${ask ? html`<${Sheet} title="Archive this session?" lines=${[item.sessionTitle || 'The PR session', 'Anything it is still running is stopped.']} confirmLabel="Archive"
-      onConfirm=${async () => { setAsk(false); if (await act('/v1/archive', { id: item.id }, item.id)) go('/') }} onCancel=${() => setAsk(false)} />` : null}
+      onConfirm=${async () => { setAsk(false); await actGo('/v1/archive', { id: item.id }, item.id, getCore().sessionIds(state.snap ? state.snap.open : [], item)) }} onCancel=${() => setAsk(false)} />` : null}
   </div>`
 }
 
@@ -374,8 +382,8 @@ function TodoBody({ item }) {
   const busy = st.busy[item.id]
   const m = todoCardModel(getCore(), item, st.workspaces, pick || undefined)
   useEffect(() => { if (m.needsWorkspaces && !state.workspaces) loadWorkspaces() }, [m.needsWorkspaces])
-  const start = async () => { if (await act('/v1/todo-confirm', todoConfirmBody(item, m.selected), item.id)) go('/') }
-  const cancel = async () => { if (await act('/v1/todo-cancel', todoCancelBody(item), item.id)) go('/') }
+  const start = async () => { await actGo('/v1/todo-confirm', todoConfirmBody(item, m.selected), item.id) }
+  const cancel = async () => { await actGo('/v1/todo-cancel', todoCancelBody(item), item.id) }
   return html`<div>
     <div class="text">${m.text}</div>
     ${m.sparc ? html`<div class="sub">Use SPARC</div>` : null}
@@ -403,7 +411,7 @@ function PausedBody({ item }) {
     ${v.facts.map((f, i) => html`<div class=${i === 0 ? 'text' : 'sub'} key=${i}>${f}</div>`)}
     ${v.note ? html`<div class="sub">${v.note}</div>` : null}
     <div class="row">
-      <button class="btn" disabled=${busy} onClick=${async () => { if (await act('/v1/paused-dismiss', { id: item.id }, item.id)) go('/') }}>Dismiss</button>
+      <button class="btn" disabled=${busy} onClick=${() => actGo('/v1/paused-dismiss', { id: item.id }, item.id)}>Dismiss</button>
       <${OnHoldButton} item=${item} />
     </div>
     <${OnHoldForm} item=${item} />
@@ -542,7 +550,7 @@ function Conversation({ item, defaultOpen }) {
   return html`<details class="conversation" open=${open} onToggle=${(e) => rememberDetail(item.id, 'conversation', e.currentTarget.open, firstDefault)}>
     <summary>Conversation${n ? ' (' + n + (t.hasMore ? '+' : '') + ')' : ''}</summary>
     ${open ? html`<${ThreadView} item=${item} />` : null}
-    ${item.status === 'open' && item.type === 'completed' ? null : html`<${ArchiveSessionButton} item=${item} onDone=${() => go(backHref())} />`}
+    ${item.status === 'open' && item.type === 'completed' ? null : html`<${ArchiveSessionButton} item=${item} onDone=${(same) => item.status === 'open' ? goNext(item.id, same) : go(backHref())} />`}
   </details>`
 }
 
@@ -559,7 +567,7 @@ function ArchiveSessionButton({ item, onDone, inline }) {
   if (!hasThread(item) || (item.resolution && (item.resolution.kind === 'archived' || item.resolution.kind === 'session-ended'))) return null // no session, or already archived
   const parts = html`<button class="btn" disabled=${busy} onClick=${() => setAsk(true)}>${busy ? 'Archiving…' : 'Archive session…'}</button>
     ${ask ? html`<${Sheet} title="Archive this session?" lines=${[item.sessionTitle || 'This session', 'Anything it is still running is stopped.']} confirmLabel="Archive"
-      onConfirm=${async () => { setAsk(false); if (await act('/v1/archive-session', { id: item.id }, item.id) && onDone) onDone() }} onCancel=${() => setAsk(false)} />` : null}
+      onConfirm=${async () => { setAsk(false); const same = getCore().sessionIds(st.snap ? st.snap.open : [], item); if (await act('/v1/archive-session', { id: item.id }, item.id) && onDone) onDone(same) }} onCancel=${() => setAsk(false)} />` : null}
     ${cardError(st.sheet, item.id, st.errors[item.id]) && !open ? html`<div class="err">${st.errors[item.id]}</div>` : null}`
   // inline: the buttons go straight into the caller's action row (an open Done card); otherwise they get a row of their own.
   return inline ? parts : html`<div class="row">${parts}</div>`
@@ -1028,7 +1036,7 @@ function ItemView({ id }) {
     <h2>${c.cardTitle(item)}</h2>
     <${ItemInfo} item=${item} resolved=${!!resolved} />
     ${c.triageNote(item) ? html`<div class="sub ai-note">${c.triageNote(item)}</div>` : null}
-    ${open ? html`<${Body} item=${item} />` : html`<div>
+    ${open ? html`<${Body} key=${item.id} item=${item} />` : html`<div>
       <div class="resolution">${c.resolutionText(item)}</div>
       <${ResolvedItemBody} item=${item} />
       <${AiDetail} item=${item} />
