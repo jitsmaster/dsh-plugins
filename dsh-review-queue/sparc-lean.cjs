@@ -4,11 +4,11 @@
  * (dsh-hooks-tts does), so every section and line the command tags "(not in DSH" is dead weight in the first prompt.
  * leanSparc drops them and keeps everything else, including the whole "Runtime: DSH" section that explains the tag.
  *
- * One file, three identical copies, no dependencies (CommonJS so a host can require() it synchronously):
- *   - ~/.claude/skills/sparc-lean/lean.cjs   the shared script (preferred when present)
+ * One file, no dependencies (CommonJS so a host can require() it synchronously), kept in these places:
+ *   - ~/.claude/skills/sparc-lean/lean.cjs   the shared script (preferred when present; keep it equal to the bundled copies)
  *   - dsh-hooks-tts/sparc-lean.cjs           bundled fallback
  *   - dsh-review-queue/sparc-lean.cjs        bundled fallback
- * A test keeps them identical. The plugins find the shared script through lean-lookup.js (no fixed path).
+ * A test pins the two bundled copies identical. The plugins find the shared script through lean-lookup.js (no fixed path).
  *
  * CLI: node lean.cjs <file | -> [--stats]   prints the lean text to stdout; --stats prints the sizes to stderr.
  */

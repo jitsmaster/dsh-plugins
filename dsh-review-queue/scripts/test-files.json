@@ -19,6 +19,7 @@
   "test/server-unknown-action.test.mjs",
   "test/todo.test.mjs",
   "test/sparc-lean.test.mjs",
+  "test/sparc-text.test.mjs",
   "test/todo-suggest.test.mjs",
   "test/filelog.test.mjs",
   "test/todo-server.test.mjs",

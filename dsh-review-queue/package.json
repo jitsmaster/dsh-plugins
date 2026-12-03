@@ -13,6 +13,7 @@
     "index.js",
     "lean-lookup.js",
     "sparc-lean.cjs",
+    "sparc-text.js",
     "store.js",
     "tier.js",
     "event-log.js",

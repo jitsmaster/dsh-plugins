@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process'
 import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
-import { extname, isAbsolute, join } from 'node:path'
+import { dirname, extname, isAbsolute, join, parse, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const require = createRequire(import.meta.url)
@@ -29,13 +29,36 @@ export const SPARC_INLINED_NOTE = 'The modes:sparc skill text is already include
 const isUnc = (p) => /^[\\/]{2}/.test(p)
 const isFile = (p) => { try { return statSync(p).isFile() } catch { return false } }
 
+/** A link target on a network share (`\\host\share`, `\\?\UNC\...`); the `\\?\C:\` form of a local path is not one. */
+const isUncTarget = (p) => /^[\\/]{2}(?![?.][\\/])/.test(p) || /^[\\/]{2}[?.][\\/]UNC[\\/]/i.test(p)
+
 /**
- * A candidate's real path, or the reason it is refused (`{}` when it is missing). The link is read before it is followed, so a
- * link to a UNC share is never touched (Windows would send credentials), and the real target must be a local `.cjs` file too.
+ * True when any link on the way to `path` (a parent directory, the leaf, or a link reached through another link) points at a UNC
+ * share. Each link is read before it is followed, and only the links themselves are lstat'ed, so a share is not contacted by this check.
+ */
+function linksToUnc(path, depth = 0) {
+  if (depth > 8) return true // a link chain this long is refused
+  const { root } = parse(path)
+  let current = root
+  for (const part of path.slice(root.length).split(/[\\/]+/).filter(Boolean)) {
+    current = join(current, part)
+    let stat
+    try { stat = lstatSync(current) } catch { return false } // missing: nothing to follow
+    if (!stat.isSymbolicLink()) continue
+    const target = readlinkSync(current)
+    if (isUncTarget(target)) return true
+    if (linksToUnc(isAbsolute(target) ? target : resolve(dirname(current), target), depth + 1)) return true
+  }
+  return false
+}
+
+/**
+ * A candidate's real path, or the reason it is refused (`{}` when it is missing). Every link on the way is read before it is
+ * followed, so none that leads to a UNC share is touched (Windows would send credentials), and the real target must be a local `.cjs` file too.
  */
 function resolveCandidate(path) {
   try {
-    if (lstatSync(path).isSymbolicLink() && isUnc(readlinkSync(path))) return { reason: 'is a link to a UNC network share' }
+    if (linksToUnc(path)) return { reason: 'is, or lies behind, a link to a UNC network share' }
     const real = realpathSync(path)
     if (isUnc(real)) return { reason: 'resolves to a UNC network share' }
     if (extname(real).toLowerCase() !== '.cjs') return { reason: 'resolves to a file that is not a local .cjs' }
@@ -108,10 +131,8 @@ function nodeExe({ env, versions }) {
   return undefined
 }
 
-function runChild(exe, path, mode, input, timeoutMs) {
-  // The permission model needs the real path: a junction or symlink would be denied.
-  let real = path
-  try { real = realpathSync(path) } catch { /* the spawn reports it */ }
+/** `real` is the path already checked by resolveCandidate: the permission model needs the real path (a junction or symlink would be denied), and it is not resolved again here. */
+function runChild(exe, real, mode, input, timeoutMs) {
   // Node permission model: the script may read itself and stdin, but not write files or use child processes, workers or addons. The network is NOT restricted: the script is user-installed code that sees only sparc.md (not secret) and a minimal env. SIGKILL: a trapped SIGTERM must not hang the host.
   const r = spawnSync(exe, ['--permission', `--allow-fs-read=${real}`, '-e', RUNNER, real, mode], { input, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true, env: childEnv(), cwd: tmpdir() })
   if (r.error) throw new Error(r.error.code === 'ETIMEDOUT' ? `timed out after ${timeoutMs} ms` : String(r.error))
@@ -150,7 +171,7 @@ export function loadLean({ env, home, explicit, log = () => {}, timeoutMs = DEFA
     try {
       const before = stamp(path) // taken before the probe, so a file edited meanwhile is probed again next time
       let probe = probed.get(path)?.stamp === before ? probed.get(path).probe : undefined
-      if (!probe) { probe = runChild(exe, path, 'probe', '', timeoutMs); probed.set(path, { stamp: before, probe }) }
+      if (!probe) { probe = runChild(exe, resolved.real, 'probe', '', timeoutMs); probed.set(path, { stamp: before, probe }) }
       if (probe.fn !== true) { log(`lean script ${path} does not export leanSparc(); skipped`); remember(path); continue }
       // A numeric VERSION below the bundled one marks a stale shared copy; no VERSION (a custom override) is accepted.
       if (typeof probe.version === 'number' && probe.version < bundled.VERSION) { log(`lean script ${path} is older than the bundled copy (VERSION ${probe.version} < ${bundled.VERSION}); skipped`); remember(path); continue }
@@ -159,7 +180,7 @@ export function loadLean({ env, home, explicit, log = () => {}, timeoutMs = DEFA
         leanSparc: (text) => {
           try {
             const input = String(text ?? '')
-            const out = runChild(exe, path, 'run', input, timeoutMs).text
+            const out = runChild(exe, resolved.real, 'run', input, timeoutMs).text
             if (typeof out !== 'string') throw new Error('result is not a string')
             if (!onlyDeletesLines(input, out)) throw new Error('output is not made of the input lines')
             return out

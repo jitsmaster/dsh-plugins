@@ -474,3 +474,24 @@ test('loadLean: a script path with a comma or asterisk (list/glob syntax of --al
   assert.equal(loadLean({ home, env: {}, explicit: file, log: (l) => logs.push(l) }).source, 'bundled')
   assert.ok(logs.some((l) => /comma or asterisk/.test(l)), logs.join(' | '))
 })
+
+
+test('loadLean: a directory symlink to a UNC share inside the path, directly or through another link, is skipped before anything touches it', (t) => {
+  const direct = fakeHome()
+  const skills = join(direct.home, '.claude', 'skills')
+  mkdirSync(skills, { recursive: true })
+  try { symlinkSync('\\\\127.0.0.1\\no-such-share\\dir', join(skills, 'sparc-lean'), 'dir') } catch (e) { return t.skip('cannot create a directory symlink here: ' + e.code) }
+  const logs = []
+  assert.equal(loadLean({ home: direct.home, env: {}, log: (l) => logs.push(l) }).source, 'bundled')
+  assert.ok(logs.some((l) => /UNC/.test(l)), logs.join(' | '))
+
+  const chained = fakeHome()
+  const mid = join(mkdtempSync(join(tmpdir(), 'lean-mid-')), 'mid')
+  symlinkSync('\\\\127.0.0.1\\no-such-share\\dir', mid, 'dir')
+  const skills2 = join(chained.home, '.claude', 'skills')
+  mkdirSync(skills2, { recursive: true })
+  symlinkSync(mid, join(skills2, 'sparc-lean'), 'dir')
+  const logs2 = []
+  assert.equal(loadLean({ home: chained.home, env: {}, log: (l) => logs2.push(l) }).source, 'bundled')
+  assert.ok(logs2.some((l) => /UNC/.test(l)), logs2.join(' | '))
+})
