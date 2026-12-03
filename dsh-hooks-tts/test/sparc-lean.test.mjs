@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -351,6 +351,20 @@ test('loadLean: a child that exits non-zero logs the first line of its stderr', 
   bad.put('.claude', 'process.stderr.write("BOOM-STDERR\\nsecond line\\n"); process.exit(3)')
   loadLean({ home: bad.home, env: {}, log: (l) => logs.push(l) })
   assert.ok(logs.some((l) => /BOOM-STDERR/.test(l) && !/second line/.test(l)), logs.join(' | '))
+})
+
+test('loadLean: a successful probe is cached by path, mtime and size, so an unchanged script is not probed again', () => {
+  const { home, put } = fakeHome()
+  const file = put('.claude', 'module.exports = { leanSparc: () => "aaaa" }')
+  utimesSync(file, 1_700_000_000, 1_700_000_000) // a whole-second mtime survives a rewrite exactly
+  assert.equal(loadLean({ home, env: {} }).source, file)
+  // Same size and mtime, but no leanSparc any more: only a cached probe can still accept it.
+  writeFileSync(file, 'module.exports = { other: () => "bbbbbbbb" }'.padEnd(statSync(file).size, ' ').slice(0, statSync(file).size))
+  utimesSync(file, 1_700_000_000, 1_700_000_000)
+  assert.equal(statSync(file).size, 'module.exports = { leanSparc: () => "aaaa" }'.length)
+  assert.equal(loadLean({ home, env: {} }).source, file, 'the cached probe was used')
+  writeFileSync(file, 'module.exports = { other: 1 } // changed size') // a changed file is probed afresh
+  assert.equal(loadLean({ home, env: {} }).source, 'bundled')
 })
 
 test('no hardcoded user path in the lookup or the bundled script', () => {

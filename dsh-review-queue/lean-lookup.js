@@ -38,6 +38,9 @@ const stamp = (p) => { try { const s = statSync(p); return `${s.mtimeMs}:${s.siz
 const remember = (p) => failed.set(p, stamp(p))
 const failedBefore = (p) => failed.get(p) === stamp(p)
 
+/** Successful probes by path; valid while the stamp (mtime + size) is unchanged, so an unchanged script is probed once, an edited one afresh. */
+const probed = new Map()
+
 const DEFAULT_TIMEOUT_MS = 5000
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 
@@ -107,7 +110,9 @@ export function loadLean({ env, home, explicit, log = () => {}, timeoutMs = DEFA
     const exe = nodeExe({ env: env ?? process.env, versions })
     if (!exe) { log(`no plain node found for the shared lean script ${path} (host is Electron); used the bundled copy`); break }
     try {
-      const probe = runChild(exe, path, 'probe', '', timeoutMs) // a fresh child each time: an edited script applies without a host restart
+      const before = stamp(path) // taken before the probe, so a file edited meanwhile is probed again next time
+      let probe = probed.get(path)?.stamp === before ? probed.get(path).probe : undefined
+      if (!probe) { probe = runChild(exe, path, 'probe', '', timeoutMs); probed.set(path, { stamp: before, probe }) }
       if (probe.fn !== true) { log(`lean script ${path} does not export leanSparc(); skipped`); remember(path); continue }
       // A numeric VERSION below the bundled one marks a stale shared copy; no VERSION (a custom override) is accepted.
       if (typeof probe.version === 'number' && probe.version < bundled.VERSION) { log(`lean script ${path} is older than the bundled copy (VERSION ${probe.version} < ${bundled.VERSION}); skipped`); remember(path); continue }
