@@ -4,7 +4,9 @@ import { dirname, join } from 'node:path'
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 const CATS = ['code', 'review', 'skill', 'subagent']
-const n = (v) => Number(v ?? 0).toLocaleString('en-US')
+// One shared formatter: Number#toLocaleString builds a new Intl.NumberFormat on every call, which dominated the cost of rendering a note.
+const numberFormat = new Intl.NumberFormat('en-US')
+const n = (v) => numberFormat.format(Number(v ?? 0))
 
 export function dailyNotePath(vault, day) {
   const [y, m] = day.split('-')

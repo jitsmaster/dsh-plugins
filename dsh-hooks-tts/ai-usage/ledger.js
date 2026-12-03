@@ -3,13 +3,14 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 export function createLedger(path) {
+  let ensured = false
   return {
     path,
     append(record) {
       try {
-        mkdirSync(dirname(path), { recursive: true })
+        if (!ensured) { mkdirSync(dirname(path), { recursive: true }); ensured = true } // once: a mkdir per record is a wasted syscall on the host's event loop
         appendFileSync(path, JSON.stringify(record) + '\n')
-      } catch { /* best effort: accounting must never break the session */ }
+      } catch { ensured = false /* best effort: accounting must never break the session */ }
     },
     /** Replay every valid line into `tracker.apply`; returns the number applied. */
     replay(tracker) {
