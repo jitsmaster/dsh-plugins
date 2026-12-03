@@ -105,7 +105,16 @@ export function loadLean({ env, home, explicit, log = () => {}, timeoutMs = DEFA
         },
         source: path,
       }
-    } catch (error) { log(`lean script ${path} failed to load: ${error}`) }
+    } catch (error) {
+      log(`lean script ${path} failed to load: ${error}`)
+      if (/timed out/.test(String(error))) break // one hang is enough: do not block the host again on the next candidate
+    }
   }
   return { leanSparc: bundled.leanSparc, source: 'bundled' }
+}
+
+/** The DSH-lean text of `body` (sparc.md), or `body` itself when `config.sparcLean` is false, the body is empty or the lean step fails or returns nothing. */
+export function leanBody(body, { config = {}, log = () => {}, ...lookup } = {}) {
+  if (!body || config.sparcLean === false) return body
+  try { return loadLean({ explicit: config.sparcLeanScript, log, ...lookup }).leanSparc(body) || body } catch (error) { log(`lean sparc failed: ${error}`); return body }
 }

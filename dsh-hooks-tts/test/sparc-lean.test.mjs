@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { leanCandidates, loadLean, SPARC_INLINED_NOTE } from '../lean-lookup.js'
+import { leanBody, leanCandidates, loadLean, SPARC_INLINED_NOTE } from '../lean-lookup.js'
 
 const require = createRequire(import.meta.url)
 const { leanSparc } = require('../sparc-lean.cjs')
@@ -245,6 +245,29 @@ test('loadLean: console output from the script does not corrupt the result', () 
   const { home, put } = fakeHome()
   put('.claude', 'console.log("noise"); module.exports = { leanSparc: (t) => { console.log("more noise"); return t + "!" } }')
   assert.equal(loadLean({ home, env: {} }).leanSparc('ok'), 'ok!')
+})
+
+test('loadLean: hanging candidates share one probe budget and the search stops at the first timeout', () => {
+  const { home, put } = fakeHome()
+  put('.claude', 'while (true) {}')
+  put('.agents', 'while (true) {}')
+  const logs = []
+  const t0 = Date.now()
+  const r = loadLean({ home, env: {}, timeoutMs: 600, log: (l) => logs.push(l) })
+  const elapsed = Date.now() - t0
+  assert.equal(r.source, 'bundled')
+  assert.equal(logs.filter((l) => /timed out/.test(l)).length, 1, 'only the first hang is waited for')
+  assert.ok(elapsed < 1100, `two 600 ms hangs took ${elapsed} ms`)
+})
+
+test('leanBody: lean text through the lookup, the full text with sparcLean:false, the input back on empty or failing input', () => {
+  const body = '## A (not in DSH)\nX\n## B\nY'
+  assert.equal(leanBody(body, { config: { sparcLeanScript: SCRIPT } }), '## B\nY')
+  assert.equal(leanBody(body, { config: { sparcLeanScript: SCRIPT, sparcLean: false } }), body)
+  assert.equal(leanBody('', { config: {} }), '')
+  const { home, put } = fakeHome()
+  put('.claude', 'module.exports = { leanSparc: () => ({}) }')
+  assert.equal(leanBody(body, { config: {}, home, env: {} }), body, 'a non-string result falls back to the input')
 })
 
 test('no hardcoded user path in the lookup or the bundled script', () => {
