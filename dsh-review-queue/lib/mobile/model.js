@@ -37,6 +37,20 @@ export function groupedRows(ui, open, resolved, order) {
   return rows
 }
 
+/**
+ * Where to go once the item `id` has been processed: `/item/<id>` of the highest-priority other open card in the list the user has on
+ * (Waiting tab and search, in the order the list draws; the desktop's own nextByPriority picks), else `/` (the list). `ui` is lib/groups-ui.js, as for groupedRows. Never throws.
+ */
+export function nextItemRoute(core, snap, filter, id, ui, exclude) {
+  try {
+    if (!core || !snap || typeof core.nextByPriority !== 'function') return '/'
+    const open = listModel(core, snap, filter).open
+    const shown = groupedRows(ui, open, snap.resolved, snap.queueOrder).filter((r) => r.item).map((r) => r.item) // the order the list draws, so a tie picks the card the user sees first
+    const next = core.nextByPriority(shown, id, exclude)
+    return typeof next === 'string' && next ? '/item/' + encodeURIComponent(next) : '/'
+  } catch { return '/' }
+}
+
 /** The order of the Waiting tabs (the desktop chip order puts Done first; the phone leads with what needs a decision). */
 const WAITING_TAB_ORDER = ['all', 'permission', 'question', 'completed', 'pr-merged', 'todo', 'paused']
 

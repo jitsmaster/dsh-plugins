@@ -8,9 +8,9 @@ import { readFileSync } from 'node:fs'
 const views = readFileSync(new URL('../lib/mobile/views.js', import.meta.url), 'utf8')
 const between = (from, to) => views.slice(views.indexOf(from), views.indexOf(to))
 
-test('CompletedBody: the action row has the Archive session button inline, and going back to the list afterwards', () => {
+test('CompletedBody: the action row has the Archive session button inline, and opening the next card afterwards', () => {
   const body = between('function CompletedBody', 'function ArchiveBody')
-  assert.match(body, /<div class="row">[\s\S]*Reviewed[\s\S]*<\$\{ArchiveSessionButton\} item=\$\{item\} inline onDone=\$\{\(\) => go\('\/'\)\} \/>[\s\S]*<\$\{OnHoldButton\}[\s\S]*<\/div>/)
+  assert.match(body, /<div class="row">[\s\S]*Reviewed[\s\S]*<\$\{ArchiveSessionButton\} item=\$\{item\} inline onDone=\$\{\(same\) => goNext\(item\.id, same\)\} \/>[\s\S]*<\$\{OnHoldButton\}[\s\S]*<\/div>/)
 })
 
 test('ArchiveSessionButton: inline renders no row of its own; the gate and the confirm sheet are unchanged', () => {

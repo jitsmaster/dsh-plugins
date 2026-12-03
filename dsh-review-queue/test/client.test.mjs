@@ -121,14 +121,14 @@ test('the done card makes Send reply the primary button and Reviewed a plain one
 
 const ids = (xs) => xs.map((x) => x.id)
 
-test('nextAfter picks the following item, else the previous one, else nothing', () => {
-  const items = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
-  assert.equal(T.nextAfter(items, 'a'), 'b')
-  assert.equal(T.nextAfter(items, 'b'), 'c')
-  assert.equal(T.nextAfter(items, 'c'), 'b')
-  assert.equal(T.nextAfter([{ id: 'a' }], 'a'), undefined)
-  assert.equal(T.nextAfter(items, 'zzz'), undefined)
-  assert.equal(T.nextAfter([], 'a'), undefined)
+test('nextByPriority picks the best tier, else the first other card, else nothing', () => {
+  const t = (n) => ({ tier: n })
+  const items = [{ id: 'a', tier: t(2) }, { id: 'b', tier: t(0) }, { id: 'c' }]
+  assert.equal(T.nextByPriority(items, 'a'), 'b')
+  assert.equal(T.nextByPriority(items, 'b'), 'a')
+  assert.equal(T.nextByPriority([{ id: 'a' }, { id: 'b' }], 'a'), 'b')
+  assert.equal(T.nextByPriority([{ id: 'a' }], 'a'), undefined)
+  assert.equal(T.nextByPriority([], 'a'), undefined)
 })
 
 test('keyAction maps keys, ignoring typing in fields, modifiers and IME composition', () => {

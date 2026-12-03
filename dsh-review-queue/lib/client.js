@@ -344,12 +344,16 @@ window.__ModuleLoader__.load({
 		/** Heading of a card: the task title, else the session title. */
 		const cardTitle = (item) => (isLimitSigninItem(item) ? "Session limit reached" : plainAction(item && (item.title || (isFollowUp(item) ? followUpTitle(item) : item.sessionTitle))) || "Untitled");
 
-		/** Id of the item to select once `id` leaves the list: the next one, else the previous one. */
-		function nextAfter(items, id) {
-			const i = (items || []).findIndex((x) => x.id === id);
-			if (i < 0) return undefined;
-			const n = items[i + 1] || items[i - 1];
-			return n ? n.id : undefined;
+		/** Id of the item to open once `id` leaves the list: the highest-priority other item (lowest tier number; ties go to the earlier one in the list; no tier ranks last). `exclude` (ids, optional) are other cards the same action resolves too. Undefined when nothing else is open. */
+		function nextByPriority(items, id, exclude) {
+			const skip = new Set(exclude || []);
+			let best, bestRank = Infinity;
+			for (const x of Array.isArray(items) ? items : []) {
+				if (!x || x.id === id || skip.has(x.id)) continue;
+				const t = x.tier && Number.isInteger(x.tier.tier) && x.tier.tier >= 0 && x.tier.tier <= 4 ? x.tier.tier : Infinity; // same range tierChip shows; anything else ranks like no tier
+				if (best === undefined || t < bestRank) { best = x.id; bestRank = t; }
+			}
+			return best;
 		}
 
 		/** True when the key target is inside a Monaco editor: its focused element (div.native-edit-context, Chrome / Edge) is neither a field nor contentEditable, so only the ancestors tell. */
@@ -417,9 +421,18 @@ window.__ModuleLoader__.load({
 
 		const permKey = (i) => [i.sessionId, i.payload && i.payload.toolName, (i.payload && (i.payload.detail || i.payload.summary)) || ""].join("\u0000");
 		/** How many open permission requests are identical to this one (same session, tool and command); 0 for a risky one. Mirrors the server. */
-		function similarCount(open, item) {
-			if (!item || item.type !== "permission" || (item.risks && item.risks.length)) return 0;
-			return (open || []).filter((i) => i.type === "permission" && permKey(i) === permKey(item)).length;
+		function similarCount(open, item) { return similarIds(open, item).length; }
+		/** The card types the server closes together with an archived session (service.js archiveSession: closable + askingOf); a pr-status, paused or held card of the session stays open. */
+		const SESSION_CLOSED_TYPES = new Set(["completed", "pr-merged", "archive", "question", "permission"]);
+		/** The ids of the OTHER open cards of the item's session: what archiving that session (archive-session, follow-handoff) closes together with it. Empty without a session. */
+		function sessionIds(open, item) {
+			if (!item || typeof item.sessionId !== "string" || !item.sessionId) return [];
+			return (open || []).filter((i) => i.id !== item.id && i.sessionId === item.sessionId && SESSION_CLOSED_TYPES.has(i.type)).map((i) => i.id);
+		}
+		/** The ids of those identical open permission requests (the item itself included); empty for a risky or non-permission item. */
+		function similarIds(open, item) {
+			if (!item || item.type !== "permission" || (item.risks && item.risks.length)) return [];
+			return (open || []).filter((i) => i.type === "permission" && permKey(i) === permKey(item)).map((i) => i.id);
 		}
 
 		/** Drafts worth keeping: only for items still in the queue (open or resolved), and no empty replies. */
@@ -1183,7 +1196,6 @@ function imageFilesOf(data) {
 		async function act(path, body, id, opts) {
 			// After a successful action on the selected card, the next card becomes the selected one.
 			const cur = opts && opts.advance ? currentItem() : undefined;
-			const nextId = cur && cur.id === id ? nextAfter(visibleOpen(), id) : undefined;
 			const advance = !!cur && cur.id === id;
 			const wasDirty = advance && panelDirty;
 			if (advance && !confirmLeavePanel()) return false; // advancing closes the panel: ask before the card is resolved, and a refusal does nothing at all
@@ -1191,7 +1203,7 @@ function imageFilesOf(data) {
 			const error = await post(path, body);
 			if (error && wasDirty) panelDirty = true; // the action failed: the card and its editor stay, so the edits are still unsaved
 			set({ busy: { ...state.busy, [id]: false }, errors: { ...state.errors, [id]: error } });
-			if (!error && advance) selectItemNow(nextId || null); // the card was just resolved: no prompt
+			if (!error && advance) selectItemNow(nextByPriority(visibleOpen(), id, opts.exclude) || null); // the card was just resolved: no prompt; picked now, so a card that arrived during the post counts
 			return !error;
 		}
 		const ERRORS = {
@@ -1991,7 +2003,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				h("div", { className: "rq-row" },
 					h("button", { className: "rq-btn pri", disabled: busy, onClick: () => act("/v1/approve", { id: item.id }, item.id, { advance: true }) }, "Approve"),
 					h("button", { className: "rq-btn bad", disabled: busy, onClick: () => act("/v1/deny", { id: item.id }, item.id, { advance: true }) }, "Deny"),
-					same > 1 ? h("button", { className: "rq-btn", disabled: busy, title: "Approve this request and the identical ones from the same session", onClick: () => act("/v1/approve-similar", { id: item.id }, item.id, { advance: true }) }, "Approve all " + same + " identical") : null));
+					same > 1 ? h("button", { className: "rq-btn", disabled: busy, title: "Approve this request and the identical ones from the same session", onClick: () => act("/v1/approve-similar", { id: item.id }, item.id, { advance: true, exclude: similarIds(st.snap ? st.snap.open : [], item) }) }, "Approve all " + same + " identical") : null));
 		}
 
 		/** Markdown as React elements (no HTML injection: text goes through React, links are http(s) only). */
@@ -2058,7 +2070,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				h("div", { className: "rq-row" },
 					full ? h("button", { className: "rq-btn pri", disabled: busy || !canSend, onClick: send }, "Send reply") : null,
 					h("button", { className: "rq-btn", disabled: busy, onClick: () => act("/v1/reviewed", { id: item.id }, item.id, { advance: true }) }, "Reviewed"),
-					handoffFollowable(item) ? h("button", { className: "rq-btn", disabled: busy, title: "Open a new session that resumes this handoff (SPARC)", onClick: () => act("/v1/follow-handoff", { id: item.id }, item.id, { advance: true }) }, "Follow handoff") : null,
+					handoffFollowable(item) ? h("button", { className: "rq-btn", disabled: busy, title: "Open a new session that resumes this handoff (SPARC)", onClick: () => act("/v1/follow-handoff", { id: item.id }, item.id, { advance: true, exclude: sessionIds(state.snap ? state.snap.open : [], item) }) }, "Follow handoff") : null,
 					full ? h(HoldButton, { item }) : null));
 		}
 
@@ -2071,7 +2083,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				h("div", { className: "rq-text" }, "This session asks to be archived."),
 				reason ? h("div", { className: "rq-sub" }, "Reason: " + reason) : null,
 				h("div", { className: "rq-row" },
-					h("button", { className: "rq-btn pri", disabled: busy, title: "Archive this session (stops anything it is still running)", onClick: () => act("/v1/archive", { id: item.id }, item.id, { advance: true }) }, busy ? "Archiving…" : "Archive session"),
+					h("button", { className: "rq-btn pri", disabled: busy, title: "Archive this session (stops anything it is still running)", onClick: () => act("/v1/archive", { id: item.id }, item.id, { advance: true, exclude: sessionIds(state.snap ? state.snap.open : [], item) }) }, busy ? "Archiving…" : "Archive session"),
 					h("button", { className: "rq-btn", disabled: busy, title: "Keep the session and clear this item", onClick: () => act("/v1/reviewed", { id: item.id }, item.id, { advance: true }) }, "Keep session")));
 		}
 
@@ -2087,7 +2099,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 					? h("div", { className: "rq-sub" }, (followUps.length === 1 ? "Follow-up session told to start: " : "Follow-up sessions told to start: ") + followUps.map((f) => f.title || f.id).join(", "))
 					: h("div", { className: "rq-sub" }, "No follow-up session was waiting for this PR."),
 				h("div", { className: "rq-row" },
-					h("button", { className: "rq-btn pri", disabled: busy, title: "Archive this session (stops anything it is still running)", onClick: () => act("/v1/archive", { id: item.id }, item.id, { advance: true }) }, busy ? "Archiving…" : "Archive session"),
+					h("button", { className: "rq-btn pri", disabled: busy, title: "Archive this session (stops anything it is still running)", onClick: () => act("/v1/archive", { id: item.id }, item.id, { advance: true, exclude: sessionIds(state.snap ? state.snap.open : [], item) }) }, busy ? "Archiving…" : "Archive session"),
 					h("button", { className: "rq-btn", disabled: busy, title: "Keep the session and clear this item", onClick: () => act("/v1/reviewed", { id: item.id }, item.id, { advance: true }) }, "Keep session")));
 		}
 
@@ -2286,7 +2298,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				st.errors[item.id] ? h("div", { className: "rq-err" }, st.errors[item.id]) : null,
 				h("div", { className: "rq-row" },
 					h("button", { className: "rq-btn rq-play", disabled: st.busy[item.id], title: reading ? "Stop reading" : "Read the whole message aloud", "aria-pressed": reading, onClick: () => (reading ? act("/v1/stop", {}, item.id) : act("/v1/read", { id: item.id }, item.id)) }, reading ? "■ Stop reading" : "▶ Read aloud"),
-					item.archivable === true && item.type !== "todo" && item.type !== "archive" && item.type !== "pr-merged" ? h("button", { className: "rq-btn", disabled: st.busy[item.id], title: "Archive this session now (stops anything it is still running)", onClick: () => act("/v1/archive-session", { id: item.id }, item.id, { advance: true }) }, st.busy[item.id] ? "Archiving…" : "Archive session") : null,
+					item.archivable === true && item.type !== "todo" && item.type !== "archive" && item.type !== "pr-merged" ? h("button", { className: "rq-btn", disabled: st.busy[item.id], title: "Archive this session now (stops anything it is still running)", onClick: () => act("/v1/archive-session", { id: item.id }, item.id, { advance: true, exclude: sessionIds(state.snap ? state.snap.open : [], item) }) }, st.busy[item.id] ? "Archiving…" : "Archive session") : null,
 					hostApi.openSession && item.type !== "todo" ? h("button", { className: "rq-link", onClick: () => openSession(item) }, "Open session ↗") : null,
 					hostApi.openSession && item.type !== "todo" && canViewChanges() ? h("button", { className: "rq-link", title: "Open the session and show its changes in the Git tab of the right panel", onClick: () => viewChanges(item) }, "Git view") : null));
 		}
@@ -2842,6 +2854,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const open = visibleOpen();
 			const i = open.findIndex((x) => x.id === cur.id);
 			if (action === "next" || action === "prev") { e.preventDefault(); const to = open[Math.min(open.length - 1, Math.max(0, i + (action === "next" ? 1 : -1)))]; if (to) selectItem(to.id); return; }
+			if (e.repeat) return; // a held key must not chain onto the card that was just auto-selected: one press, one action (j / k above still repeat)
 			if (state.busy[cur.id]) return;
 			e.preventDefault();
 			if (action === "read") { if (state.snap && state.snap.reading === cur.id) act("/v1/stop", {}, cur.id); else act("/v1/read", { id: cur.id }, cur.id); }
@@ -2897,11 +2910,11 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		}
 
 		/** Pure card helpers the phone page (lib/mobile) reuses by loading this file with a stub React; keep them free of React and of this module's state. */
-		exports.shared = { prStatusLines, resolvedSessionLine, raisedText, resolvedBody, todoSendLabel, handoffFollowable, isAiResolved, isAutoCleared, isAiHandled, aiReportChip, stageOf, detachedNote, triageNote, tierChip, mergedNote, isReopenable, nextAfter, filterItems, similarCount, mdInline, mdBlocks, actionTokens, plainAction, cardTitle, fmtAge, fmtLeft, toggleChoice, buildAnswers, answerText, resolutionText, aiDetail, RESOLVED_BY, RESOLVED_LABELS, resolvedCounts, aiUnseenCount, typeLabel, itemTypeLabel, errorText, pruneSaved, sinceOf, sessionsText, sessionsTitle, tipSentences, detailsOpen, isSendKey, recommended, waitingCount, pausedCount, pausedFacts, heldCount, heldFacts, FILTER_TYPES, filterBarVisible, todoLine, todoCardState, todoSelect, todoTarget, recordText, promotionHint, ruleModeLabel, lessonLine };
+		exports.shared = { prStatusLines, resolvedSessionLine, raisedText, resolvedBody, todoSendLabel, handoffFollowable, isAiResolved, isAutoCleared, isAiHandled, aiReportChip, stageOf, detachedNote, triageNote, tierChip, mergedNote, isReopenable, nextByPriority, filterItems, similarCount, similarIds, sessionIds, mdInline, mdBlocks, actionTokens, plainAction, cardTitle, fmtAge, fmtLeft, toggleChoice, buildAnswers, answerText, resolutionText, aiDetail, RESOLVED_BY, RESOLVED_LABELS, resolvedCounts, aiUnseenCount, typeLabel, itemTypeLabel, errorText, pruneSaved, sinceOf, sessionsText, sessionsTitle, tipSentences, detailsOpen, isSendKey, recommended, waitingCount, pausedCount, pausedFacts, heldCount, heldFacts, FILTER_TYPES, filterBarVisible, todoLine, todoCardState, todoSelect, todoTarget, recordText, promotionHint, ruleModeLabel, lessonLine };
 		exports.inject = inject;
 		exports.apply = apply;
 		exports.HeaderAnchor = HeaderAnchor;
-		exports.__test = { visibleOpen, detachedNote, triageNote, isReopenable, nextAfter, keyAction, filterItems, similarCount, pruneSaved, mdInline, mdBlocks, isSendKey, cardTitle, fmtAge, fmtLeft, baseName, toggleChoice, buildAnswers, answerText, resolutionText, aiDetail, RESOLVED_BY, RESOLVED_LABELS, resolvedCounts, resolvedCountsMemo, aiUnseenCount, typeLabel, CSS, LS, detailsOpen, pruneToggles, set, applySnapshot, setOverlay, state };
+		exports.__test = { visibleOpen, detachedNote, triageNote, isReopenable, nextByPriority, keyAction, filterItems, similarCount, similarIds, sessionIds, pruneSaved, mdInline, mdBlocks, isSendKey, cardTitle, fmtAge, fmtLeft, baseName, toggleChoice, buildAnswers, answerText, resolutionText, aiDetail, RESOLVED_BY, RESOLVED_LABELS, resolvedCounts, resolvedCountsMemo, aiUnseenCount, typeLabel, CSS, LS, detailsOpen, pruneToggles, set, applySnapshot, setOverlay, state };
 		Object.assign(exports.__test, { selectItem, clearFresh, errorText, surveyErrorText, surveyKeyOf,applySnapshot, uiStep, sinceOf, sessionsText, applyUi, setOverlay, state, visibleOpen, newCount, holdNow, releaseHold, uiPeek: () => ({ overlay: state.overlay, uiSeen }) });
 		Object.assign(exports.__test, { stageOf, loadFollowSessions, followLabel, followTitle, followPlaceholder, todoCardState, todoTarget, canConfirm, todoSelect, todoLine, waitingCount, FILTER_TYPES, filterBarVisible, keyRoute, isSubmitKey, todoFormProblem, openControl, loadWorkspaces, ensureWorkspaces, workspacesNote, submitTodo, confirmTodo, cancelTodo, TodoBody, FollowUpBody, Card, TodoForm, setTodoMode });
 		Object.assign(exports.__test, { RESUME_AT_A_TIME, RESUME_SLOT_MS, RESUME_POLL_MS, RESUME_GRACE_MS, resumeProgressText, pollRunning, sleepFor, settledAfter, runResumeAll, resumeOne, pausedCount, isSessionItem, pausedFacts, heldCount, heldFacts, OnHoldBody, HoldButton, DialogHost, PausedBody, startResumeAll, LimitSigninBody, Card, isLimitSigninItem, itemTypeLabel });

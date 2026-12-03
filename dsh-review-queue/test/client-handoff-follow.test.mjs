@@ -88,6 +88,6 @@ test('phone CompletedBody: a Follow handoff button, only when core.handoffFollow
   assert.match(body, /handoffFollowable\(item\)/, 'the shared check')
   assert.match(body, /Follow handoff/)
   assert.match(body, /Open a new session that resumes this handoff \(SPARC\)/)
-  assert.match(body, /act\('\/v1\/follow-handoff', \{ id: item\.id, confirmed: true \}, item\.id\)/, 'posted only from the confirm sheet')
+  assert.match(body, /actGo\('\/v1\/follow-handoff', \{ id: item\.id, confirmed: true \}, item\.id, getCore\(\)\.sessionIds\(/, 'posted only from the confirm sheet')
   assert.match(body, /<div class="row">[\s\S]*Reviewed[\s\S]*Follow handoff[\s\S]*<\/div>/, 'in the action row')
 })
