@@ -11,6 +11,8 @@
   },
   "files": [
     "index.js",
+    "lean-lookup.js",
+    "sparc-lean.cjs",
     "store.js",
     "tier.js",
     "event-log.js",

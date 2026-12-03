@@ -32,6 +32,11 @@ test('every module index.js loads is part of the published files (a top-level mo
   assert.deepEqual(missing, [])
 })
 
+test('the lean sparc script that lean-lookup.js requires (a .cjs the import walk skips) is listed', () => {
+  assert.ok(readFileSync(join(root, 'lean-lookup.js'), 'utf8').includes('sparc-lean.cjs'), 'lean-lookup.js references sparc-lean.cjs')
+  assert.ok(listed.has('sparc-lean.cjs'))
+})
+
 test('todo.js, which service.js imports, is listed', () => {
   assert.ok(closure('service.js').includes('todo.js'), 'service.js reaches todo.js')
   assert.ok(listed.has('todo.js'))
