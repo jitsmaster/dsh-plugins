@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { installContextCap } from '../cap.js'
 import { createSettings } from '../settings.js'
 import { createGroups, deriveGroupName } from '../groups.js'
@@ -222,7 +223,9 @@ test('resume (SPARC): the inlined sparc text is the DSH-lean one plus a do-not-r
   const run = async (config) => {
     const dir = mkdtempSync(join(tmpdir(), 'cap-lean-'))
     writeFileSync(join(dir, 'sparc.md'), body)
-    const h = harness({ dir, config })
+    // Hermetic: the explicit script (the bundled copy) wins the lookup, so the machine's own ~/.claude or env never matters.
+    const bundled = fileURLToPath(new URL('../sparc-lean.cjs', import.meta.url))
+    const h = harness({ dir, config: { sparcLeanScript: bundled, ...config } })
     h.state.title = 'feature'
     return resumeWith(h, '# note\nMode: sparc\n')
   }
@@ -807,6 +810,19 @@ test('several PRs: one note per PR plus one remaining-work note are requested on
   assert.equal(new Set([...p.prs.map(([, path]) => path), p.rest]).size, 4)
   assert.match(h.steered[0].text, /PR 43 handoff note path/)
   assert.match(h.steered[0].text, /PRs 42, 43, 44/)
+})
+
+test('several PRs: the remaining-work note is requested in lean Forward Mode format too', async () => {
+  const h = harness({ autoResumeHandoff: false })
+  await startMultiHandover(h, ['42', '43'])
+  const text = h.steered[0].text
+  assert.match(text, /"## Context Carried Forward"/)
+  assert.match(text, /"## What's Left"/)
+  assert.doesNotMatch(text, /"## Previous Work/)
+  assert.doesNotMatch(text, /"## Key Decisions"/)
+  assert.doesNotMatch(text, /"## Current State"/)
+  assert.match(text, /NO-REMAINING-WORK/)
+  assert.match(text, /\(after merge of PR <n>\)/)
 })
 
 test('several PRs: one "PR <n>" session per PR, one follow-up session for all PRs, source archived once', async () => {

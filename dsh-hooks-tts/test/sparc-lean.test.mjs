@@ -290,7 +290,6 @@ test('loadLean: a candidate byte-identical to the bundled script runs in-process
   assert.equal(r.source, copy)
   assert.equal(r.leanSparc('## A (not in DSH)\nX\n## B\nY'), '## B\nY')
   assert.equal(logs.length, 0)
-  globalThis.__leanHostMarker = undefined
 })
 
 test('loadLean: a differing shared script is not treated as the bundled one', () => {

@@ -33,6 +33,7 @@ const BUNDLED_FILE = fileURLToPath(new URL('./sparc-lean.cjs', import.meta.url))
 const isBundledCopy = (p) => { try { return readFileSync(p).equals(readFileSync(BUNDLED_FILE)) } catch { return false } }
 
 const DEFAULT_TIMEOUT_MS = 5000
+const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 
 // Child program: argv[1] = script, argv[2] = 'probe' | 'run'. Script console output goes to stderr; stdout carries one JSON result.
 const RUNNER = `
@@ -63,7 +64,7 @@ function nodeExe({ env, versions }) {
 }
 
 function runChild(exe, path, mode, input, timeoutMs) {
-  const r = spawnSync(exe, ['-e', RUNNER, path, mode], { input, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, windowsHide: true, env: childEnv() })
+  const r = spawnSync(exe, ['-e', RUNNER, path, mode], { input, encoding: 'utf8', timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true, env: childEnv() })
   if (r.error) throw new Error(r.error.code === 'ETIMEDOUT' ? `timed out after ${timeoutMs} ms` : String(r.error))
   let parsed
   try { parsed = JSON.parse(r.stdout) } catch { throw new Error(`no result (exit ${r.status})`) }
