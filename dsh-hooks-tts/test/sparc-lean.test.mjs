@@ -464,3 +464,13 @@ test('loadLean: a .cjs name that is a symlink to a file with another extension i
   assert.equal(loadLean({ home, env: {}, log: (l) => logs.push(l) }).source, 'bundled')
   assert.ok(logs.some((l) => /not a local \.cjs/.test(l)), logs.join(' | '))
 })
+
+test('loadLean: a script path with a comma or asterisk (list/glob syntax of --allow-fs-read) is skipped with a log line', () => {
+  const { home } = fakeHome()
+  const file = join(home, 'a,b', 'lean.cjs')
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, LINE(0))
+  const logs = []
+  assert.equal(loadLean({ home, env: {}, explicit: file, log: (l) => logs.push(l) }).source, 'bundled')
+  assert.ok(logs.some((l) => /comma or asterisk/.test(l)), logs.join(' | '))
+})

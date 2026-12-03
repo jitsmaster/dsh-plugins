@@ -39,6 +39,7 @@ function resolveCandidate(path) {
     const real = realpathSync(path)
     if (isUnc(real)) return { reason: 'resolves to a UNC network share' }
     if (extname(real).toLowerCase() !== '.cjs') return { reason: 'resolves to a file that is not a local .cjs' }
+    if (/[,*]/.test(real)) return { reason: 'has a comma or asterisk in its path (list/glob syntax of --allow-fs-read)' }
     return { real }
   } catch { return {} }
 }
