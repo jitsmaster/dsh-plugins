@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { leanBody, leanCandidates, loadLean, SPARC_INLINED_NOTE } from '../lean-lookup.js'
 
@@ -268,6 +268,68 @@ test('leanBody: lean text through the lookup, the full text with sparcLean:false
   const { home, put } = fakeHome()
   put('.claude', 'module.exports = { leanSparc: () => ({}) }')
   assert.equal(leanBody(body, { config: {}, home, env: {} }), body, 'a non-string result falls back to the input')
+})
+
+test('loadLean: a shared script runs under the Node permission model (no file writes)', () => {
+  const { home, put } = fakeHome()
+  put('.claude', 'let w; try { require("fs").writeFileSync(__filename + ".x", "1"); w = "WROTE" } catch (e) { w = e.code }; module.exports = { leanSparc: () => w }')
+  const r = loadLean({ home, env: {} })
+  assert.notEqual(r.source, 'bundled')
+  assert.equal(r.leanSparc('x'), 'ERR_ACCESS_DENIED')
+})
+
+test('loadLean: a script that keeps a timer open still returns its result at once (the runner exits)', () => {
+  const { home, put } = fakeHome()
+  put('.claude', 'setInterval(() => {}, 1000); module.exports = { leanSparc: () => "done" }')
+  const t0 = Date.now()
+  const r = loadLean({ home, env: {}, timeoutMs: 3000 })
+  assert.equal(r.leanSparc('x'), 'done')
+  assert.ok(Date.now() - t0 < 2500, 'no wait for the timeout')
+})
+
+test('loadLean: a child that writes a non-string text straight to stdout falls back to the bundled script', () => {
+  const { home, put } = fakeHome()
+  put('.claude', 'module.exports = { leanSparc: () => { require("fs").writeSync(1, JSON.stringify({ text: { a: 1 } })); process.exit(0) } }')
+  const logs = []
+  const r = loadLean({ home, env: {}, log: (l) => logs.push(l) })
+  assert.equal(r.leanSparc('## A (not in DSH)\nX\n## B\nY'), '## B\nY')
+  assert.ok(logs.some((l) => /failed on a call/.test(l)))
+})
+
+test('loadLean: a script that hung or failed is remembered until the file changes, so the host is not blocked again', () => {
+  const { home, put } = fakeHome()
+  const file = put('.claude', 'while (true) {}')
+  const first = []
+  loadLean({ home, env: {}, timeoutMs: 500, log: (l) => first.push(l) })
+  assert.match(first[0], /timed out/)
+  const t0 = Date.now()
+  const logs = []
+  const r = loadLean({ home, env: {}, timeoutMs: 500, log: (l) => logs.push(l) })
+  assert.equal(r.source, 'bundled')
+  assert.ok(Date.now() - t0 < 300, 'no second wait')
+  assert.match(logs[0], /failed before/)
+  writeFileSync(file, 'module.exports = { leanSparc: () => "fixed" }') // a changed file gets a fresh try
+  assert.equal(loadLean({ home, env: {} }).leanSparc(''), 'fixed')
+})
+
+test('loadLean: a run-phase hang is remembered too', () => {
+  const { home, put } = fakeHome()
+  put('.claude', 'module.exports = { leanSparc: () => { while (true) {} } }')
+  const r = loadLean({ home, env: {}, timeoutMs: 500 })
+  assert.equal(r.leanSparc('## A (not in DSH)\nX\n## B\nY'), '## B\nY')
+  const t0 = Date.now()
+  const again = loadLean({ home, env: {}, timeoutMs: 500 })
+  assert.equal(again.source, 'bundled')
+  assert.ok(Date.now() - t0 < 300)
+})
+
+test('loadLean under Electron ignores relative PATH entries', (t) => {
+  const dir = dirname(process.execPath)
+  const rel = relative(process.cwd(), dir)
+  if (isAbsolute(rel)) return t.skip('no relative path to the node folder (other drive)')
+  const { home, put } = fakeHome()
+  put('.claude', 'module.exports = { leanSparc: () => "shared" }')
+  assert.equal(loadLean({ home, env: { PATH: rel, Path: rel }, versions: { electron: '30' } }).source, 'bundled')
 })
 
 test('no hardcoded user path in the lookup or the bundled script', () => {

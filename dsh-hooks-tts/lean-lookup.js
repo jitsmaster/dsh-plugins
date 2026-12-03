@@ -14,7 +14,7 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { extname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -30,7 +30,13 @@ const isUnc = (p) => /^[\\/]{2}/.test(p)
 const isFile = (p) => { try { return statSync(p).isFile() } catch { return false } }
 const BUNDLED_FILE = fileURLToPath(new URL('./sparc-lean.cjs', import.meta.url))
 /** True when the file has exactly the bytes of the bundled script: that code is already trusted, so it runs in-process (no spawn). */
-const isBundledCopy = (p) => { try { return readFileSync(p).equals(readFileSync(BUNDLED_FILE)) } catch { return false } }
+const isBundledCopy = (p) => { try { return statSync(p).size === statSync(BUNDLED_FILE).size && readFileSync(p).equals(readFileSync(BUNDLED_FILE)) } catch { return false } }
+
+/** Scripts that failed (hang, error, stale, wrong shape) are remembered by path + mtime + size, so the host is not blocked again until the file changes. */
+const failed = new Map()
+const stamp = (p) => { try { const s = statSync(p); return `${s.mtimeMs}:${s.size}` } catch { return '' } }
+const remember = (p) => failed.set(p, stamp(p))
+const failedBefore = (p) => failed.get(p) === stamp(p)
 
 const DEFAULT_TIMEOUT_MS = 5000
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
@@ -40,7 +46,7 @@ const RUNNER = `
 const fs = require('fs')
 const out = process.stdout.write.bind(process.stdout)
 process.stdout.write = (...a) => process.stderr.write(...a)
-const send = (o) => out(JSON.stringify(o))
+const send = (o) => out(JSON.stringify(o), () => process.exit(0)) // exit at once: an open timer or socket of the script must not hold the host
 try {
   const mod = require(process.argv[1])
   if (process.argv[2] === 'probe') send({ fn: typeof (mod && mod.leanSparc) === 'function', version: mod && typeof mod.VERSION === 'number' ? mod.VERSION : null })
@@ -58,13 +64,14 @@ function nodeExe({ env, versions }) {
   for (const dir of String(env[key] ?? '').split(windows ? ';' : ':')) {
     if (!dir) continue
     const candidate = join(dir, windows ? 'node.exe' : 'node')
-    if (isFile(candidate)) return candidate
+    if (isAbsolute(dir) && isFile(candidate)) return candidate
   }
   return undefined
 }
 
 function runChild(exe, path, mode, input, timeoutMs) {
-  const r = spawnSync(exe, ['-e', RUNNER, path, mode], { input, encoding: 'utf8', timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true, env: childEnv() })
+  // Node permission model: the script may read itself and stdin, but not write, spawn or use the network. SIGKILL: a trapped SIGTERM must not hang the host.
+  const r = spawnSync(exe, ['--permission', `--allow-fs-read=${path}`, '-e', RUNNER, path, mode], { input, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true, env: childEnv(), cwd: tmpdir() })
   if (r.error) throw new Error(r.error.code === 'ETIMEDOUT' ? `timed out after ${timeoutMs} ms` : String(r.error))
   let parsed
   try { parsed = JSON.parse(r.stdout) } catch { throw new Error(`no result (exit ${r.status})`) }
@@ -90,23 +97,28 @@ export function loadLean({ env, home, explicit, log = () => {}, timeoutMs = DEFA
   for (const path of leanCandidates({ env, home, explicit })) {
     if (!isFile(path)) continue // missing, or a directory (require would run its index.js)
     if (isBundledCopy(path)) return { leanSparc: bundled.leanSparc, source: path }
+    if (failedBefore(path)) { log(`lean script ${path} failed before and is unchanged; skipped`); continue }
     const exe = nodeExe({ env: env ?? process.env, versions })
     if (!exe) { log(`no plain node found for the shared lean script ${path} (host is Electron); used the bundled copy`); break }
     try {
       const probe = runChild(exe, path, 'probe', '', timeoutMs) // a fresh child each time: an edited script applies without a host restart
-      if (!probe.fn) { log(`lean script ${path} does not export leanSparc(); skipped`); continue }
+      if (probe.fn !== true) { log(`lean script ${path} does not export leanSparc(); skipped`); remember(path); continue }
       // A numeric VERSION below the bundled one marks a stale shared copy; no VERSION (a custom override) is accepted.
-      if (typeof probe.version === 'number' && probe.version < bundled.VERSION) { log(`lean script ${path} is older than the bundled copy (VERSION ${probe.version} < ${bundled.VERSION}); skipped`); continue }
+      if (typeof probe.version === 'number' && probe.version < bundled.VERSION) { log(`lean script ${path} is older than the bundled copy (VERSION ${probe.version} < ${bundled.VERSION}); skipped`); remember(path); continue }
       return {
         // A non-string result becomes '' so callers (`leanSparc(body) || body`) fall back to the full text; a failed or hung call uses the bundled script.
         leanSparc: (text) => {
-          try { return runChild(exe, path, 'run', String(text ?? ''), timeoutMs).text }
-          catch (error) { log(`lean script ${path} failed on a call (${error.message}); used the bundled copy`); return bundled.leanSparc(text) }
+          try {
+            const out = runChild(exe, path, 'run', String(text ?? ''), timeoutMs).text
+            if (typeof out !== 'string') throw new Error('result is not a string')
+            return out
+          } catch (error) { remember(path); log(`lean script ${path} failed on a call (${error.message}); used the bundled copy`); return bundled.leanSparc(text) }
         },
         source: path,
       }
     } catch (error) {
       log(`lean script ${path} failed to load: ${error}`)
+      remember(path)
       if (/timed out/.test(String(error))) break // one hang is enough: do not block the host again on the next candidate
     }
   }
