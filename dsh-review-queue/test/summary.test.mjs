@@ -248,6 +248,15 @@ test('the prompt tells the model to write an actionable summary from the positio
   assert.match(system, /recommendation/)
 })
 
+test('the prompt forbids presenting an assumed agreement as the user\'s decision', async () => {
+  const seen = {}
+  await createSummarizer({ llm: fakeLlm({ seen }) }).summarize('Done.')
+  const system = String(seen.req.system)
+  assert.match(system, /never state or imply that the user agreed to, accepted or decided/i)
+  assert.match(system, /unless an earlier message says so explicitly/i)
+  assert.match(system, /ambiguous/i)
+})
+
 test('an actionable summary may carry up to 1800 characters of context; a no-action summary stays at 500', async () => {
   const long = 'Context sentence here. '.repeat(70)
   const yes = await createSummarizer({ llm: fakeLlm({ reply: 'TITLE: Pick prompt\nACTIONABLE: yes\nSUMMARY: ' + long }) }).summarize('Which one?')
