@@ -130,6 +130,7 @@
   "test/capture-done-close.test.mjs",
   "test/capture-auto-answer.test.mjs",
   "test/capture-done-cap.test.mjs",
+  "test/capture-summary-context.test.mjs",
   "test/client-todo-draft.test.mjs",
   "test/client-todo-tune.test.mjs",
   "test/mobile-todo-draft.test.mjs",

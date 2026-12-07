@@ -180,3 +180,32 @@ test('by default a session keeps 20 open done cards, and an invalid doneKeepPerS
   assert.deepEqual(await finishTurns({}, 22), { open: 20, trimmed: 2 })
   for (const bad of [0, -3, 'x']) assert.deepEqual(await finishTurns({ doneKeepPerSession: bad }, 21), { open: 20, trimmed: 1 }, String(bad))
 })
+
+// ---- summaryContextMessages: how many earlier messages the card summary model reads (default 5, 0 = none) ----
+async function summaryInput(config) {
+  const dir = mkdtempSync(join(tmpdir(), 'rq-'))
+  try {
+    const seen = {}
+    const llm = {
+      listProviders: async () => [{ id: 'p' }],
+      listModels: async () => [{ id: 'claude-haiku-x' }],
+      prepareCall: async () => ({ config: {}, stream: async function* (req) { seen.text = req.messages[0].content[0].text; yield { type: 'text-delta', text: 'Did it.' } } }),
+    }
+    const { ctx, handlers } = fakeCtx()
+    ctx.get = (name) => (name === 'llm' ? llm : undefined)
+    apply(ctx, { hub: false, stateDir: dir, ...config })
+    const messages = []
+    for (let i = 1; i <= 5; i++) messages.push({ role: 'user', content: [{ type: 'text', text: 'question ' + i }] }, { role: 'assistant', content: [{ type: 'text', text: 'answer ' + i }] })
+    await handlers['agent/turn-stopping'][0]({ agent: { id: 'a', session: { header: {}, deriveMessages: () => messages } } })
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r))
+    return seen.text ?? ''
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+
+test('summaryContextMessages defaults to 5 earlier messages, sets the count, and 0 or an invalid value behave as documented', async () => {
+  const by = (text) => (text.match(/^(User|Assistant): /gm) ?? []).length
+  assert.equal(by(await summaryInput({})), 5)
+  assert.equal(by(await summaryInput({ summaryContextMessages: 2 })), 2)
+  assert.equal(by(await summaryInput({ summaryContextMessages: 0 })), 0)
+  for (const bad of [-1, 'x', 2.5]) assert.equal(by(await summaryInput({ summaryContextMessages: bad })), 5, String(bad))
+})

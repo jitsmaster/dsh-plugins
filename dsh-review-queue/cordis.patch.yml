@@ -3,7 +3,7 @@
     - id: review-queue
       name: dsh-review-queue
       # All optional (README, Config): hub (false = standalone), hubPort (47615), hubNode, instanceLabel,
-      # stateDir, ttsClient, voice, sparcCommandPath, sparcLean (true), sparcLeanScript (absolute path of a lean.cjs override), dev, pushSubject, questionAutoAnswer (true), questionAutoAnswerLeadSeconds (10), questionWindowSeconds (120), doneKeepPerSession (20).
+      # stateDir, ttsClient, voice, sparcCommandPath, sparcLean (true), sparcLeanScript (absolute path of a lean.cjs override), dev, pushSubject, questionAutoAnswer (true), questionAutoAnswerLeadSeconds (10), questionWindowSeconds (120), doneKeepPerSession (20), summaryContextMessages (5).
       # promptTunePath (~/.claude/skills/prompt-tune/commands/prompt-tune.md; rules of the "+ New todo" Tune prompt button, embedded copy when missing).
       # onHoldCheckMs (600000: how often the tickets of held sessions are read, 0 = never), onHoldStartMs (60000), onHoldCommands (true: typed /onhold and the ONHOLD marker line).
       config: { idleAsk: true, idleResume: false }

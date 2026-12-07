@@ -48,6 +48,31 @@ const textOf = (content) => {
 /** The request that started a finished turn is kept (capped) as context for its title. */
 const MAX_REQUEST = 2000
 
+/** How many chat messages before a finished turn go to the summarizer as context (config summaryContextMessages; 0 = none). */
+export const DEFAULT_SUMMARY_CONTEXT = 5
+/** One earlier message is cut to this many characters (the summarizer caps again). */
+const MAX_HISTORY_MESSAGE = 3000
+
+/**
+ * The last `count` chat messages (what the user typed and what the assistant wrote, oldest first) before the finished turn's request and
+ * final reply, which are named in `skip`. Tool calls and results, injected context (hooks, goal rounds, plugin prompts) and system reminders
+ * are not chat. Walks from the end and stops at `count`, so a long session costs only the messages it reads.
+ */
+function historyOf(messages, end, count) {
+  const out = []
+  for (let i = end - 1; i >= 0 && out.length < count; i--) {
+    const m = messages[i]
+    if (!m || (m.role !== 'user' && m.role !== 'assistant')) continue
+    if (m.role === 'user' && !isHumanMessage(m)) continue
+    let text = textOf(m.content)
+    if (m.role === 'user' && text.includes('<system-reminder>')) text = withoutReminders(text)
+    text = text.trim()
+    if (!text) continue
+    out.unshift({ role: m.role, text: text.length > MAX_HISTORY_MESSAGE ? text.slice(0, 1000) + ' ... ' + text.slice(-(MAX_HISTORY_MESSAGE - 1000)) : text })
+  }
+  return out
+}
+
 /**
  * How long DSH waits for an answer when the model passes no timeout: the ask_user_question row's configured timeout (tool-ask-user
  * Config.timeout, 120 s unless changed). The tool's config is not exposed to other plugins, so this default is only a guess that the
@@ -172,7 +197,8 @@ function answerWindowMs(req, seconds, defaultWindowMs) {
  * keepDone: how many open done cards ('completed') one session keeps (default 20, an invalid value falls back to it); past it the oldest is
  * resolved as 'trimmed' and logged.
  */
-export function installCapture(ctx, { store, summarizer, expireOlder = true, log = () => {}, now = Date.now, autoAnswer = true, autoAnswerLeadMs = DEFAULT_AUTO_ANSWER_LEAD_MS, defaultWindowMs = DEFAULT_ASK_WINDOW_MS, keepDone = DEFAULT_KEEP_DONE, replyGraceMs = DEFAULT_REPLY_GRACE_MS, handoffOf = () => undefined, disposeGraceMs = DEFAULT_DISPOSE_GRACE_MS, controllerOf = () => undefined }) {
+export function installCapture(ctx, { store, summarizer, expireOlder = true, log = () => {}, now = Date.now, autoAnswer = true, autoAnswerLeadMs = DEFAULT_AUTO_ANSWER_LEAD_MS, defaultWindowMs = DEFAULT_ASK_WINDOW_MS, keepDone = DEFAULT_KEEP_DONE, replyGraceMs = DEFAULT_REPLY_GRACE_MS, handoffOf = () => undefined, disposeGraceMs = DEFAULT_DISPOSE_GRACE_MS, controllerOf = () => undefined, summaryContextMessages = DEFAULT_SUMMARY_CONTEXT }) {
+  const contextCount = Number.isInteger(summaryContextMessages) && summaryContextMessages >= 0 ? summaryContextMessages : DEFAULT_SUMMARY_CONTEXT
   const offeredHandoffs = new Set() // 'session|path' of handoff notes already offered on a done card (a mid-session handoff is offered once)
   const keep = Number.isInteger(keepDone) && keepDone > 0 ? keepDone : DEFAULT_KEEP_DONE
   const children = new Set()
@@ -373,10 +399,15 @@ export function installCapture(ctx, { store, summarizer, expireOlder = true, log
   on('agent/turn-stopping', async ({ agent } = {}) => {
     if (!agent || children.has(agent.id)) return
     let request = ''
+    let history = []
     const reply = guard(() => {
       const messages = agent.session.deriveMessages()
-      request = textOf(messages.filter((m) => m.role === 'user').at(-1)?.content).trim().slice(0, MAX_REQUEST)
-      return textOf(messages.filter((m) => m.role === 'assistant').at(-1)?.content).trim()
+      const lastUser = messages.filter((m) => m.role === 'user').at(-1)
+      const lastAssistant = messages.filter((m) => m.role === 'assistant').at(-1)
+      request = textOf(lastUser?.content).trim().slice(0, MAX_REQUEST)
+      const text = textOf(lastAssistant?.content).trim()
+      if (text && contextCount > 0) history = guard(() => historyOf(messages, Math.min(...[lastUser, lastAssistant].filter(Boolean).map((m) => messages.lastIndexOf(m))), contextCount), [])
+      return text
     }, '')
     // One message is enough: the finished turn that follows an archive offer adds no done card next to the open archive card.
     // Only that one turn is silent (per archive card): a session that keeps working after the offer must not hide its later results.
@@ -404,7 +435,7 @@ export function installCapture(ctx, { store, summarizer, expireOlder = true, log
     trimDone(item.sessionId, keep * 2)
     // The card is usable at once with the fallback; the model summary replaces it when it arrives.
     guard(() => store.update(item.id, { summary: fallbackSummary(reply), summarySource: 'fallback' }))
-    void summarizer.summarize(reply, { signal: controller.signal, request }).then((r) => {
+    void summarizer.summarize(reply, { signal: controller.signal, request, history }).then((r) => {
       if (r?.text) guard(() => store.update(item.id, { summary: r.text, summarySource: r.source, ...(r.title ? { title: r.title } : {}) }))
       if (typeof r?.actionable === 'boolean') guard(() => store.update(item.id, { actionable: r.actionable }))
       if (r?.actionable === false) hideNoAction(item.id)
