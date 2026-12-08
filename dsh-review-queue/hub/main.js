@@ -54,7 +54,12 @@ async function shutdown() {
   process.exit(0)
 }
 
-const hub = createHub({ stateDir, port, ...(idleText === undefined ? {} : { idleExitMs: Number(idleText) }), onIdle: () => { void shutdown() }, onShutdown: () => { void shutdown() } })
+/** Whether a process exists: signal 0 only probes. EPERM means it exists but is not ours, so it is alive; only ESRCH (no such process) is dead. */
+const isAlive = (pid) => {
+  try { process.kill(pid, 0); return true } catch (error) { return error?.code !== 'ESRCH' }
+}
+
+const hub = createHub({ stateDir, port, isAlive, ...(idleText === undefined ? {} : { idleExitMs: Number(idleText) }), onIdle: () => { void shutdown() }, onShutdown: () => { void shutdown() } })
 try {
   await hub.start()
 } catch (error) {

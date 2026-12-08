@@ -72,7 +72,7 @@ test('the hub is killed: both apps say so, keep their items and run their own ac
   assert.deepEqual(downA.open.map((i) => i.id).sort(), [a1, p.id, b1].sort(), 'the last known list of the other app is still shown')
   const offline = await A.completed('sa3', 'written while the hub was down')
   const foreign = await B.post('/v1/approve', { id: p.id })
-  assert.deepEqual([foreign.status, foreign.json.error], [409, 'owner-offline'], 'an item of another app is read-only while the hub is down')
+  assert.deepEqual([foreign.status, foreign.json.error], [409, 'hub-unreachable'], 'an item of another app is read-only while the hub is down')
   const own = await A.post('/v1/approve', { id: p.id })
   assert.deepEqual([own.status, own.json], [200, { ok: true }], 'an own item runs locally')
   assert.equal(await p.outcome, 'allowed-once')

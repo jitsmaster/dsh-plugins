@@ -116,6 +116,28 @@ test('failInstance answers what was waiting: owner-offline for a queued command,
   void other
 })
 
+test('forget drops the queue of an instance the hub no longer knows (seq restarts), but never one with queued commands or a long poll', async () => {
+  const { commands } = make()
+  void commands.enqueue('A', { ...approve, wait: false })
+  assert.equal((await commands.poll('A', 0, 0))[0].seq, 1)
+  commands.failInstance('A')
+  commands.forget('A')
+  void commands.enqueue('A', { ...approve, wait: false })
+  assert.equal((await commands.poll('A', 0, 0))[0].seq, 1, 'forgotten: numbering starts again')
+
+  void commands.enqueue('B', { ...approve, wait: false })
+  commands.forget('B')
+  assert.equal((await commands.poll('B', 0, 0))[0].seq, 1, 'a queue that still holds a command is kept')
+  void commands.enqueue('B', { ...approve, wait: false })
+  assert.equal((await commands.poll('B', 0, 0))[0].seq, 1)
+  assert.equal((await commands.poll('B', 1, 0)).length, 1, 'seq went on (2) because B was not forgotten')
+
+  const long = commands.poll('C', 0, 25_000)
+  commands.forget('C')
+  void commands.enqueue('C', { ...approve, wait: false })
+  assert.equal((await long)[0].seq, 1, 'a waiting long poll keeps its queue')
+})
+
 test('failAll (hub shutdown) answers every waiter and wakes the long polls', async () => {
   const { commands } = make()
   const queued = commands.enqueue('A', approve)

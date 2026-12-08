@@ -50,6 +50,8 @@ export const codeOf = (error, strict = false) => {
  * module, so the hub bundle can ask without pulling in the todo service.
  */
 export const isSentFollowUp = (item) => !!item && item.type === 'todo' && item.kind === 'followup' && item.state === 'started' && typeof item.sessionId === 'string' && item.sessionId !== ''
+/** The states of a todo that can be confirmed or cancelled (todo.js and the hub's cancel of a gone owner's todo share it). */
+export const CONFIRMABLE_STATES = ['awaiting-confirm', 'failed']
 /** An open todo that waits for the user's confirm (the state a suggestion may still be written into). */
 export const isAwaitingConfirm = (item) => item?.status === 'open' && item.state === 'awaiting-confirm'
 

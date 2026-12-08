@@ -178,6 +178,34 @@ test('the other items of a gone owner are ended after ORPHAN_KEEP_MS', () => {
   assert.equal(store.get(c).resolution.reason, 'orphan-expired')
 })
 
+test('a gone instance that owns nothing any more is forgotten after ORPHAN_KEEP_MS (a restarted app has a new key, so it is never superseded); one that still owns an item stays', () => {
+  const { clock, store, instances } = make({ orphanKeepMs: 3_600_000 })
+  reg(instances, A, { key: 'k1' })
+  reg(instances, B, { key: 'k2' })
+  const kept = add(store, B, { type: 'completed' })
+  idle(clock, instances, AWAY_MS + GRACE_MS + 1000)
+  assert.deepEqual([state(instances, A), state(instances, B)], ['gone', 'gone'])
+  idle(clock, instances, 3_601_000)
+  assert.equal(instances.get(A), undefined, 'nothing references A: forgotten')
+  assert.equal(instances.byKey('k1'), undefined)
+  assert.ok(instances.get(B), 'B still owns a (resolved) item, so the card can name it')
+  assert.equal(store.get(kept).status, 'resolved')
+  assert.deepEqual(store.getInstances().map((i) => i.id), [B])
+})
+
+test('an instance that was forgotten can register again under the same id and key: it starts clean and online', () => {
+  const { clock, instances } = make({ orphanKeepMs: 3_600_000 })
+  reg(instances, A, { key: 'k1' })
+  idle(clock, instances, AWAY_MS + GRACE_MS + 1000)
+  idle(clock, instances, 3_601_000)
+  assert.equal(instances.get(A), undefined)
+  const r = reg(instances, A, { key: 'k1' })
+  assert.equal(r.ok, true)
+  assert.equal(r.lastOp, 0)
+  assert.equal(state(instances), 'online')
+  assert.equal(instances.byKey('k1').id, A)
+})
+
 test('after a hub start every persisted instance gets GRACE_MS to come back, and cannot poll before it registered again', () => {
   const io = memIo()
   const first = make({ io })

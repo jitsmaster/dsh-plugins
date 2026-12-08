@@ -55,8 +55,8 @@ const packageVersion = () => {
 /** @param {{ stateDir: string, port?: number, now?: () => number, log?: (line: string) => void, roleOf?: (req: any) => string | undefined,
  *   sendPush?: Function, timers?: { setTimeout: Function, clearTimeout: Function }, sleep?: (ms: number) => Promise<void>, hardener?: ReturnType<typeof createHardener>,
  *   idleExitMs?: number, onIdle?: () => void, tickMs?: number, pid?: number, retentionMs?: number, debounceMs?: number, uuid?: () => string,
- *   secret?: string, onShutdown?: (reason: string) => void, protocol?: number, commandTimeoutsMs?: Record<string, number>, awayMs?: number, graceMs?: number, orphanKeepMs?: number, instanceTickMs?: number }} opts */
-export function createHub({ stateDir, port = 0, now = Date.now, log: injectedLog, roleOf, sendPush = realSendPush, timers, sleep, hardener: injectedHardener, idleExitMs = IDLE_EXIT_MS, onIdle, tickMs, pid = process.pid, retentionMs, debounceMs, uuid, secret: injectedSecret, protocol = PROTOCOL, commandTimeoutsMs, awayMs, graceMs, orphanKeepMs, instanceTickMs, onShutdown } = {}) {
+ *   secret?: string, onShutdown?: (reason: string) => void, protocol?: number, commandTimeoutsMs?: Record<string, number>, awayMs?: number, graceMs?: number, orphanKeepMs?: number, instanceTickMs?: number, isAlive?: (pid: number) => boolean }} opts */
+export function createHub({ stateDir, port = 0, now = Date.now, log: injectedLog, roleOf, sendPush = realSendPush, timers, sleep, hardener: injectedHardener, idleExitMs = IDLE_EXIT_MS, onIdle, tickMs, pid = process.pid, retentionMs, debounceMs, uuid, secret: injectedSecret, protocol = PROTOCOL, commandTimeoutsMs, awayMs, graceMs, orphanKeepMs, instanceTickMs, onShutdown, isAlive } = {}) {
   const hubDir = join(stateDir, 'hub')
   const hubJson = join(stateDir, 'hub.json')
   const hubId = randomBytes(8).toString('hex')
@@ -202,7 +202,7 @@ export function createHub({ stateDir, port = 0, now = Date.now, log: injectedLog
       startPhoneSide({ tightenSecret: injectedSecret === undefined })
       notifier = createNotifier({ store, push, now, ...(timers ? { timers } : {}), presence: () => desktopSeenAt, log: (l) => log(l) })
       commands = createCommands({ now, timeoutsMs: commandTimeoutsMs })
-      instances = createInstances({ store, commands, now, log: (l) => log(l), awayMs, graceMs: graceMs ?? config.staleGraceMs, orphanKeepMs, onSessions: () => {
+      instances = createInstances({ store, commands, now, log: (l) => log(l), awayMs, graceMs: graceMs ?? config.staleGraceMs, orphanKeepMs, isAlive, onSessions: () => {
         if (sessionsTimer) return
         sessionsTimer = (timers ?? globalThis).setTimeout(() => { sessionsTimer = undefined; for (const l of [...sessionListeners]) { try { l() } catch { /* ignore */ } } }, SESSIONS_WAKE_MS)
         sessionsTimer.unref?.()

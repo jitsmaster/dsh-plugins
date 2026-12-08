@@ -28,7 +28,7 @@ test('an action goes to the hub with the agent secret, the desktop role and this
 test('every action of the overlay is forwarded under its own name', async (t) => {
   const hub = await startFakeHub(t)
   const p = await startProxy(t, { hub })
-  const names = ['answer', 'late-answer', 'approve', 'deny', 'reviewed', 'archive', 'reply', 'reopen', 'approve-similar', 'todo', 'todo-confirm', 'todo-cancel']
+  const names = ['answer', 'late-answer', 'approve', 'deny', 'reviewed', 'archive', 'reply', 'reopen', 'approve-similar', 'todo', 'todo-confirm', 'todo-cancel', 'discard']
   for (const name of names) assert.equal((await p.post('/v1/' + name, { id: 'x' })).status, 200, name)
   assert.deepEqual(hub.requests.map((r) => r.url), names.map((n) => '/review-queue/v1/' + n))
 })

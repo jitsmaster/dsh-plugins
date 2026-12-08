@@ -77,7 +77,7 @@ test('degraded: the last known items of the other apps follow the own ones, read
   const own = p.own()
   const snap = await p.snap()
   assert.deepEqual(snap.open.map((i) => [i.id, i.position]), [[own.id, 1], [theirs[0].id, 2], [theirs[1].id, 3]])
-  assert.deepEqual(snap.open.slice(1).map((i) => i.ownerState), ['gone', 'gone'])
+  assert.deepEqual(snap.open.slice(1).map((i) => i.ownerState), ['unknown', 'unknown'])
   assert.match(snap.open[2].spoken.headline, /3/, 'the spoken position was recomputed for the merged list')
   assert.deepEqual(snap.resolved.map((i) => i.id), [mirrored.resolved[0].id])
 })
@@ -91,16 +91,27 @@ test('degraded: an own item that is also in the last hub list is shown once, fro
   assert.deepEqual((await q.snap()).open.map((i) => i.id), [own.id, hubItem(1).id])
 })
 
-test('degraded: acting on an item of another app is a 409 owner-offline and nothing runs; the own item still works', async (t) => {
+test('degraded: acting on an item of another app is a 409 hub-unreachable (not owner-offline: that app may be running) and nothing runs; the own item still works', async (t) => {
   const theirs = hubItem(1)
   const p = await startProxy(t, { mode: 'degraded', reason: 'x', mirror: () => hubSnap('E:9', [theirs]) })
   const own = p.own()
   for (const kind of ['approve', 'deny', 'reviewed', 'reply', 'answer']) {
     const res = await p.post('/v1/' + kind, { id: theirs.id, text: 'hi', answers: [{ id: 'q', selected: ['A'] }] })
-    assert.deepEqual([res.status, res.json], [409, { ok: false, error: 'owner-offline' }], kind)
+    assert.deepEqual([res.status, res.json], [409, { ok: false, error: 'hub-unreachable' }], kind)
   }
   assert.deepEqual(p.calls, [])
   assert.equal((await p.post('/v1/reviewed', { id: own.id })).status, 200)
+})
+
+test('degraded: Dismiss (/v1/discard) of another app\'s card is a 409 hub-unreachable, never the local unknown-action 404', async (t) => {
+  const theirs = hubItem(1)
+  const p = await startProxy(t, { mode: 'degraded', reason: 'x', mirror: () => hubSnap('E:9', [theirs]) })
+  const res = await p.post('/v1/discard', { id: theirs.id })
+  assert.deepEqual([res.status, res.json], [409, { ok: false, error: 'hub-unreachable' }])
+  // a card the stale mirror does not hold, and the modes with no hub at all, answer the same: Dismiss is a hub action
+  const unknownCard = await p.post('/v1/discard', { id: 'not-in-the-mirror' })
+  assert.deepEqual([unknownCard.status, unknownCard.json], [409, { ok: false, error: 'hub-unreachable' }])
+  assert.deepEqual(p.calls, [])
 })
 
 test('the mode API: getMode, getReason, setMode, and onModeChange that only fires on a real change and can be removed', async (t) => {

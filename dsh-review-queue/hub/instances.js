@@ -18,6 +18,8 @@ export const GRACE_MS = 120_000
 export const ORPHAN_KEEP_MS = 24 * 3600 * 1000
 
 const ID = /^[A-Za-z0-9]{4,32}$/
+/** The largest pid process.kill accepts (a signed 32-bit integer); a pid outside 1..MAX_PID is not stored. */
+const MAX_PID = 0x7fffffff
 const ENDED = new Set(['question', 'permission'])
 /** Only work that outlives its process can change hands: a question or permission died with the app that held its promise. */
 const ADOPTABLE = new Set(['completed', 'pr-merged', 'archive', 'todo', 'onhold', 'pr-status'])
@@ -35,8 +37,8 @@ const cleanWorkspaces = (v) => (Array.isArray(v) ? v : []).filter((w) => w && ty
   id: w.id, title: typeof w.title === 'string' && w.title ? w.title : w.id, path: typeof w.path === 'string' ? w.path : '', sessionIds: strings(w.sessionIds),
 }))
 
-/** @param {{ store: any, commands: any, now?: () => number, log?: (line: string) => void, awayMs?: number, graceMs?: number, orphanKeepMs?: number }} deps */
-export function createInstances({ store, commands, now = Date.now, log = () => {}, awayMs = AWAY_MS, graceMs = GRACE_MS, orphanKeepMs = ORPHAN_KEEP_MS, onSessions = () => {} }) {
+/** @param {{ store: any, commands: any, now?: () => number, log?: (line: string) => void, awayMs?: number, graceMs?: number, orphanKeepMs?: number, isAlive?: (pid: number) => boolean }} deps */
+export function createInstances({ store, commands, now = Date.now, log = () => {}, awayMs = AWAY_MS, graceMs = GRACE_MS, orphanKeepMs = ORPHAN_KEEP_MS, onSessions = () => {}, isAlive = () => true }) {
   const byId = new Map()
   const keyToId = new Map()
 
@@ -67,14 +69,14 @@ export function createInstances({ store, commands, now = Date.now, log = () => {
     try { onSessions(t) } catch { /* one bad listener must not stop the hub */ }
   }
   const live = (id) => { const i = byId.get(id); return i?.registered && i.state !== 'gone' ? i : undefined }
-  const persist = () => store.setInstances([...byId.values()].map(({ key, id, label, state, lastSeenAt, goneAt }) => ({ key, id, label, state, lastSeenAt, goneAt })))
+  const persist = () => store.setInstances([...byId.values()].map(({ key, id, label, state, lastSeenAt, goneAt, pid }) => ({ key, id, label, state, lastSeenAt, goneAt, pid })))
 
   // A persisted instance is away until it registers again; the hub start is its last sign of life.
   for (const p of store.getInstances()) {
     if (typeof p?.key !== 'string' || typeof p.id !== 'string') continue
     const inst = blank(p.key, p.id)
     const gone = p.state === 'gone'
-    Object.assign(inst, { label: p.label ?? '', state: gone ? 'gone' : 'away', goneAt: gone ? p.goneAt ?? now() : undefined, lastSeenAt: gone ? p.lastSeenAt ?? now() : now(), lastPollAt: now() })
+    Object.assign(inst, { label: p.label ?? '', pid: Number.isInteger(p.pid) ? p.pid : undefined, state: gone ? 'gone' : 'away', goneAt: gone ? p.goneAt ?? now() : undefined, lastSeenAt: gone ? p.lastSeenAt ?? now() : now(), lastPollAt: now() })
     byId.set(inst.id, inst)
     keyToId.set(inst.key, inst.id)
   }
@@ -197,6 +199,24 @@ export function createInstances({ store, commands, now = Date.now, log = () => {
     commands.failInstance(prev.id)
   }
 
+  /**
+   * An app whose process is dead will never come back under that instance id (a restarted app has a new key, since its port changed), so it is gone now, not after
+   * AWAY_MS + GRACE_MS: its cards can be taken over at once. Only an instance that reported a pid is judged; `except` is the one registering right now.
+   */
+  function reapDead(except) {
+    let n = 0
+    for (const inst of [...byId.values()]) {
+      if (inst.id === except || inst.state === 'gone' || inst.pollsOpen > 0 || !Number.isInteger(inst.pid) || inst.pid <= 0) continue // an open long poll is a sign of life that beats the probe (the hub may not see the pid); 0 / negative are no process (kill(0) probes a group)
+      let alive = true
+      try { alive = isAlive(inst.pid) !== false } catch { alive = true }
+      if (alive) continue
+      goneNow(inst, 'owner-gone')
+      log('instance gone (' + inst.id + '): its process ' + inst.pid + ' is not running')
+      n++
+    }
+    return n
+  }
+
   function expireOrphans(inst) {
     for (const item of store.list({ status: 'open' })) if (item.owner === inst.id) endItem(item, 'orphan-expired')
   }
@@ -212,9 +232,10 @@ export function createInstances({ store, commands, now = Date.now, log = () => {
       if (prev && prev.id !== id) replace(prev, id, out)
       const inst = existing ?? byId.get(id) ?? blank(key, id)
       const revived = existing?.state === 'gone' // read before the assign below sets it online: the same process coming back
-      Object.assign(inst, { label: typeof label === 'string' && label ? label.slice(0, 80) : 'DSH', pid, protocol, pluginVersion, state: 'online', registered: true, pollsOpen: 0, lastPollAt: now(), lastSeenAt: now(), goneAt: undefined })
+      Object.assign(inst, { label: typeof label === 'string' && label ? label.slice(0, 80) : 'DSH', pid: Number.isSafeInteger(pid) && pid > 0 && pid <= MAX_PID ? pid : undefined, protocol, pluginVersion, state: 'online', registered: true, pollsOpen: 0, lastPollAt: now(), lastSeenAt: now(), goneAt: undefined })
       byId.set(id, inst)
       keyToId.set(key, id)
+      reapDead(id) // before the sync: the cards of a dead app are adoptable by the session this app reports
       if (sync && typeof sync === 'object') processSync(inst, sync, out, revived)
       inst.sessions = cleanSessions(sessions) // a re-register without numbers (an old agent) forgets the old ones
       persist()
@@ -264,16 +285,17 @@ export function createInstances({ store, commands, now = Date.now, log = () => {
       return best?.queueOrder
     },
 
-    /** Every 10 s: away, gone (settle), expired orphans, forgotten superseded instances. */
+    /** Every 10 s: away, gone (settle), expired orphans, forgotten gone instances that own nothing. */
     tick() {
       const t = now()
-      let changed = false
+      let changed = reapDead() > 0
       for (const inst of [...byId.values()]) {
         if (inst.state === 'online' && inst.pollsOpen === 0 && t - inst.lastPollAt > awayMs) { inst.state = 'away'; changed = true }
         if (inst.state === 'away' && inst.pollsOpen === 0 && t - inst.lastSeenAt > graceMs) { goneNow(inst, 'owner-gone'); changed = true; log('instance gone (' + inst.id + ')') }
         if (inst.state !== 'gone' || inst.goneAt === undefined || t - inst.goneAt < orphanKeepMs) continue
         expireOrphans(inst)
-        if (inst.supersededBy && !store.list().some((i) => i.owner === inst.id)) { byId.delete(inst.id); changed = true }
+        // Forgotten once nothing names it: a superseded instance, and an app that was restarted (new key, so never superseded) or closed.
+        if (store.count((i) => i.owner === inst.id) === 0) { byId.delete(inst.id); commands.forget?.(inst.id); if (keyToId.get(inst.key) === inst.id) keyToId.delete(inst.key); changed = true }
       }
       if (changed) { persist(); notifySessions() }
     },
@@ -330,5 +352,6 @@ export function createInstances({ store, commands, now = Date.now, log = () => {
     live,
     short,
   }
+  if (reapDead() > 0) persist() // a persisted instance whose process died while the hub was down
   return instances
 }

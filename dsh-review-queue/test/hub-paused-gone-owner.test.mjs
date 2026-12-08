@@ -15,7 +15,7 @@ async function goneOwnerHub(t) {
   const ctx = await startHub(t)
   const a = agentOf(ctx.port)
   await a.register({ sync: sync() })
-  await a.send(paused(a, 1), paused(a, 2), a.add(3, { sessionId: 'sd' }))
+  await a.send(paused(a, 1), paused(a, 2), a.add(3, { sessionId: 'sd' }), a.add(9, { type: 'question', sessionId: 'sq9', payload: { questions: [] } }))
   ctx.clock.advance(AWAY_MS + GRACE_MS + 1000)
   ctx.hub.instances.tick()
   assert.equal(ctx.hub.instances.get(a.id).state, 'gone')
@@ -76,9 +76,9 @@ test('with no app online a paused item of a gone owner is still owner-offline', 
   assert.deepEqual(res.json, { ok: false, error: 'owner-offline' })
 })
 
-test('only paused items change hands this way: archive of a done item of a gone owner is still owner-offline', async (t) => {
-  const { port, a } = await goneOwnerHub(t)
-  const res = await act(port, 'archive', { id: a.itemId(3) })
+test('only work that outlives its process changes hands this way: answering a question of a gone owner is still owner-offline', async (t) => {
+  const { a, port } = await goneOwnerHub(t)
+  const res = await act(port, 'answer', { id: a.itemId(9), answers: [] })
   assert.deepEqual(res.json, { ok: false, error: 'owner-offline' })
 })
 

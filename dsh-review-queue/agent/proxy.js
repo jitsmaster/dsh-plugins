@@ -18,7 +18,7 @@ import { surveyKeyOf } from '../tip-survey.js'
 
 const MODES = ['starting', 'hub', 'standalone', 'degraded']
 const LOCAL_ROUTES = new Set(['/v1/read', '/v1/read-tip', '/v1/tip-next', '/v1/tip-current', '/v1/tip-peek', '/v1/tip-deeper', '/v1/tip-todo', '/v1/tip-survey', '/v1/stop', '/v1/ui', '/v1/focus'])
-const HUB_ACTIONS = new Set(['/v1/answer', '/v1/late-answer', '/v1/approve', '/v1/deny', '/v1/reviewed', '/v1/archive', '/v1/archive-session', '/v1/follow-handoff', '/v1/paused-resume', '/v1/paused-dismiss', '/v1/hold', '/v1/hold-release', '/v1/hold-continue', '/v1/reply', '/v1/reopen', '/v1/approve-similar', '/v1/todo', '/v1/todo-confirm', '/v1/todo-cancel', '/v1/thread', '/v1/post', '/v1/dictation-clean'])
+const HUB_ACTIONS = new Set(['/v1/answer', '/v1/late-answer', '/v1/approve', '/v1/deny', '/v1/reviewed', '/v1/archive', '/v1/archive-session', '/v1/follow-handoff', '/v1/paused-resume', '/v1/paused-dismiss', '/v1/hold', '/v1/hold-release', '/v1/hold-continue', '/v1/reply', '/v1/reopen', '/v1/approve-similar', '/v1/todo', '/v1/todo-confirm', '/v1/todo-cancel', '/v1/discard', '/v1/thread', '/v1/post', '/v1/dictation-clean'])
 /** Actions that name a workspace the hub must already know (the hub answers unknown-workspace otherwise). */
 const SYNC_FIRST = new Set(['/v1/todo', '/v1/todo-confirm'])
 /** A hub that answers one of these is as good as gone for this request (wrong secret, newer hub, shutting down). */
@@ -141,7 +141,7 @@ export function createProxy({ queue, serve, hubUrl, secret, instanceId, mirror =
     const eff = effective()
     if (eff === 'starting') return own
     const foreign = eff === 'degraded' ? foreignOf(own) : { open: [], resolved: [] }
-    const gone = (i) => ({ ...i, ownerState: 'gone' })
+    const gone = (i) => ({ ...i, ownerState: 'unknown' }) // the hub is down: whether that app runs is not known, so it is not called gone
     const open = [...own.open, ...foreign.open.map((i, n) => { const position = own.open.length + n + 1; return { ...gone(i), position, spoken: spokenFor(i, position) } })]
     return { ...own, snapshotId: own.snapshotId + '~' + modeSeq + (foreign.snap?.snapshotId ? '~' + foreign.snap.snapshotId : ''), open, resolved: [...own.resolved, ...foreign.resolved.map(gone)], notice: noticeFor(eff, reason) }
   }
@@ -152,7 +152,8 @@ export function createProxy({ queue, serve, hubUrl, secret, instanceId, mirror =
     return Object.assign(Readable.from([bytes]), { headers: { ...req.headers, 'content-type': 'application/json', 'content-length': String(bytes.length) }, method: req.method, url: req.url })
   }
   async function localAction(req, res, value) {
-    if (value.id !== undefined && (effective() === 'degraded') && foreignIds().has(String(value.id))) return outcome(res, { ok: false, error: 'owner-offline' })
+    if (req.url?.split('?')[0] === '/v1/discard') return outcome(res, { ok: false, error: 'hub-unreachable' }) // Dismiss is a hub action: with no hub there is nothing to dismiss it with
+    if (value.id !== undefined && (effective() === 'degraded') && foreignIds().has(String(value.id))) return outcome(res, { ok: false, error: 'hub-unreachable' }) // the hub is down, so the owner's state is unknown: it may be running
     return serve(replayed(req, value), res)
   }
 

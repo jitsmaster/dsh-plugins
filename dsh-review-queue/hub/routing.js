@@ -10,20 +10,26 @@
  * refused here (no-session, not-a-session) before anything is sent: the coordinator, which does not hold the item, could not tell. The same two are refused to a
  * phone for a follow-up todo that was already sent (it has a session, but a phone gets no chat view of it); the desktop still reaches it.
  * A todo with body.followUp is a follow-up for an existing session of any app (hub/follow-up.js).
- * A paused item whose owner is GONE (the app that scanned it was stopped or restarted, so its instance key changed) is handled like an ownerless one for
- * paused-resume / paused-dismiss: the coordinator takes it and runs the action; on a refusal the item goes back to its previous owner. An owner that is only
- * away is not robbed (owner-away), and with no app online it stays owner-offline.
+ * An item whose owner is GONE (the app was stopped or restarted, so its instance key changed) is handled like an ownerless one for what outlives its process:
+ * paused-resume / paused-dismiss, hold-continue, and reply / archive / hold / follow-handoff / archive-session on a done, merged-PR or archive card: the coordinator
+ * takes it and runs the action; on a refusal the item goes back to its previous owner. Release of a held card, Cancel of a todo and discard (Dismiss, desktop only)
+ * are settled by the hub itself. Questions and permissions of a gone owner are not taken (their request died). An owner that is only away is not robbed
+ * (owner-away), and with no app online it stays owner-offline.
  */
 import { riskOf } from '../risk.js'
 import { postKeyOf } from '../post-key.js'
 import { createHubFollowUps } from './follow-up.js'
-import { LANG_TAG, MAX_DICTATION, checkLinkOptions, isSentFollowUp, stripLinkOptions } from '../follow-up-shared.js'
+import { CONFIRMABLE_STATES, LANG_TAG, MAX_DICTATION, checkLinkOptions, isSentFollowUp, stripLinkOptions } from '../follow-up-shared.js'
 
 const HUB_LOCAL = ['reviewed', 'reopen']
 const PAUSED_ACTIONS = ['paused-resume', 'paused-dismiss']
 /** Value: the item must still be open (an expired question can still be answered late, any session can be opened, the chat of a finished item can be read and continued). */
 const OWNER_ACTIONS = { answer: true, approve: true, 'approve-similar': true, deny: true, reply: true, archive: true, 'paused-resume': true, 'paused-dismiss': true, hold: true, 'hold-release': true, 'hold-continue': true, 'todo-confirm': true, 'todo-cancel': true, 'late-answer': false, 'archive-session': false, 'follow-handoff': true, 'open-session': false, thread: false, post: false }
-export const ACTION_KINDS = [...HUB_LOCAL, 'todo', 'todo-link', 'dictation-clean', ...Object.keys(OWNER_ACTIONS)]
+/** "Dismiss" of a card whose app is gone (desktop only): settled by the hub, so a stale card can always be cleared. */
+export const ACTION_KINDS = [...HUB_LOCAL, 'discard', 'todo', 'todo-link', 'dictation-clean', ...Object.keys(OWNER_ACTIONS)]
+/** Actions on a done / merged-PR / archive-offer card of a GONE app that any online app can run (it takes the card first, like a paused one): the work outlives its process. */
+const TAKEOVER_KINDS = ['reply', 'archive', 'hold', 'follow-handoff', 'archive-session']
+const TAKEOVER_TYPES = ['completed', 'pr-merged', 'archive']
 
 const risksOf = (item) => (item.type === 'permission' ? riskOf({ toolName: item.payload?.toolName, detail: item.payload?.detail ?? item.payload?.summary, path: item.payload?.path, workspace: item.workspace }) : [])
 const text = (v) => (v === undefined || v === null || v === '' ? undefined : String(v))
@@ -81,17 +87,36 @@ export function createRouting({ store, queue, instances, commands, log = () => {
     return candidates.length === 1 ? { inst: candidates[0], workspaceId: local } : undefined
   }
 
-  /** The coordinator takes an ownerless open item (it is handed a copy first, commands of one app run in order), runs the action and keeps it on success. */
-  /** A paused card whose owner is gone: nobody can run resume / dismiss there, any online app can (it has the session log on the same machine). */
+  /** True when the owner of the item is gone (or unknown, or there is none). */
   const ownerGone = (item) => (instances.get(item.owner)?.state ?? 'gone') === 'gone'
-  /** A held card whose owner is gone: Continue is run by the coordinator (it adopts the item, like a paused one); Release is settled by the hub itself (releaseOrphanHold). */
-  const goneOwnedPaused = (kind, item) => ownerGone(item) && ((item.type === 'paused' && PAUSED_ACTIONS.includes(kind)) || (item.type === 'onhold' && kind === 'hold-continue'))
+  /**
+   * An action any online app can run on a card whose owner is gone, because the work outlives its process: resume / dismiss of a paused card, Continue of a held card
+   * (Release is settled by the hub itself, releaseOrphanHold), and TAKEOVER_KINDS on a done / merged-PR / archive card. The coordinator is handed the item first (actOnOrphan).
+   */
+  const goneOwnedTakeover = (kind, item) => ownerGone(item) && ((item.type === 'paused' && PAUSED_ACTIONS.includes(kind)) || (item.type === 'onhold' && kind === 'hold-continue') || (TAKEOVER_KINDS.includes(kind) && TAKEOVER_TYPES.includes(item.type)))
+
+  /** Dismiss: only a card whose app is gone (or that never had one); a card of a running app (online, or only away) is refused so its work is never thrown away. */
+  function discard(id) {
+    const item = store.get(id)
+    if (!item) return { ok: false, error: 'not-found' }
+    if (item.status !== 'open') return { ok: false, error: 'not-open' }
+    if (!ownerGone(item)) return { ok: false, error: 'owner-running' }
+    return store.resolve(id, { kind: 'dismissed', by: 'card' }) ? { ok: true } : { ok: false, error: 'not-open' }
+  }
 
   /** Release of a held card whose app is gone: nothing to run there, so the hub takes the session off hold itself (resolved as released, shown under Resolved). */
   function releaseOrphanHold(item) {
     return store.resolve(item.id, { kind: 'released', by: 'card' }) ? { ok: true } : { ok: false, error: 'not-open' }
   }
 
+  /** Cancel of a todo whose app is gone: nothing to run there (and a todo has no session another app could take), so the hub cancels it itself, as todos.cancel does (only a todo that waits for a confirm or failed). */
+  function cancelOrphanTodo(item) {
+    if (!CONFIRMABLE_STATES.includes(item.state)) return { ok: false, error: 'not-confirmable' }
+    store.update(item.id, { state: 'cancelled', suggesting: false, imageIds: undefined, ...(item.kind === 'followup' ? { candidates: undefined } : {}) })
+    return store.resolve(item.id, { kind: 'cancelled', by: 'card' }) ? { ok: true } : { ok: false, error: 'not-open' }
+  }
+
+  /** The coordinator takes an ownerless open item (it is handed a copy first, commands of one app run in order), runs the action and keeps it on success. */
   async function actOnOrphan(kind, item, body, via, caller) {
     // A post resolves only a done item (as replied), so only that one is worth taking: any other type would be adopted without anything to show for it.
     if (kind === 'post' && item.type !== 'completed') return { ok: false, error: 'session-unavailable' }
@@ -192,6 +217,7 @@ export function createRouting({ store, queue, instances, commands, log = () => {
       }
       const id = String(body.id)
       if (HUB_LOCAL.includes(kind)) return hubLocal(kind, id)
+      if (kind === 'discard') return role === 'device' ? { ok: false, error: 'desktop-only' } : discard(id)
       const item = store.get(id)
       if (!item) return { ok: false, error: 'not-found' }
       // A todo has no session of its own yet, whatever its sessionId says. A follow-up that was SENT has (the session it went to), but only the desktop may read or post into it: a phone may ask for a message to any session of any app, and gets no window into it.
@@ -201,7 +227,8 @@ export function createRouting({ store, queue, instances, commands, log = () => {
       const refused = guard(kind, item, body, via)
       if (refused) return refused
       if (kind === 'hold-release' && item.type === 'onhold' && ownerGone(item)) return releaseOrphanHold(item)
-      if (item.status === 'open' && (item.owner === undefined || goneOwnedPaused(kind, item))) return actOnOrphan(kind, item, body, via, caller)
+      if (kind === 'todo-cancel' && item.type === 'todo' && item.owner !== undefined && ownerGone(item)) return cancelOrphanTodo(item)
+      if (item.status === 'open' && (item.owner === undefined || goneOwnedTakeover(kind, item))) return actOnOrphan(kind, item, body, via, caller)
       return runOwned(kind, item, body, via)
     },
   }

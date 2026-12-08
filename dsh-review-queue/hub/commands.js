@@ -95,6 +95,12 @@ export function createCommands({ now = Date.now, timers = globalThis, timeoutsMs
       queueOf(instanceId).list = []
     },
 
+    /** The hub forgot this instance: drop its (empty, unwatched) queue so restarted apps do not leave an entry each. A queue holding a command or a long poll stays. */
+    forget(instanceId) {
+      const q = queues.get(instanceId)
+      if (q && q.list.length === 0 && q.wakers.size === 0) queues.delete(instanceId)
+    },
+
     /** Hub shutdown: answer everything and wake every long poll. */
     failAll() {
       for (const entry of [...waiting.values()]) finish(entry, { ok: false, error: entry.delivered ? 'unknown-outcome' : 'shutting-down' })

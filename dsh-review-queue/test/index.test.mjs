@@ -69,7 +69,7 @@ test('the dev route is off by default and, when enabled, creates a real question
     const off = fakeCtx()
     apply(off.ctx, { hub: false, stateDir: dir })
     const post = (route, body) => new Promise((resolve) => {
-      const res = { statusCode: 0, head(code) { this.statusCode = code }, writeHead(code) { this.statusCode = code }, end(text) { resolve({ status: this.statusCode, text }) } }
+      const res = { statusCode: 0, once() {}, head(code) { this.statusCode = code }, writeHead(code) { this.statusCode = code }, end(text) { resolve({ status: this.statusCode, text }) } }
       const req = Object.assign(require_stream(JSON.stringify(body)), { url: '/review-queue/v1/dev/ask', method: 'POST', headers: { 'content-type': 'application/json' } })
       route.handler(req, res)
     })

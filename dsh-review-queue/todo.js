@@ -16,7 +16,7 @@ import { SPARC_INLINED_NOTE } from './lean-lookup.js'
 import { NOTE_NO_FIT, NOTE_UNUSABLE, createModelRun, noteOf } from './summary.js'
 import { ticketTitleFor } from './ado-ticket.js'
 import { createFollowUps, suggestSessionByRef } from './todo-follow-up.js'
-import { MAX_QUERY, MAX_TODO, PROMPT_TIMEOUT_MS, checkLinkOptions, isAwaitingConfirm } from './follow-up-shared.js'
+import { CONFIRMABLE_STATES, MAX_QUERY, MAX_TODO, PROMPT_TIMEOUT_MS, checkLinkOptions, isAwaitingConfirm } from './follow-up-shared.js'
 
 export { suggestSessionByRef }
 
@@ -30,7 +30,7 @@ const HISTORY_TEXT_CHARS = 120
 const MAX_TITLE = 60
 const MAX_WORKSPACES = 40
 const MAX_RECENT = 3
-const CONFIRMABLE = new Set(['awaiting-confirm', 'failed'])
+const CONFIRMABLE = new Set(CONFIRMABLE_STATES)
 
 const folderOf = (path) => (typeof path === 'string' ? path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() : '') || ''
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
