@@ -119,5 +119,5 @@ test('source: ItemView shows the raised time and the read-only body for a resolv
   const src = viewsSource.slice(a, b)
   assert.match(src, /ResolvedItemBody/)
   assert.match(src, /<\$\{ItemInfo\} item=\$\{item\} resolved=\$\{!!resolved\} \/>/, 'the header lines come from ItemInfo')
-  assert.match(src, /open \? html`<\$\{Body\} item=\$\{item\} \/>`/, 'a waiting item still gets its interactive Body')
+  assert.match(src, /open \? html`<\$\{Body\}( key=\$\{item\.id\})? item=\$\{item\} \/>`/, 'a waiting item still gets its interactive Body (keyed by item id so a card change remounts it)')
 })
