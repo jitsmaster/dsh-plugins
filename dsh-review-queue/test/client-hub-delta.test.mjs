@@ -70,7 +70,7 @@ test('an item whose session is not available in this app has its own words, apar
 
 test('the hub errors have their own words', () => {
   const { T } = load()
-  assert.equal(T.errorText(409, { ok: false, error: 'owner-offline' }), 'That app is not running, so this cannot be sent.')
+  assert.match(T.errorText(409, { ok: false, error: 'owner-offline' }), /^The DSH app that owns this is not running/)
   assert.match(T.errorText(409, { ok: false, error: 'owner-away' }), /^That app is not answering/)
   assert.match(T.errorText(504, { ok: false, error: 'owner-timeout' }), /^That app did not answer in time/)
   assert.equal(T.errorText(504, { ok: false, error: 'unknown-outcome' }), 'Sent, but no confirmation: refresh to check.')
