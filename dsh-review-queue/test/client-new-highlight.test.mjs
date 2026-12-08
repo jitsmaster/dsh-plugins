@@ -45,9 +45,9 @@ test('selectItem(null) and an unmarked id leave the marks alone', () => {
   assert.equal(T.state.selected, null)
 })
 
-test('the new-row background is a valid color-mix, not a hex suffix', () => {
+test('the selected-row background is a valid color-mix, not a hex suffix', () => {
   const T = setup()
-  assert.match(T.CSS, /\.rq-row-i\.new\{background:color-mix\(/)
+  assert.match(T.CSS, /\.rq-row-i\[aria-selected=true\]\{background:color-mix\(/)
 })
 
 test('the implicitly selected item (nothing chosen) is never left marked new', () => {
@@ -80,12 +80,15 @@ test("an item that briefly leaves the open list and returns is not new again", (
   assert.deepEqual(Object.keys(T.state.fresh), [])
 })
 
-test('the selected row uses the sidebar selected fill (hover token, no accent), and new rows use a different color (success green)', () => {
+test('the selected row is clearly marked (accent fill, border and bar), and new rows only get a small green dot, never a fill or bar', () => {
   const T = setup()
   const sel = /\.rq-row-i\.sel,\.rq-row-i\[aria-selected=true\]\{([^}]*)\}/.exec(T.CSS)[1]
   const neu = /\.rq-row-i\.new\{([^}]*)\}/.exec(T.CSS)[1]
-  assert.match(sel, /background:var\(--rq-hover\)/)
-  assert.doesNotMatch(sel, /accent/)
-  assert.match(neu, /--rq-ok/)
-  assert.doesNotMatch(neu, /--rq-accent/)
+  const dot = /\.rq-row-i\.new::after\{([^}]*)\}/.exec(T.CSS)[1]
+  assert.match(sel, /background:color-mix\(in srgb,var\(--rq-accent\)/)
+  assert.match(sel, /border-color:var\(--rq-accent\)/)
+  assert.match(sel, /box-shadow:inset 3px 0 0 var\(--rq-accent\)/)
+  assert.doesNotMatch(neu, /background|box-shadow|--rq-accent/)
+  assert.match(dot, /border-radius:50%/)
+  assert.match(dot, /background:var\(--rq-ok/)
 })
