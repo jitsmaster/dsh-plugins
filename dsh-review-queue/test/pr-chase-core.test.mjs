@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { classify, statusText, nextStep, eligible, decorate, summaryLine, safeName } from '../pr-chase.js'
+import { classify, statusText, nextStep, eligible, decorate, summaryLine, safeName, isEmail } from '../pr-chase.js'
 
 const rev = (name, vote, email = name.toLowerCase().replace(/\W/g, '.') + '@ingeniux.com') => ({ name, email, vote, required: true })
 const row = (over = {}) => ({
@@ -53,6 +53,7 @@ test('hostile names are cut and stripped; titles never enter a sentence', () => 
   assert.ok(!d.status.includes('IGNORE') && !d.next.includes('IGNORE'))
   assert.ok(safeName('a\u0000b').length <= 60 && !/[\u0000-\u001f]/.test(safeName('a\u0000b')))
   assert.ok(safeName('x'.repeat(200)).length <= 60)
+  assert.ok(isEmail('a.b@c.com') && !isEmail('-x@b.com'))
 })
 
 test('decorate keeps the row and adds class, status, next, actions', () => {

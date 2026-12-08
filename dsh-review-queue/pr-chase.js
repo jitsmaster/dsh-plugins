@@ -1,6 +1,6 @@
 /** Pure rules of the PR chase tab: which class a scanned PR is, what to say about it, which actions fit. No I/O. */
 const APPROVED = 10
-const EMAIL = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,120}\.[A-Za-z]{2,24}$/
+const EMAIL = /^[A-Za-z0-9][A-Za-z0-9._%+-]{0,63}@[A-Za-z0-9.-]{1,120}\.[A-Za-z]{2,24}$/
 export const isEmail = (s) => typeof s === 'string' && EMAIL.test(s)
 export const safeName = (s) => String(s ?? '').replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'reviewer'
 

@@ -82,6 +82,7 @@
     "titles.js",
     "pr-status.js",
     "pr-chase.js",
+    "pr-chase-run.js",
     "todo-follow-up.js",
     "hub",
     "agent",
