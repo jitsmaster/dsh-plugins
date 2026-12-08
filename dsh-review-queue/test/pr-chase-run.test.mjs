@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createPrChase } from '../pr-chase-run.js'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createPrChase, defaultRun } from '../pr-chase-run.js'
 
 const rev = (name, vote, email) => ({ name, email: email ?? name.toLowerCase().replace(/\W/g, '.') + '@ingeniux.com', vote, required: true })
 const base = (id, over = {}) => ({ id, repo: 'CTnP-QA', repoId: 'r', title: 't', sourceBranch: 'task/1-x', mergeStatus: 'succeeded', autoComplete: false, isDraft: false, reviewers: [rev('Laska Fitzhugh', 10)], ciRounds: 1, newestBuild: null, buildPolicy: null, blockingFailing: [], activeThreads: 0, stuck: null, ...over })
@@ -126,4 +128,41 @@ test('logs carry kind, id and result only', async () => {
   const p = createPrChase({ run: async (sc, a, o) => (sc.endsWith('scan.ps1') ? { code: 0, stdout: JSON.stringify([base(1)]) } : { code: 0, stdout: JSON.stringify({ id: 1, status: 'completed', mergeCommit: 'c', mergeStatus: 'succeeded' }) }), env: { AZURE_DEVOPS_EXT_PAT: 'secret-pat' }, scriptsDir: 'S', log: (l) => lines.push(l) })
   await p.act([{ prId: 1, kind: 'merge' }]); void s
   assert.ok(lines.length && lines.every((l) => !l.includes('secret-pat') && /pr-chase/.test(l)))
+})
+
+test('defaultRun: a child that dies at once with a 2 MB input resolves a nonzero code and never throws', async () => {
+  const errors = []; const on = (e) => errors.push(e); process.on('uncaughtException', on)
+  try {
+    const r = await defaultRun(join(tmpdir(), 'rq-no-such-script-' + process.pid + '.ps1'), [], { input: 'x'.repeat(2 * 1024 * 1024), timeoutMs: 30_000 })
+    await new Promise((res) => setTimeout(res, 100))
+    assert.notEqual(r.code, 0); assert.equal(typeof r.stdout, 'string'); assert.deepEqual(errors, []) // pwsh itself prints its usage to stdout for a missing script, so the text is not asserted
+  } finally { process.off('uncaughtException', on) }
+})
+test('scan and act never reject: a malformed row gives scan-failed', async () => {
+  const s = setup({ rows: [base(1, { reviewers: [null] })] })
+  assert.deepEqual(await s.p.scan(), { ok: false, error: 'scan-failed' })
+  assert.deepEqual(await s.p.act([{ prId: 1, kind: 'merge' }]), { ok: false, error: 'scan-failed' })
+  const lg = createPrChase({ run: async () => ({ code: 0, stdout: JSON.stringify([base(1)]) }), env: { AZURE_DEVOPS_EXT_PAT: 'x' }, scriptsDir: 'S', log: () => { throw new Error('boom') } })
+  assert.equal((await lg.scan()).ok, true, 'a throwing log on the success path is harmless')
+  const bad = createPrChase({ run: async () => ({ code: 1, stdout: '' }), env: { AZURE_DEVOPS_EXT_PAT: 'x' }, scriptsDir: 'S', log: () => { throw new Error('boom') } })
+  assert.deepEqual(await bad.scan(), { ok: false, error: 'scan-failed' }, 'a throwing log never turns into a rejection')
+})
+test('act: a repeated (prId, kind, reviewer) runs once and is returned once', async () => {
+  const s = setup({ rows: [base(1), base(2)] })
+  const r = await s.p.act([{ prId: 1, kind: 'merge' }, { prId: 1, kind: 'merge' }, { prId: 2, kind: 'merge' }])
+  assert.equal(s.calls.filter((c) => c.script === 'complete.ps1').length, 2)
+  assert.deepEqual(r.results.map((x) => [x.prId, x.kind]), [[1, 'merge'], [2, 'merge']])
+  const one = await setup({ rows: [base(1)] }).p.act([{ prId: 1, kind: 'merge' }, { prId: 1, kind: 'merge' }])
+  assert.equal(one.results.length, 1)
+})
+test('act: the same PR with two different reviewers is two actions', async () => {
+  const rows = [base(1, { reviewers: [rev('Laska Fitzhugh', 0), rev('Bo Li', 0)] })]
+  const s = setup({ rows })
+  const r = await s.p.act([{ prId: 1, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }, { prId: 1, kind: 'dm', reviewer: 'bo.li@ingeniux.com' }])
+  assert.deepEqual(r.results.map((x) => x.reviewer), ['laska.fitzhugh@ingeniux.com', 'bo.li@ingeniux.com'])
+})
+test('act: results echo reviewer for a dm only', async () => {
+  const s = setup({ rows: [base(1), base(2, { reviewers: [rev('Laska Fitzhugh', 0)] })] })
+  const r = await s.p.act([{ prId: 1, kind: 'merge', reviewer: 'bogus' }, { prId: 2, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }])
+  assert.ok(!('reviewer' in r.results[0])); assert.equal(r.results[1].reviewer, 'laska.fitzhugh@ingeniux.com')
 })

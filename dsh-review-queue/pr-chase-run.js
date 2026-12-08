@@ -15,6 +15,7 @@ export function defaultRun(script, args, { env = process.env, timeoutMs = 90_000
     const child = execFile('pwsh', ['-NoProfile', '-File', script, ...args], { env, timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }, (error, stdout) => {
       resolve({ code: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stdout: String(stdout ?? '') })
     })
+    child.stdin?.on('error', () => {}) // a child that dies first must not crash the host with EPIPE/EOF
     if (input !== undefined) child.stdin?.end(input, 'utf8'); else child.stdin?.end()
   })
 }
@@ -25,7 +26,7 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
   let flight
   let acting = false
 
-  async function doScan() {
+  async function scanBody() {
     if (!env?.AZURE_DEVOPS_EXT_PAT) return { ok: false, error: 'no-pat' }
     let res
     try { res = await run(script('scan.ps1'), ['-StuckMinutes', String(Math.max(1, Math.floor(stuckMinutes)))], { env, timeoutMs: scanTimeoutMs }) } catch { return { ok: false, error: 'scan-failed' } }
@@ -36,6 +37,8 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
     const clean = rows.filter((r) => r && isPrId(r.id) && REPO.test(String(r.repo ?? ''))).map(decorate).sort((a, b) => b.id - a.id)
     return { ok: true, scannedAt: now(), rows: clean }
   }
+  // Whatever goes wrong inside (a malformed row, decorate, log) is a scan-failed: scan() and act() never reject.
+  const doScan = async () => { try { return await scanBody() } catch { return { ok: false, error: 'scan-failed' } } }
   const scan = () => (flight ??= doScan().finally(() => { flight = undefined }))
 
   const dmState = () => { try { const v = io?.read?.(); return v && typeof v === 'object' ? { ...v } : {} } catch { return {} } }
@@ -87,7 +90,11 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
       if (!fresh.ok) return fresh
       const byId = new Map(fresh.rows.map((r) => [r.id, r]))
       const results = []
+      const seen = new Set()
       for (const a of actions) {
+        const dup = a.prId + '|' + a.kind + '|' + (a.kind === 'dm' ? a.reviewer : '')
+        if (seen.has(dup)) continue // a repeat of the same action is skipped silently
+        seen.add(dup)
         const row = byId.get(a.prId)
         const fits = row?.actions.find((x) => x.kind === a.kind && (a.kind !== 'dm' || x.reviewer === a.reviewer))
         let out
@@ -96,7 +103,7 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
         else if (a.kind === 'merge') out = await merge(row)
         else out = await fix(row)
         say(a.kind, a.prId, out.result)
-        results.push({ prId: a.prId, kind: a.kind, ...(a.reviewer ? { reviewer: a.reviewer } : {}), ...out })
+        results.push({ prId: a.prId, kind: a.kind, ...(a.kind === 'dm' ? { reviewer: a.reviewer } : {}), ...out })
       }
       return { ok: true, results }
     } finally { acting = false }

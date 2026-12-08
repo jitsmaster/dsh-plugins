@@ -40,7 +40,7 @@ const needsUser = (item) => (item.type !== 'paused' || isLimitSignin(item)) && i
 // A caller that hosts several apps in one process (tests) passes its own { seq, cmd } per service.
 const sharedUi = { seq: 0, cmd: undefined }
 
-export function createReviewQueue({ store, capture, controllerOf, instanceId, registryOf = () => undefined, prGuardOf = () => undefined, speaker, llm, tuner, cleaner, todoImages, tips, tipExpand, tipSurvey: givenSurvey, tipSurveyDeps, sessions, titlesOf, snippetsOf, sparcText, suggestTimeoutMs, log, triageApi, aiReportOf, handoffFollowOf = () => undefined, ticketTitleOf, defaultModelOf, queueOrderIo, paused, limitSignIn, onHold, threadOf, archiveOfferEnabled = () => true, posting = new Set(), ui = sharedUi, now = Date.now, uuid = () => randomUUID().slice(0, 8) }) {
+export function createReviewQueue({ store, capture, controllerOf, instanceId, registryOf = () => undefined, prGuardOf = () => undefined, speaker, llm, tuner, cleaner, todoImages, tips, tipExpand, tipSurvey: givenSurvey, tipSurveyDeps, prChase, sessions, titlesOf, snippetsOf, sparcText, suggestTimeoutMs, log, triageApi, aiReportOf, handoffFollowOf = () => undefined, ticketTitleOf, defaultModelOf, queueOrderIo, paused, limitSignIn, onHold, threadOf, archiveOfferEnabled = () => true, posting = new Set(), ui = sharedUi, now = Date.now, uuid = () => randomUUID().slice(0, 8) }) {
   // The sessions a follow-up todo can go to: this app's own (the hub gives a card the union of every app's instead). snippetsOf is optional.
   const attempt = (fn, what) => { try { return fn() } catch (error) { log?.('follow-up: ' + what + ' unavailable: ' + codeOf(error)); return undefined } }
   // opts.query: the words of the follow-up (a ticket number in them may decide without snippets); opts.snippets false: none are read (the hub asks so while a number may still decide).
@@ -622,6 +622,8 @@ export function createReviewQueue({ store, capture, controllerOf, instanceId, re
     todoIdle: () => todos.idle(),
     /** The candidates of a follow-up todo from this app: [{ sessionId, title, workspaceId?, workspaceTitle?, updatedAt?, running?, snippet? }], newest first; [] on any failure. */
     followUpSessions,
+    /** The PR chase tab (pr-chase-run.js), present only when the feature is on: prChaseScan() -> { ok, scannedAt, rows } | { ok: false, error }; prChaseAct(actions) -> { ok, results } | { ok: false, error }. This app's own PAT and scripts, so never forwarded to the hub. */
+    ...(prChase ? { prChaseScan: () => prChase.scan(), prChaseAct: (actions) => prChase.act(actions) } : {}),
     /** The "Tune prompt" button: the text rewritten with the prompt-tune rules, { ok, text } | { ok: false, error }. Adds nothing to the list; this app's own model, so never forwarded to the hub. */
     async tuneTodo(text) {
       const body = typeof text === 'string' ? text.trim() : ''

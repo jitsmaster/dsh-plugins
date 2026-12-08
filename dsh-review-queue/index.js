@@ -71,6 +71,7 @@ import { createSurveyLogReader } from './tip-survey.js'
 import { CHECK_MS, IDLE_MS, createIdleJudge, createIdleResumer, createLogReader } from './idle-resume.js'
 import { ASK_CHECK_MS, ASK_IDLE_MS, BEAT_MS, createIdleAsker, createSleepTracker } from './idle-ask.js'
 import { createPrStatus } from './pr-status.js'
+import { createPrChase } from './pr-chase-run.js'
 import { createTriageJudge } from './triage-judge.js'
 import { createQuestionMerge, createSameJudge } from './question-merge.js'
 import { createTriageLog } from './triage-log.js'
@@ -297,7 +298,24 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
     log,
     ...(config.tipSurveyDeps ?? {}),
   }
-  const queue = createReviewQueue({ store, capture, controllerOf, defaultModelOf, queueOrderIo: stateDir ? fileIo(join(stateDir, 'queue-order.json')) : undefined, limitSignIn, archiveOfferEnabled, handoffFollowOf, onHold, instanceId, registryOf, prGuardOf, speaker, llm, tuner, cleaner, tips: tipper, tipExpand, tipSurveyDeps, sessions: sessionCounter, titlesOf, snippetsOf: snippetsFromThread(threadOf), sparcText, log, paused, threadOf, todoImages, ...(aiReporter ? { aiReportOf: aiReporter.last } : {}), ...(triageWanted ? { triageApi: { rules: triageRules, memory: triageMemory } } : {}), ...(config.ui ? { ui: config.ui } : {}) })
+  // PR chase tab (pr-chase-run.js): on unless prChase: false. The scan, the merge and the DM run the scripts of scripts/pr-chase with the PAT from the environment only; a DM is remembered in pr-chase.json (the state file holds the object, fileIo the text).
+  // Tunables: prChaseRcEnvFile (the RingCentral env file, default ~/.claude/skills/ado-monitor/.env), prChaseStuckMinutes (60), prChaseDmWindowHours (4); an invalid value falls back to the default. config.prChaseDeps replaces { run, env } (tests).
+  // `queue` is created below: the two lambdas close over it and run only on a user action, after construction.
+  const positiveNum = (v, d) => (Number.isFinite(v) && v > 0 ? v : d)
+  const prChaseFile = stateDir ? fileIo(join(stateDir, 'pr-chase.json')) : undefined
+  const prChase = config.prChase === false ? undefined : createPrChase({
+    scriptsDir: join(HERE, 'scripts', 'pr-chase'),
+    rcEnvFile: typeof config.prChaseRcEnvFile === 'string' && config.prChaseRcEnvFile ? config.prChaseRcEnvFile : join(homedir(), '.claude', 'skills', 'ado-monitor', '.env'),
+    stuckMinutes: positiveNum(config.prChaseStuckMinutes, 60),
+    dmWindowMs: positiveNum(config.prChaseDmWindowHours, 4) * 3600_000,
+    env: config.prChaseDeps?.env ?? process.env,
+    ...(config.prChaseDeps?.run ? { run: config.prChaseDeps.run } : {}),
+    io: prChaseFile ? { read: () => { try { const text = prChaseFile.read(); return text ? JSON.parse(text) : undefined } catch { return undefined } }, write: (state) => prChaseFile.write(JSON.stringify(state)) } : undefined,
+    log,
+    sessionsOf: () => queue.followUpSessions({ snippets: false }),
+    addTodo: (text, o) => queue.addTodo(text, o),
+  })
+  const queue = createReviewQueue({ store, capture, controllerOf, defaultModelOf, queueOrderIo: stateDir ? fileIo(join(stateDir, 'queue-order.json')) : undefined, limitSignIn, archiveOfferEnabled, handoffFollowOf, onHold, instanceId, registryOf, prGuardOf, speaker, llm, tuner, cleaner, tips: tipper, tipExpand, tipSurveyDeps, prChase, sessions: sessionCounter, titlesOf, snippetsOf: snippetsFromThread(threadOf), sparcText, log, paused, threadOf, todoImages, ...(aiReporter ? { aiReportOf: aiReporter.last } : {}), ...(triageWanted ? { triageApi: { rules: triageRules, memory: triageMemory } } : {}), ...(config.ui ? { ui: config.ui } : {}) })
   // Observe mode only: every new item is judged in the background and an open card that is safe to handle gets the note "AI would have handled this". Nothing is ever done to an item.
   let triage
   if (triageWanted) {
