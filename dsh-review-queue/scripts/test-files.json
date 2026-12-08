@@ -306,6 +306,7 @@
   "test/triage-enabled.test.mjs",
   "test/client-queue-order.test.mjs",
   "test/triage-tier-gate.test.mjs",
+  "test/triage-drift-guards.test.mjs",
   "test/decision-payload.test.mjs",
   "test/client-decision.test.mjs",
   "test/event-shown-acted.test.mjs",

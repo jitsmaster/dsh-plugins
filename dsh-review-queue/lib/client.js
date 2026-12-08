@@ -1248,9 +1248,12 @@ function imageFilesOf(data) {
 			const a = countOf(rec && rec.agreed), total = a + countOf(rec && rec.overruled);
 			return total ? "agreed " + a + " of " + total : "no record yet";
 		}
-		/** The suggestion to try Auto: only for an observe rule whose current-version record has >= 10 judged and >= 90% agreed (the older record never counts). */
+		/** The suggestion to try Auto: only for an observe rule whose current-version record has >= 10 judged and >= 90% agreed (the older record never counts)
+		 *  AND which passes the fixed replay set (rule.audit, computed by the server from cases no rule or lesson can touch): a rule's own record alone is not enough. */
 		function promotionHint(rule) {
 			if (!rule || rule.mode !== "observe" || !rule.record) return undefined;
+			const audit = rule.audit;
+			if (!audit || typeof audit.total !== "number" || audit.total <= 0 || audit.passed !== audit.total) return undefined;
 			const a = countOf(rule.record.current && rule.record.current.agreed), total = a + countOf(rule.record.current && rule.record.current.overruled);
 			return total >= 10 && a / total >= 0.9 ? "Record is good: you could try auto." : undefined;
 		}
@@ -1275,6 +1278,7 @@ function imageFilesOf(data) {
 			const err = typeof r.error === "string" ? r.error : "";
 			const code = typeof r.code === "string" ? r.code : "";
 			if (code === "needs-confirm") return "Confirm before switching a rule to Auto.";
+			if (err === "audit-failed" || code === "audit-failed") return "Not switched: this rule did not pass the replay audit, so it cannot go to Auto.";
 			return (err || code || "Request failed") + (err && code && err.indexOf(code) < 0 ? " (" + code + ")" : "");
 		}
 		/** One change of the rules view (a mode or a Forget), marked busy under `key`; the list is loaded again after a success. */
@@ -2770,10 +2774,16 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const modeBtn = (r, mode, label) => h("button", { key: mode, type: "button", role: "radio", className: "rq-segb" + (r.mode === mode ? " on" : ""), "aria-checked": r.mode === mode, disabled: !!state.rulesBusy[r.id], onClick: () => pickRuleMode(r.id, mode) }, label);
 			const autoActionPhrase = (cls) => cls === "permission" ? "approve read-only commands" : cls === "question" ? "answer one-question cards (the recommended option when low risk, or a quoted reply)" : cls === "done" ? "clear trivial done cards (also after the session has ended)" : "act on matching cards";
 			const rec = (label, v) => h("div", { className: "rq-sub" }, label + ": " + recordText(v));
+			const driftLines = (r) => {
+				const out = [], u = countOf(r.unreviewed), au = r.audit;
+				if (au && typeof au.total === "number" && au.total > 0 && typeof au.passed === "number") out.push(h("div", { key: "audit", className: au.passed === au.total ? "rq-sub" : "rq-err" }, "replay audit: " + (au.passed === au.total ? "" : "FAILED, ") + "passed " + au.passed + " of " + au.total));
+				if (u > 0) out.push(h("div", { key: "unrev", className: "rq-sub" }, u + " automatic case" + (u === 1 ? "" : "s") + " not counted (you never checked " + (u === 1 ? "it" : "them") + ")"));
+				return out;
+			};
 			const older = (r) => { const o = r.record && r.record.older; return countOf(o && o.agreed) + countOf(o && o.overruled) > 0 ? rec("older versions", o) : null; };
 			const rule = (r) => h("div", { key: r.id, className: "rq-rule", "data-rule": r.id },
 				h("div", { className: "rq-rule-h" }, h("strong", null, r.name), h("span", { className: "rq-count" }, r.class), h("span", { className: "rq-sub" }, ruleModeLabel(r.mode))),
-				h("div", null, r.instruction), rec("this version", r.record && r.record.current), older(r),
+				h("div", null, r.instruction), rec("this version", r.record && r.record.current), older(r), ...driftLines(r),
 				promotionHint(r) ? h("div", { className: "rq-ok" }, promotionHint(r)) : null,
 				h("div", { className: "rq-rule-m" }, h("span", { className: "rq-seg", role: "radiogroup", "aria-label": "Mode" }, modeBtn(r, "off", "Off"), modeBtn(r, "observe", "Observe"), modeBtn(r, "auto", "Auto"))),
 				state.rulesConfirm === r.id ? h("div", { className: "rq-warnbox", "data-rule-auto-confirm": r.id }, h("span", null, "Auto acts for you: the AI will " + autoActionPhrase(r.class) + " without asking, and shows each one under Resolved by AI. Switch to Auto?"),

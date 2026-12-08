@@ -23,19 +23,21 @@ function tally(seen, by, id, type) {
 
 /**
  * @param {{ items?: object[], entries?: object[], from: number, to: number }} input
- * @returns {{ from: number, to: number, aiResolved: number, autoCleared: number, wouldHandle: number, overruled: number, handled: number, total: number, byClass: object }}
+ * @returns {{ from: number, to: number, aiResolved: number, autoCleared: number, wouldHandle: number, overruled: number, unchecked: number, handled: number, total: number, byClass: object }}
+ *   unchecked: handled items (AI-resolved without a looks-right / wrong mark, plus every auto-cleared card) the user never checked
  */
 export function buildReport({ items = [], entries = [], from, to }) {
-  const byClass = { aiResolved: {}, autoCleared: {}, wouldHandle: {}, overruled: {} }
-  const seen = { aiResolved: new Set(), autoCleared: new Set(), wouldHandle: new Set(), overruled: new Set() }
-  const n = { aiResolved: 0, autoCleared: 0, wouldHandle: 0, overruled: 0 }
+  const byClass = { aiResolved: {}, autoCleared: {}, wouldHandle: {}, overruled: {}, unchecked: {} }
+  const seen = { aiResolved: new Set(), autoCleared: new Set(), wouldHandle: new Set(), overruled: new Set(), unchecked: new Set() }
+  const n = { aiResolved: 0, autoCleared: 0, wouldHandle: 0, overruled: 0, unchecked: 0 }
   const count = (bucket, id, type) => { if (tally(seen[bucket], byClass[bucket], id, type)) n[bucket]++ }
   for (const it of items) {
     // Only resolved items with a real resolution time in the window count; an open item never does.
     if (!it || it.status !== 'resolved' || !inWindow(it.resolvedAt, from, to)) continue
     const r = it.resolution ?? {}
-    if (r.kind === 'ai-resolved') count('aiResolved', it.id, it.type)
-    else if (r.kind === 'no-action' && r.by === 'auto') count('autoCleared', it.id, it.type)
+    // A handled item counts as checked only when the user marked it (looks right / wrong); merely "seen" or never opened is unchecked, and an auto-cleared card never was.
+    if (r.kind === 'ai-resolved') { count('aiResolved', it.id, it.type); if (r.review !== 'agreed' && r.review !== 'overruled') count('unchecked', it.id, it.type) }
+    else if (r.kind === 'no-action' && r.by === 'auto') { count('autoCleared', it.id, it.type); count('unchecked', it.id, it.type) }
     if (r.review === 'overruled') count('overruled', it.id, it.type)
   }
   for (const e of entries) {
@@ -51,12 +53,14 @@ const sum = (a = {}, b = {}) => Object.fromEntries(CLASS_KEYS.map((k) => [k, (a[
 
 /** One line (<= 300 chars) for voice and chat: handled count with class split, the would-also-have count, the overruled count; zero parts are left out. */
 export function reportText(report) {
-  const { aiResolved = 0, autoCleared = 0, wouldHandle = 0, overruled = 0, byClass = {} } = report ?? {}
+  const { aiResolved = 0, autoCleared = 0, wouldHandle = 0, overruled = 0, unchecked = 0, byClass = {} } = report ?? {}
   const handled = aiResolved + autoCleared
   const parts = []
   if (handled > 0) {
     const split = Object.entries(sum(byClass.aiResolved, byClass.autoCleared)).map(([k, c]) => plural(k, c)).join(', ')
     parts.push('AI handled ' + handled + ' in the last hour' + (split ? ': ' + split : '') + '.')
+    // A count of handled items is not a count of right ones: say how many nobody checked.
+    if (unchecked > 0) parts.push('You have not checked ' + (unchecked >= handled ? 'any of them' : unchecked + ' of them') + '.')
   }
   if (wouldHandle > 0) parts.push(handled > 0 ? 'It would also have handled ' + wouldHandle + ' more.' : 'In the last hour the AI would have handled ' + wouldHandle + ' (proposals only).')
   if (overruled > 0) parts.push('You overruled ' + overruled + '.')

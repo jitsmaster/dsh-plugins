@@ -14,7 +14,7 @@ const BASE = '/review-queue/v1/'
 const PAYLOAD = () => ({
   ok: true,
   rules: [
-    { id: 'r1', name: 'Read-only commands', class: 'permission', enabled: true, mode: 'observe', instruction: 'Approve ls, cat and git status.', version: 3, record: { current: { agreed: 18, overruled: 2 }, older: { agreed: 4, overruled: 1 } } },
+    { id: 'r1', name: 'Read-only commands', class: 'permission', enabled: true, mode: 'observe', instruction: 'Approve ls, cat and git status.', version: 3, record: { current: { agreed: 18, overruled: 2 }, older: { agreed: 4, overruled: 1 } }, audit: { passed: 14, total: 14, failed: [] } },
     { id: 'r2', name: 'Safe deletes', class: 'permission', enabled: true, mode: 'off', instruction: 'Delete temp files only.', version: 1, record: { current: { agreed: 0, overruled: 0 }, older: { agreed: 0, overruled: 0 } } },
     { id: 'r3', name: 'Auto builds', class: 'completed', enabled: true, mode: 'auto', instruction: 'Mark green builds reviewed.', version: 2, record: { current: { agreed: 30, overruled: 0 }, older: { agreed: 0, overruled: 0 } } },
   ],
@@ -383,3 +383,34 @@ for (const [label, code] of [['an undefined error', 'x'], ['a non-string error',
     assert.ok(T.state.rulesError.length > 0)
   })
 }
+
+
+// ---- drift guards: unreviewed count and replay audit shown per rule ----
+
+test('a rule block shows the replay audit result and how many cases were left out because the user never checked them', async () => {
+  const { T } = load()
+  const p = PAYLOAD()
+  p.rules[0].unreviewed = 4
+  T.set({ showRules: true, triageRules: p })
+  const t = textOf(block(view(T), 'r1'))
+  assert.match(t, /replay audit: passed 14 of 14/)
+  assert.match(t, /4 automatic cases not counted \(you never checked them\)/)
+  assert.doesNotMatch(textOf(block(view(T), 'r2')), /replay audit|not counted/, 'no audit and no unreviewed cases: nothing shown')
+})
+
+test('a failing replay audit is shown as failed, with the number of cases that stayed unheld', () => {
+  const { T } = load()
+  const p = PAYLOAD()
+  p.rules[0].audit = { passed: 12, total: 14, failed: ['auto:score-26', 'auto:score-30'] }
+  T.set({ showRules: true, triageRules: p })
+  assert.match(textOf(block(view(T), 'r1')), /replay audit: FAILED, passed 12 of 14/)
+})
+
+test('an audit-failed refusal of a switch to Auto is explained in words', async () => {
+  const { T } = load({ post: () => okJson({ ok: false, error: 'audit-failed' }, 409) })
+  await open(T)
+  press(block(view(T), 'r1'), 'Auto')
+  press(confirmLine(view(T), 'r1'), 'Confirm Auto')
+  await tick(); await tick(); await tick()
+  assert.match(T.state.rulesError, /replay audit/i)
+})

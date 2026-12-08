@@ -23,7 +23,18 @@ test('recordText: missing or non-numeric parts count as no record; negative and 
   assert.equal(T.recordText({ agreed: NaN, overruled: 2 }), 'agreed 0 of 2')
 })
 
-const rule = (mode, current, older = { agreed: 0, overruled: 0 }) => ({ id: 'r1', mode, record: { current, older } })
+const PASS = { passed: 14, total: 14, failed: [] }
+const rule = (mode, current, older = { agreed: 0, overruled: 0 }, audit = PASS) => ({ id: 'r1', mode, record: { current, older }, audit })
+
+test('promotionHint: a good record alone is not enough, the fixed replay audit must pass too', () => {
+  need('promotionHint')
+  const good = { agreed: 20, overruled: 0 }
+  assert.equal(T.promotionHint(rule('observe', good, undefined, { passed: 13, total: 14, failed: ['auto:score-26'] })), undefined, 'one failed replay case')
+  assert.equal(T.promotionHint(rule('observe', good, undefined, { passed: 0, total: 0, failed: [] })), undefined, 'no replay items is never a pass')
+  assert.equal(T.promotionHint(rule('observe', good, undefined, null)), undefined, 'a missing audit is never a pass')
+  assert.equal(T.promotionHint({ id: 'r1', mode: 'observe', record: { current: good, older: {} } }), undefined)
+  assert.equal(typeof T.promotionHint(rule('observe', good)), 'string')
+})
 
 test('promotionHint: a suggestion for an observe rule whose current record is good (>= 10 judged, >= 90% agreed)', () => {
   need('promotionHint')

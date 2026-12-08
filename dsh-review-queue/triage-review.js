@@ -2,6 +2,7 @@
 // AI-resolved item (seen / looks right / mark wrong / overrule the rule). Every method validates its input and answers { ok, error? }; none throws.
 import { wouldText } from './triage-runner.js'
 import { MODES } from './triage-rules.js'
+import { replayRule } from './triage.js'
 
 const OFF = { ok: false, error: 'triage-off' }
 const REVIEWS = new Set(['seen', 'agreed', 'mark-wrong', 'overrule-rule'])
@@ -19,10 +20,19 @@ function byRule(cases) {
   return groups
 }
 
-/** Agreed / overruled counts of the cases recorded for one rule, split into its current version and older ones. */
+/** A case the user did not check (the item was cleared automatically, memory marks it userReviewed: false); it never counts toward a rule's record. Older cases without the mark are kept. */
+const isUnreviewed = (c) => c?.userReviewed === false
+
+/** How many cases of the rule's current version were left out of its record because the user never checked them. */
+function unreviewedOf(rule, ruleCases = []) {
+  return ruleCases.filter((c) => isUnreviewed(c) && c.ruleVersion === rule.version).length
+}
+
+/** Agreed / overruled counts of the USER-REVIEWED cases recorded for one rule, split into its current version and older ones. */
 function recordOf(rule, ruleCases = []) {
   const record = { current: { agreed: 0, overruled: 0 }, older: { agreed: 0, overruled: 0 } }
   for (const c of ruleCases) {
+    if (isUnreviewed(c)) continue
     const bucket = c.ruleVersion === rule.version ? record.current : record.older
     if (c.review === 'overruled') bucket.overruled++
     else if (c.review === 'agreed' || c.review === 'matched-user') bucket.agreed++
@@ -31,7 +41,7 @@ function recordOf(rule, ruleCases = []) {
 }
 
 /** @param {{ store: any, triageApi?: { rules: any, memory: any }, promptSession: (item: object, text: string) => Promise<{ ok: false, error: string } | undefined>, posting?: Set<string>, log?: (line: string) => void }} deps */
-export function createTriageReview({ store, triageApi, promptSession, posting = new Set(), log, onEnabled }) {
+export function createTriageReview({ store, triageApi, promptSession, posting = new Set(), log, onEnabled, replay = replayRule }) {
   const rules = triageApi?.rules
   const memory = triageApi?.memory
   const sending = new Set() // ids of items whose mark-wrong correction is in flight (the check of r.review and its mark are an await apart)
@@ -100,7 +110,7 @@ export function createTriageReview({ store, triageApi, promptSession, posting = 
   return {
     triageRules: () => guard(() => {
       const grouped = byRule(memory?.cases?.() ?? [])
-      return { ok: true, enabled: rules.enabled?.() ?? true, rules: rules.list().map((rule) => ({ ...rule, record: recordOf(rule, grouped.get(rule.id)) })), lessons: memory?.lessons?.() ?? [] }
+      return { ok: true, enabled: rules.enabled?.() ?? true, rules: rules.list().map((rule) => ({ ...rule, record: recordOf(rule, grouped.get(rule.id)), unreviewed: unreviewedOf(rule, grouped.get(rule.id)), audit: replay(rule) })), lessons: memory?.lessons?.() ?? [] }
     }),
     /** Raising a rule to auto is the one change that needs the caller's explicit confirmed: true; lowering or keeping a mode never does. */
     triageRuleMode: (ruleId, mode, opts) => guard(() => {
@@ -108,6 +118,11 @@ export function createTriageReview({ store, triageApi, promptSession, posting = 
       const old = rules.get(ruleId)?.mode
       if (old === undefined) return { ok: false, error: 'bad-rule' }
       if (mode === 'auto' && old !== 'auto' && opts?.confirmed !== true) return { ok: false, error: 'needs-confirm' }
+      if (mode === 'auto' && old !== 'auto') {
+        // Server-side drift guard: the client hides the button when the replay audit fails, but only this check stops a direct API call.
+        const audit = replay(rules.get(ruleId))
+        if (!(audit?.total > 0 && audit.passed === audit.total)) return { ok: false, error: 'audit-failed' }
+      }
       if (!rules.setMode(ruleId, mode)) return { ok: false, error: 'bad-rule' }
       try { log?.('triage: rule ' + String(ruleId).replace(/[^A-Za-z0-9_-]/g, '?').slice(0, 60) + ' mode ' + old + ' -> ' + mode) } catch { /* logging never breaks a change */ }
       return { ok: true }

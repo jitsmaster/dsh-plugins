@@ -287,7 +287,8 @@ export function createTriageRunner({ store, judge, triageLog, memory, rules = DE
       const lessonReview = lessonFeedbackOf(item)
       if (lessonReview) {
         // The AI held this back because of a past correction: what the user did says whether that lesson was right.
-        try { if (lessonReview === 'lesson-confirmed') memory?.confirm(item.triage.lesson?.id); else memory?.agree(item.triage.lesson?.id) } catch { /* best effort */ }
+        // An item the code cleared on its own (resolution.by === 'auto') was never checked by the user: it cannot say a lesson was too strict, so it never counts toward retiring it.
+        try { if (lessonReview === 'lesson-confirmed') memory?.confirm(item.triage.lesson?.id); else if (item.resolution?.by !== 'auto') memory?.agree(item.triage.lesson?.id) } catch { /* best effort */ }
         store.update(id, { triage: { ...item.triage, review: lessonReview } })
         record({ itemId: id, type: item.type, stage: 'feedback', lessonId: item.triage.lesson?.id, review: lessonReview, resolution: item.resolution?.kind })
         continue

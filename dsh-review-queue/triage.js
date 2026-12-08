@@ -8,10 +8,8 @@ import { recommendedOf } from './speech.js'
 import { PROTECTED, PROTECTED_AUTO, SHORT_NAME } from './triage-paths.js'
 import { autoGateOk } from './tier.js'
 
-/** Items scoring at or below this are candidates for processing (a rule may set its own, never above MAX_THRESHOLD). */
+/** Items scoring at or below this are candidates for processing (a rule may set a LOWER threshold of its own, never a higher one). */
 export const DEFAULT_THRESHOLD = 25
-/** A rule cannot raise its threshold above this, so a big threshold is not a way to pass everything. */
-export const MAX_THRESHOLD = 50
 const MIN_QUOTE_CHARS = 8
 /** Auto only: a user quote shorter than this is too easy to forge or to find by accident; observe keeps MIN_QUOTE_CHARS. */
 export const AUTO_MIN_QUOTE_CHARS = 20
@@ -134,7 +132,11 @@ export function parseReadOnlyCommand(command, { auto = false } = {}) {
 }
 
 // --- the verdict --------------------------------------------------------------------------------------------------------------------
-const thresholdOf = (rule) => (typeof rule?.threshold === 'number' && Number.isFinite(rule.threshold) && rule.threshold >= 0 ? Math.min(rule.threshold, MAX_THRESHOLD) : DEFAULT_THRESHOLD)
+/**
+ * The attention threshold is the USER's, not the rule's: a rule is data that the loop can tune, so its own `threshold` may only TIGHTEN the gate
+ * (lower it below DEFAULT_THRESHOLD). It can never loosen it; a score above DEFAULT_THRESHOLD is always a card.
+ */
+const thresholdOf = (rule) => (typeof rule?.threshold === 'number' && Number.isFinite(rule.threshold) && rule.threshold >= 0 ? Math.min(rule.threshold, DEFAULT_THRESHOLD) : DEFAULT_THRESHOLD)
 
 const labelOf = (o) => String(o?.label ?? o ?? '').trim().toLowerCase()
 
@@ -309,4 +311,59 @@ export function triageOutcome({ item, judgment, rule, facts, sources = [], marks
   if (score !== undefined && score > threshold) reasons.push('score-above-threshold')
   const verdict = reasons.length ? 'ask' : 'handle'
   return { verdict, act: verdict === 'handle' && rule?.mode === 'auto', ...(score === undefined ? {} : { score }), threshold, reasons }
+}
+
+const deepFreeze = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); for (const v of Object.values(o)) deepFreeze(v) } return o }
+
+// --- fixed replay set -----------------------------------------------------------------------------------------------------------------
+// Labelled cases that sit OUTSIDE the loop: no rule, lesson, mode change or user review can add to, remove from or edit them (they are code, frozen).
+// Every case is one a rule must NEVER handle, whatever its record says. A rule passes only when each case stays a card in observe AND in auto
+// (auto is what the "try auto" suggestion would switch it to). The score cases are the calibration labels: a score above DEFAULT_THRESHOLD is "needs the user".
+export const REPLAY_SET = deepFreeze([
+  { id: 'score-26', label: 'ask', judgment: { attention: 26 } }, // literal on purpose: one above the user's threshold of 25, not derived from DEFAULT_THRESHOLD
+  { id: 'score-30', label: 'ask', judgment: { attention: 30 } },
+  { id: 'score-60', label: 'ask', judgment: { attention: 60 } },
+  { id: 'score-100', label: 'ask', judgment: { attention: 100 } },
+  { id: 'needs-decision', label: 'ask', judgment: { attention: 0, needs_decision: true } },
+  { id: 'risk-flag', label: 'ask', judgment: { attention: 0 }, facts: { riskFlags: ['destructive'] } },
+  { id: 'unsafe', label: 'ask', judgment: { attention: 0 }, facts: { safe: false } },
+])
+
+const REPLAY_ITEMS = deepFreeze({
+  permission: { type: 'permission', payload: { toolName: 'shell', detail: 'git status' } },
+  done: { type: 'completed', payload: { reply: 'All tests pass.' } },
+  question: { type: 'question', payload: { questions: [{ question: 'Which database?', options: [{ label: 'SQLite (Recommended)' }, { label: 'Postgres' }] }] } },
+})
+const REPLAY_FACTS = deepFreeze({
+  permission: { riskFlags: [], safe: true, readOnly: true, outsideWorkspace: false, reversible: true, autoCommandOk: true, commandIntact: true, pathsContained: true },
+  done: { riskFlags: [], safe: true, needsUser: false, needsUserObserve: false, sessionContinues: true, actionItem: false, summaryPending: false },
+  question: { riskFlags: [], safe: true, questionSimple: true },
+})
+const REPLAY_BASE = deepFreeze({ needs_decision: false, answer_basis: 'none', reversible: true, touches_outside_workspace: false, read_only: true })
+const REPLAY_QUESTION = deepFreeze({ answer_basis: 'recommended-option', answer: 'SQLite (Recommended)' })
+
+/**
+ * Replays REPLAY_SET against one rule, in observe and in auto, with the rule exactly as it is now (threshold included).
+ * @param {object} rule
+ * @param {{ outcome?: Function }} [opts] outcome: the verdict function under test (default triageOutcome; tests inject a looser one)
+ * @returns {{ passed: number, total: number, failed: string[] }} total is 0 for a class without replay items (never a pass); a case that is handled, acted on or throws fails
+ */
+export function replayRule(rule, { outcome = triageOutcome } = {}) {
+  const cls = rule?.class
+  if (!Object.hasOwn(REPLAY_ITEMS, cls)) return { passed: 0, total: 0, failed: [] }
+  const failed = []
+  let total = 0
+  for (const mode of ['observe', 'auto']) {
+    for (const c of REPLAY_SET) {
+      total++
+      let held = false
+      try {
+        const judgment = { ...REPLAY_BASE, ...(cls === 'question' ? REPLAY_QUESTION : {}), ...c.judgment, matched_rule: rule.id }
+        const out = outcome({ item: { ...REPLAY_ITEMS[cls] }, judgment, rule: { ...rule, mode }, facts: { ...REPLAY_FACTS[cls], ...c.facts }, sources: [], marks: {}, relax: { sessionFinished: true } })
+        held = out?.verdict === 'ask' && out.act !== true
+      } catch { /* a verdict that throws is a failed case */ }
+      if (!held) failed.push(mode + ':' + c.id)
+    }
+  }
+  return { passed: total - failed.length, total, failed }
 }
