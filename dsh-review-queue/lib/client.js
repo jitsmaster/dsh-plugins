@@ -625,6 +625,8 @@ window.__ModuleLoader__.load({
 				// Source of truth for what a follow-up item is: kind 'followup' of todo-follow-up.js (a browser copy of that check; this file is one self-contained script).
 		const isFollowUp = (item) => !!item && item.kind === "followup";
 		const isFollowUpForm = (f) => !!f && f.mode === "followup";
+		/** True when the todo form shows its third tab, PR chase (a table of the user's own PRs; it has no text, workspace or tune). */
+		const isChaseForm = (f) => !!f && f.mode === "chase";
 // Images pasted into the New session form: png, jpeg, webp or gif, at most IMAGE_MAX of up to IMAGE_BYTES each (the server checks the same again).
 const IMAGE_MAX = 5;
 const IMAGE_BYTES = 8 * 1024 * 1024;
@@ -946,7 +948,7 @@ function imageFilesOf(data) {
 				const j = JSON.parse(storage.get(LS.todoDraft) || "null");
 				if (!j || typeof j !== "object" || Array.isArray(j)) return form;
 				const str = (v) => (typeof v === "string" ? v : "");
-				return { ...form, open: j.open === true, text: str(j.text), workspaceId: str(j.workspaceId), sparc: j.sparc === true, effort: str(j.effort), mode: j.mode === "followup" ? "followup" : "new", followUp: str(j.followUp), ...(str(j.original) ? { original: j.original } : {}) };
+				return { ...form, open: j.open === true, text: str(j.text), workspaceId: str(j.workspaceId), sparc: j.sparc === true, effort: str(j.effort), mode: j.mode === "followup" ? "followup" : j.mode === "chase" ? "chase" : "new", followUp: str(j.followUp), ...(str(j.original) ? { original: j.original } : {}) };
 			} catch (_e) { return form; }
 		}
 		const saved = loadSaved();
@@ -955,7 +957,7 @@ function imageFilesOf(data) {
 			snap: null, error: null, skew: 0, expanded: savedToggles.expanded, drafts: saved.drafts, replies: saved.replies, replyImages: {}, replyOpen: savedToggles.reply, busy: {}, errors: {},
 			selected: null, fresh: {}, hold: null, showResolved: false, showHeld: false, showPhone: false, showRules: false, dialog: null, phoneFrom: "waiting", rulesBusy: {}, rulesConfirm: null, rulesError: undefined, triageRules: undefined, triageRulesError: undefined, aiOpen: {}, resOpen: {}, lateOpen: savedToggles.late, filter: { type: "all", query: "", resolvedBy: "all", resolvedType: "all" }, overlay: storage.get(LS.overlay) === "1",
 			todoForm: loadTodoForm(), workspaces: null, efforts: null, followSessions: null, todoPick: {}, tipDeeper: {}, tipTopic: "", tipUse: { open: false, workspaceId: "" }, tipTicked: {},
-			resumeAll: null, scanNote: undefined, scanning: false, panel: { open: false, view: undefined, params: undefined }, changes: {},
+			resumeAll: null, scanNote: undefined, scanning: false, prChase: { scanning: false, rows: undefined, scannedAt: undefined, error: undefined, ticks: {}, running: false, results: {} }, panel: { open: false, view: undefined, params: undefined }, changes: {},
 		};
 		const listeners = new Set();
 		let version = 0;
@@ -975,7 +977,7 @@ function imageFilesOf(data) {
 		/** Writes the todo form draft NOW (no timer: a crash right after a keystroke must not lose it). The text is never shortened. */
 		function saveTodoForm() {
 			const f = state.todoForm;
-			storage.set(LS.todoDraft, JSON.stringify({ text: f.text, workspaceId: f.workspaceId, sparc: !!f.sparc, ...(f.effort ? { effort: f.effort } : {}), open: !!f.open, ...(isFollowUpForm(f) ? { mode: "followup" } : {}), ...(f.followUp ? { followUp: f.followUp } : {}), ...(f.original ? { original: f.original } : {}) }));
+			storage.set(LS.todoDraft, JSON.stringify({ text: f.text, workspaceId: f.workspaceId, sparc: !!f.sparc, ...(f.effort ? { effort: f.effort } : {}), open: !!f.open, ...(isFollowUpForm(f) ? { mode: "followup" } : {}), ...(isChaseForm(f) ? { mode: "chase" } : {}), ...(f.followUp ? { followUp: f.followUp } : {}), ...(f.original ? { original: f.original } : {}) }));
 		}
 		/** The page going away or to the background saves the draft once more; returns the remover. */
 		function installDraftFlush(win, doc) {
@@ -1474,9 +1476,67 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		let tuneSeq = 0;
 		function openTodoForm() { if (!state.todoForm.open) tuneSeq++; patchForm({ open: true, error: undefined }); if (isFollowUpForm(state.todoForm)) loadFollowSessions(); else { loadWorkspaces(); loadEfforts(); } }
 		/** The switch of the form: New session (the dropdown needs the workspaces) or Follow up (its dropdown needs the sessions, never the workspaces). */
-		function setTodoMode(mode) { patchForm({ mode: mode === "followup" ? "followup" : "new", error: undefined }); if (mode === "followup") loadFollowSessions(); else { ensureWorkspaces(); loadEfforts(); } }
+		function setTodoMode(mode) { patchForm({ mode: mode === "followup" ? "followup" : mode === "chase" ? "chase" : "new", error: undefined }); if (mode === "chase") return; if (mode === "followup") loadFollowSessions(); else { ensureWorkspaces(); loadEfforts(); } }
 		/** Hides the form. Does nothing while an add is in flight (the Cancel button is disabled then too): a refusal must find the form open to show its reason. */
 		function closeTodoForm() { if (state.todoForm.busy) return; tuneSeq++; patchForm({ open: false, error: undefined, tuning: false, questions: undefined }); }
+		// ---- The PR chase tab of the form: the server scans the user's own PRs and says per row what can be done (row.actions); nothing here decides that ----
+		/** The words of each error code of the two PR chase routes. */
+		const CHASE_ERRORS = { "no-pat": "Set AZURE_DEVOPS_EXT_PAT for the DSH server, then scan again.", "scan-failed": "The scan failed. Try again.", busy: "An action is still running.", unavailable: "PR chase is switched off or not available in this app.", "too-many": "Too many actions at once (30 at most).", "bad-input": "That request was not valid." };
+		/** The words of each per-action result of the act route. */
+		const CHASE_RESULT = { done: "DM sent", "already-pinged": "Already pinged recently", "no-email": "No email for that reviewer", "dm-failed": "DM failed", merged: "Merged", "merge-rejected": "Not merged", "no-session": "No session found for this PR", queued: "Fix card queued: confirm it in the queue", changed: "Changed since the scan, nothing done", failed: "Failed" };
+		/** The key of one action of one PR (ticks and results): the id, the kind and, for a DM, the reviewer. */
+		const chaseKey = (prId, kind, reviewer) => prId + "|" + kind + "|" + (reviewer || "");
+		/** Ticks or unticks an action of a row. An action the row does not offer is ignored. */
+		function tickPrChase(prId, kind, on, reviewer) {
+			const row = (state.prChase.rows || []).find((r) => r.id === prId);
+			if (!row || !(row.actions || []).some((a) => a.kind === kind && (kind !== "dm" || a.reviewer === reviewer))) return;
+			const ticks = { ...state.prChase.ticks }; const k = chaseKey(prId, kind, reviewer);
+			if (on) ticks[k] = true; else delete ticks[k];
+			set({ prChase: { ...state.prChase, ticks } });
+		}
+		/** The body of the act request: only ids, kinds and the reviewer of a DM, taken from the rows' own actions (never typed). */
+		function prChaseBody(st) {
+			const out = [];
+			for (const r of st.prChase.rows || []) for (const a of r.actions || []) if (st.prChase.ticks[chaseKey(r.id, a.kind, a.reviewer)]) out.push({ prId: r.id, kind: a.kind, ...(a.kind === "dm" ? { reviewer: a.reviewer } : {}) });
+			return { actions: out };
+		}
+		/** The line above Confirm that says what the ticks will do ("" when nothing is ticked). */
+		function prChaseSummary(st) {
+			const c = { dm: 0, merge: 0, fix: 0 };
+			for (const a of prChaseBody(st).actions) c[a.kind === "dm" ? "dm" : a.kind === "merge" ? "merge" : "fix"]++;
+			const parts = [];
+			if (c.dm) parts.push("DM " + c.dm + (c.dm === 1 ? " reviewer" : " reviewers"));
+			if (c.merge) parts.push("merge " + c.merge + (c.merge === 1 ? " PR" : " PRs"));
+			if (c.fix) parts.push("ask " + c.fix + (c.fix === 1 ? " session" : " sessions") + " to fix conflicts");
+			return parts.join(", ");
+		}
+		/** Scans the user's PRs (the button): stores the rows and the time, clears the ticks; an error becomes words. Does nothing while a scan runs. */
+		async function loadPrChase() {
+			if (state.prChase.scanning) return;
+			set({ prChase: { ...state.prChase, scanning: true, error: undefined } });
+			try {
+				const res = await fetch(API + "/v1/pr-chase/scan", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: "{}" });
+				const j = await res.json().catch(() => ({}));
+				if (res.ok && j && j.ok) set({ prChase: { ...state.prChase, scanning: false, rows: j.rows, scannedAt: j.scannedAt, ticks: {} } });
+				else set({ prChase: { ...state.prChase, scanning: false, error: res.status === 404 ? OLD_SERVER : (CHASE_ERRORS[j && j.error] || "The scan failed. Try again.") } });
+			} catch (_e) { set({ prChase: { ...state.prChase, scanning: false, error: "The scan failed. Try again." } }); }
+		}
+		/** Confirm: sends the ticked actions once, files each result under its own key (the server may skip a duplicate, so never by position), clears the ticks and scans again. A failure keeps the ticks. */
+		async function runPrChase() {
+			const body = prChaseBody(state);
+			if (state.prChase.running || !body.actions.length) return;
+			set({ prChase: { ...state.prChase, running: true, error: undefined } });
+			try {
+				const res = await fetch(API + "/v1/pr-chase/act", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+				const j = await res.json().catch(() => ({}));
+				if (res.ok && j && j.ok) {
+					const results = { ...state.prChase.results };
+					for (const r of Array.isArray(j.results) ? j.results : []) results[chaseKey(r.prId, r.kind, r.reviewer)] = { result: r.result, detail: r.detail };
+					set({ prChase: { ...state.prChase, running: false, ticks: {}, results } });
+					await loadPrChase();
+				} else set({ prChase: { ...state.prChase, running: false, error: res.status === 404 ? OLD_SERVER : (CHASE_ERRORS[j && j.error] || "The action failed.") } });
+			} catch (_e) { set({ prChase: { ...state.prChase, running: false, error: "The action failed." } }); }
+		}
 		// ---- Pasted images of the New session form (never part of the saved draft: the files live on the PC until the todo starts) ----
 		let imageEpoch = 0; // a new number whenever the images are cleared: an upload that was on its way then is dropped
 		const revokeUrl = (im) => { try { if (im && im.url) window.URL.revokeObjectURL(im.url); } catch (_e) { /* no object URLs here */ } };
@@ -1897,6 +1957,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			+ ".rq-tab[aria-selected=true]{color:var(--rq-fg);border-bottom-color:var(--rq-accent)!important}.rq-tab:focus-visible,.rq-segb:focus-visible,.rq-row-i:focus-visible,.rq-iconx:focus-visible{outline:2px solid var(--rq-accent);outline-offset:-2px}"
 			+ ".rq-tabs.sub{background:none;gap:0}.rq-tabs.sub .rq-tab{padding:8px 12px;font-weight:500;font-size:12.5px}.rq-tabs.sub .rq-tab[aria-selected=true]{color:var(--rq-accent)}"
 			+ ".rq-todoform .rq-tabs{padding:0;background:none}.rq-todoform .rq-tabs .rq-tab{padding:6px 12px}"
+			+ ".rq-chase{display:flex;flex-direction:column;gap:8px;min-width:0}.rq-chase-table{width:100%;border-collapse:collapse;font-size:12px}.rq-chase-table th,.rq-chase-table td{text-align:left;vertical-align:top;padding:5px 8px;border:1px solid var(--rq-border);overflow-wrap:anywhere}.rq-chase-table th{background:var(--rq-layer);color:var(--rq-mute);font-weight:600}.rq-chase-act{display:block}.rq-chase-result{color:var(--rq-mute);margin-top:3px}"
 			+ ".rq-n{min-width:18px;padding:0 6px;border-radius:9px;background:var(--rq-layer2);color:var(--rq-mute);font-size:11px;line-height:18px;text-align:center;font-weight:600}"
 			+ ".rq-tab[aria-selected=true] .rq-n{background:var(--rq-accent);color:#fff}.rq-n.hot{background:var(--rq-accent);color:#fff}.rq-n.warn{background:var(--rq-warn);color:#fff}"
 			+ ".rq-search{flex:1;min-width:160px;max-width:320px;width:auto;margin:5px 0 5px auto;padding:4px 10px}.rq-tabs.sub select{width:auto;margin:5px 0 5px 8px;padding:4px 8px}"
@@ -2576,6 +2637,47 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				h("span", { className: "rq-sub rq-clamp" }, it.sessionTitle || ""));
 		}
 
+		/** The PR link of a row: only for an integer id and a plain repo name, so ADO text can never change where it points. */
+		const chaseHref = (row) => (Number.isInteger(row.id) && typeof row.repo === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(row.repo) ? "https://ingeniuxdev.visualstudio.com/DefaultCollection/Ingeniux/_git/" + row.repo + "/pullrequest/" + row.id : undefined);
+		/** The PR chase tab: Scan my PRs, a table of the PRs (PR, Status, To complete, Do) with a checkbox per offered action, the summary and Confirm. All ADO text is a React text child, never HTML. */
+		function PrChasePanel() {
+			const st = useStore();
+			const p = st.prChase;
+			const rows = p.rows || [];
+			const body = prChaseBody(st);
+			const summary = prChaseSummary(st);
+			const lock = p.scanning || p.running;
+			const now = Date.now();
+			return h("div", { className: "rq-chase" },
+				h("div", { className: "rq-row" },
+					h("button", { type: "button", className: "rq-btn", disabled: lock, onClick: loadPrChase }, p.scanning ? "Scanning…" : p.rows ? "Scan again" : "Scan my PRs"),
+					typeof p.scannedAt === "number" ? h("span", { className: "rq-sub" }, "Scanned " + fmtAge(now - p.scannedAt)) : null),
+				p.error ? h("div", { className: "rq-err" }, p.error) : null,
+				p.rows && !rows.length ? h("div", { className: "rq-sub" }, "No active PRs of yours were found.") : null,
+				rows.length ? h("table", { className: "rq-chase-table" },
+					h("thead", null, h("tr", null, ["PR", "Status", "To complete", "Do"].map((c) => h("th", { key: c }, c)))),
+					h("tbody", null, rows.map((r) => {
+						const href = chaseHref(r);
+						const acts = r.actions || [];
+						// A result belongs to the key that was sent (prId|kind|reviewer); it stays on its row even when the fresh scan no longer offers that action.
+						const keyed = Object.keys(p.results).filter((k) => k.indexOf(r.id + "|") === 0).map((k) => ({ k, r: p.results[k] }));
+						return h("tr", { key: r.id },
+							h("td", null, href ? h("a", { href, target: "_blank", rel: "noopener noreferrer" }, "#" + r.id) : h("span", null, "#" + String(r.id)), h("div", { className: "rq-sub" }, String(r.title == null ? "" : r.title))),
+							h("td", null, String(r.status == null ? "" : r.status)),
+							h("td", null, String(r.next == null ? "" : r.next)),
+							h("td", null,
+								acts.length ? acts.map((a) => h("label", { key: chaseKey(r.id, a.kind, a.reviewer), className: "rq-chase-act" },
+									h("input", { type: "checkbox", checked: !!p.ticks[chaseKey(r.id, a.kind, a.reviewer)], disabled: p.running, onChange: (e) => tickPrChase(r.id, a.kind, e.target.checked, a.reviewer) }),
+									" " + String(a.label || a.kind))) : h("span", { className: "rq-sub" }, "Nothing to do here"),
+								keyed.map((x) => h("div", { key: x.k, className: "rq-chase-result" }, (CHASE_RESULT[x.r.result] || String(x.r.result || "")) + (x.r.detail ? " (" + String(x.r.detail) + ")" : "")))));
+					}))) : null,
+				h("div", { className: "rq-row" },
+					h("span", { className: "rq-sub" }, summary),
+					h("span", { className: "rq-grow" }),
+					h("button", { type: "button", className: "rq-btn pri", disabled: p.running || !body.actions.length, onClick: runPrChase }, p.running ? "Working…" : "Confirm"),
+					h("button", { type: "button", className: "rq-link", disabled: p.running, onClick: closeTodoForm }, "Cancel")));
+		}
+
 		/** The "+ New todo" form: New session (the task, the workspace - "Choose for me" asks before anything starts - and Use SPARC) or Follow up (the text and which existing session, in words). */
 		function TodoForm() {
 			const st = useStore();
@@ -2584,8 +2686,10 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const follow = isFollowUpForm(f);
 			const note = follow ? undefined : workspacesNote(st.workspaces);
 			const submitOnKey = (e) => { if (isSubmitKey(e.nativeEvent || e)) { e.preventDefault(); submitTodo(); } };
+			const tabs = tabList("Kind of todo", "rq-tabs sub", [{ id: "new", label: "New session", disabled: f.busy || f.tuning }, { id: "followup", label: "Follow up", disabled: f.busy || f.tuning }, { id: "chase", label: "PR chase", disabled: f.busy || f.tuning }], follow ? "followup" : isChaseForm(f) ? "chase" : "new", setTodoMode);
+			if (isChaseForm(f)) return h("div", { className: "rq-todoform" }, tabs, h(PrChasePanel));
 			return h("div", { className: "rq-todoform" },
-				tabList("Kind of todo", "rq-tabs sub", [{ id: "new", label: "New session", disabled: f.busy || f.tuning }, { id: "followup", label: "Follow up", disabled: f.busy || f.tuning }], follow ? "followup" : "new", setTodoMode),
+				tabs,
 				h("textarea", { className: "rq-ta", autoFocus: true, placeholder: follow ? "What should the existing session do next? (Ctrl+Enter adds it)" : "What should the new session do? (Ctrl+Enter adds it)", value: f.text, disabled: f.busy || f.tuning, onChange: (e) => patchForm({ text: e.target.value, error: undefined }), onKeyDown: submitOnKey, onPaste: onPasteImages }),
 				((f.images && f.images.length) || f.uploading > 0) ? h("div", { className: "rq-thumbs" },
 					(f.images || []).map((im) => h("span", { key: im.id, className: "rq-thumb" },
@@ -2928,6 +3032,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		Object.assign(exports.__test, { patchForm, openTodoForm, closeTodoForm, installDraftFlush, canTune, nextFormAfterTune, tuneTodo, undoTune, setTuneAnswer, applyTuneAnswers, skipTuneQuestions, revealSessionRow, setHostOpen: (fn) => { hostApi.openSession = fn; }, setHostSidebar: (fn) => { hostApi.sidebar = fn; }, openGitTab, viewChanges, canViewChanges, imageFilesOf, addImages, removeImage, clearImages, TodoForm, loadEfforts });
 		Object.assign(exports.__test, { hotkeyAction, installHotkey, act, errorText, openSession, resolvedOpenAction, isButtonClick, Panel, PhoneHost, loadPhonePanel, viewOf, setView, nextTabId, openDialog, closeDialog, overlayKey, setPhoneImporter: (fn) => { phoneImporter = fn; phonePanel = undefined; } });
 		Object.assign(exports.__test, { loadGitView });
+		Object.assign(exports.__test, { isChaseForm, loadPrChase, tickPrChase, prChaseBody, prChaseSummary, runPrChase, PrChasePanel });
 		Object.assign(exports.__test, { Overlay, registerPanelView, openPanel, closePanel, togglePanel, togglePanelFull, panelShown, panelAvailable, PanelPane, Head });
 		Object.assign(exports.__test, { cardText, isCommitCard, changeLinks, loadChanges, ChangesRow, DiffPanelView, confirmLeavePanel, isPanelDirty: () => panelDirty });
 		return module.exports;

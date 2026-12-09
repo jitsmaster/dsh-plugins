@@ -659,18 +659,18 @@ test('Answer now (late) is a native details/summary; its open state is lateOpen'
 
 // ---- the todo form tabs ---------------------------------------------------------------------------------------------------------------
 
-test('the todo form kind is a tablist with two tabs (aria-selected), not toggle buttons', () => {
+test('the todo form kind is a tablist with three tabs (aria-selected), not toggle buttons', () => {
   const { T } = load()
   T.set({ todoForm: { open: true, text: '', workspaceId: '', sparc: false, busy: false } })
   const list = () => tablist(T.TodoForm(), 'Kind of todo')
   assert.ok(list())
-  assert.deepEqual(tabsOf(list()).map((t) => textOf(t)), ['New session', 'Follow up'])
-  assert.deepEqual(tabsOf(list()).map((t) => t.props['aria-selected']), [true, false])
-  assert.deepEqual(tabsOf(list()).map((t) => t.props.tabIndex), [0, -1])
+  assert.deepEqual(tabsOf(list()).map((t) => textOf(t)), ['New session', 'Follow up', 'PR chase'])
+  assert.deepEqual(tabsOf(list()).map((t) => t.props['aria-selected']), [true, false, false])
+  assert.deepEqual(tabsOf(list()).map((t) => t.props.tabIndex), [0, -1, -1])
   assert.equal(findAll(T.TodoForm(), (n) => n.props && 'aria-pressed' in n.props).length, 0)
   tabsOf(list())[1].props.onClick()
   assert.equal(T.state.todoForm.mode, 'followup')
-  assert.deepEqual(tabsOf(list()).map((t) => t.props['aria-selected']), [false, true])
+  assert.deepEqual(tabsOf(list()).map((t) => t.props['aria-selected']), [false, true, false])
   press(tabsOf(list())[1], 'ArrowLeft')
   assert.equal(T.state.todoForm.mode, 'new')
 })

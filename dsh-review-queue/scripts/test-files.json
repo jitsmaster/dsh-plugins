@@ -390,5 +390,6 @@
   "test/pr-chase-run.test.mjs",
   "test/pr-chase-server.test.mjs",
   "test/pr-chase-wiring.test.mjs",
-  "test/pr-chase-proxy.test.mjs"
+  "test/pr-chase-proxy.test.mjs",
+  "test/client-pr-chase.test.mjs"
 ]
