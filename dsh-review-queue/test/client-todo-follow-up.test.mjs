@@ -413,7 +413,7 @@ test('form: the switch changes the mode, choosing in the dropdown stores the ses
 test('form: the mode cannot be switched while a request is on its way', () => {
   const { T } = render()
   T.set({ todoForm: FORM({ busy: true }) })
-  assert.deepEqual(buttons(switchOf(T.TodoForm())).map((b) => b.props.disabled), [true, true])
+  assert.deepEqual(buttons(switchOf(T.TodoForm())).map((b) => b.props.disabled), [true, true, true])
 })
 
 test('form: Ctrl+Enter in the session dropdown adds the follow-up, plain Enter does nothing', async () => {

@@ -49,11 +49,12 @@ async function readImage(req, max = MAX_IMAGE_BYTES) {
 }
 
 // Logical outcomes: malformed input is a 400, a request that cannot apply now (gone, already answered) is a 409.
-const BAD_INPUT = new Set(['bad-images', 'bad-effort', 'too-many-images', 'unknown-image', 'bad-image', 'too-large', 'bad-answer', 'bad-decision', 'empty', 'too-long', 'bad-command', 'needs-confirm', 'needs-hold', 'unknown-workspace', 'no-workspace', 'empty-query', 'unknown-session', 'bad-mode', 'bad-source', 'bad-require-confirm', 'bad-review', 'bad-rule', 'bad-input', 'bad-email', 'bad-code'])
+const BAD_INPUT = new Set(['bad-images', 'bad-effort', 'too-many-images', 'unknown-image', 'bad-image', 'too-large', 'bad-answer', 'bad-decision', 'empty', 'too-long', 'bad-command', 'needs-confirm', 'needs-hold', 'unknown-workspace', 'no-workspace', 'empty-query', 'unknown-session', 'bad-mode', 'bad-source', 'bad-require-confirm', 'bad-review', 'bad-rule', 'bad-input', 'bad-email', 'bad-code', 'too-many'])
 // 'no-session' is a 409 for a reply or an archive (this app's controller does not know the session) but a 400 for a follow-up confirm with no session to send to.
 /** An id the triage routes accept: a string or a finite number (coerced with String); anything else never reaches the queue. */
 const validId = (v) => typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v))
 const BAD = { ok: false, error: 'bad-input' }
+const UNAVAILABLE = { ok: false, error: 'unavailable' }
 export const CONFIRM_BAD_INPUT = new Set(['no-session'])
 // The hub's answer when the owning app did not report back in time: a gateway timeout, not a refusal.
 const GATEWAY = new Set(['owner-timeout', 'unknown-outcome'])
@@ -109,6 +110,8 @@ export function createRouter({ queue, dev, pushRoutes }) {
     '/v1/tip-deeper': (b) => queue.tipDeeper(String(b.id)),
     '/v1/tip-todo': (b) => queue.tipTodo(String(b.id), workspaceOf(b)),
     '/v1/tip-survey': (b) => queue.tipSurvey(String(b.id), workspaceOf(b)),
+    '/v1/pr-chase/scan': () => (queue.prChaseScan ? queue.prChaseScan() : UNAVAILABLE),
+    '/v1/pr-chase/act': (b) => (queue.prChaseAct ? (Array.isArray(b.actions) ? queue.prChaseAct(b.actions.map((a) => ({ prId: a?.prId, kind: a?.kind, ...(a?.reviewer !== undefined ? { reviewer: a.reviewer } : {}) }))) : BAD) : UNAVAILABLE), // only { prId, kind, reviewer? } per action: pr-chase-run.js re-validates and decides from a fresh scan
     '/v1/stop': () => queue.stop(),
     '/v1/ui': (b) => queue.uiCommand(b.cmd),
     '/v1/reopen': (b) => queue.reopen(String(b.id)),

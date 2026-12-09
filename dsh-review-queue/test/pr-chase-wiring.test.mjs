@@ -1,0 +1,117 @@
+// PR chase wiring (index.js, service.js): config.prChase (default on) builds the runner and the queue gets prChaseScan / prChaseAct; the tunables and the state file.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createReviewQueuePlugin } from '../index.js'
+
+const row = (over = {}) => ({ id: 7, repo: 'CTnP-QA', repoId: 'r', title: 't', sourceBranch: 'task/1-x', mergeStatus: 'succeeded', autoComplete: false, isDraft: false, reviewers: [{ name: 'Laska Fitzhugh', email: 'laska.fitzhugh@ingeniux.com', vote: 0, required: true }], ciRounds: 1, newestBuild: null, buildPolicy: null, blockingFailing: [], activeThreads: 0, stuck: null, ...over })
+
+function setup(t, config = {}, { rows = [row()], env = { AZURE_DEVOPS_EXT_PAT: 'x' }, titles = [], clock } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'rq-'))
+  const disposers = []
+  const calls = []
+  const prompts = []
+  const controller = { list: async () => ({ items: titles.map((title, n) => ({ sessionId: 's' + n, projections: { values: { title } } })) }), prompt: async (req) => { prompts.push(req); return {} }, rename: async () => {}, create: async () => ({ sessionId: 'new' }) }
+  const ctx = {
+    on() {}, get: (name) => (name === 'sessionController' ? controller : undefined), effect: (f) => { disposers.push(f) }, logger: { warn() {}, info() {} },
+    inject: (_names, fn) => fn({ effect: (f) => f(), connection: { admit: () => ({}) }, webServer: { register() {} } }),
+  }
+  const run = async (script, args, opts) => {
+    const name = script.split(/[\\/]/).pop(); calls.push({ name, args, input: opts?.input })
+    if (name === 'scan.ps1') return { code: 0, stdout: JSON.stringify(rows) }
+    if (name === 'dm.ps1') return { code: 0, stdout: '{"ok":true}' }
+    return { code: 0, stdout: '{}' }
+  }
+  const made = createReviewQueuePlugin(ctx, { hub: false, stateDir: dir, prStatus: false, idleResume: false, prChaseDeps: { run, env, ...(clock ? { now: () => clock.t } : {}) }, ...config })
+  t.after(async () => { for (const f of disposers.splice(0)) await f()?.(); rmSync(dir, { recursive: true, force: true }) })
+  return { ...made, calls, dir, prompts }
+}
+const arg = (call, name) => call.args[call.args.indexOf(name) + 1]
+
+test('by default the queue has prChaseScan and prChaseAct, and a scan runs scan.ps1 with the default stuck minutes', async (t) => {
+  const { queue, calls } = setup(t)
+  assert.equal(typeof queue.prChaseScan, 'function'); assert.equal(typeof queue.prChaseAct, 'function')
+  const r = await queue.prChaseScan()
+  assert.equal(r.ok, true); assert.deepEqual(r.rows.map((x) => x.id), [7])
+  assert.equal(arg(calls[0], '-StuckMinutes'), '60')
+})
+
+test('prChase: false leaves the queue without the methods', (t) => {
+  const { queue } = setup(t, { prChase: false })
+  assert.equal(queue.prChaseScan, undefined); assert.equal(queue.prChaseAct, undefined)
+})
+
+test('prChaseStuckMinutes reaches the scan; a bad value (0, "x", negative) falls back to 60', async (t) => {
+  const a = setup(t, { prChaseStuckMinutes: 15 }); await a.queue.prChaseScan(); assert.equal(arg(a.calls[0], '-StuckMinutes'), '15')
+  for (const bad of [0, 'x', -5, NaN]) {
+    const b = setup(t, { prChaseStuckMinutes: bad }); await b.queue.prChaseScan(); assert.equal(arg(b.calls[0], '-StuckMinutes'), '60', String(bad))
+  }
+})
+
+test('prChaseRcEnvFile reaches dm.ps1 as -EnvFile; an empty or non-string value falls back to the default file', async (t) => {
+  const act = { prId: 7, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }
+  const a = setup(t, { prChaseRcEnvFile: 'D:\\x\\rc.env' }); assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'done')
+  assert.equal(arg(a.calls.find((c) => c.name === 'dm.ps1'), '-EnvFile'), 'D:\\x\\rc.env')
+  for (const bad of ['', 5, null]) {
+    const b = setup(t, { prChaseRcEnvFile: bad }); await b.queue.prChaseAct([act])
+    assert.match(arg(b.calls.find((c) => c.name === 'dm.ps1'), '-EnvFile'), /ado-monitor[\\/]\.env$/, String(bad))
+  }
+})
+
+test('prChaseStuckMinutes is clamped to 1..10080: too large ends at the maximum, tiny at 1, invalid at 60', async (t) => {
+  for (const [given, want] of [[1e21, '10080'], [1e305, '10080'], [10081, '10080'], [10080, '10080'], [0.5, '1'], [1, '1'], [Infinity, '60']]) {
+    const a = setup(t, { prChaseStuckMinutes: given }); await a.queue.prChaseScan(); assert.equal(arg(a.calls[0], '-StuckMinutes'), want, String(given))
+  }
+})
+
+test('prChaseDmWindowHours sets the window: a second DM inside it is already-pinged, one after it is sent again', async (t) => {
+  const act = { prId: 7, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }
+  const clock = { t: 1_000_000 }
+  const a = setup(t, { prChaseDmWindowHours: 1 }, { clock })
+  assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'done')
+  clock.t += 3600_000 - 1
+  assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'already-pinged', 'inside one hour')
+  clock.t += 2
+  assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'done', 'after one hour')
+  assert.equal(a.calls.filter((c) => c.name === 'dm.ps1').length, 2)
+})
+test('prChaseDmWindowHours: an invalid value falls back to 4 hours and a huge one is clamped to 720 hours', async (t) => {
+  const act = { prId: 7, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }
+  const result = async (config, afterMs) => {
+    const clock = { t: 1_000_000 }; const s = setup(t, config, { clock })
+    await s.queue.prChaseAct([act]); clock.t += afterMs
+    return (await s.queue.prChaseAct([act])).results[0].result
+  }
+  for (const bad of [0, 'x', -1, NaN, undefined]) {
+    assert.equal(await result({ prChaseDmWindowHours: bad }, 4 * 3600_000 - 1), 'already-pinged', String(bad))
+    assert.equal(await result({ prChaseDmWindowHours: bad }, 4 * 3600_000 + 1), 'done', String(bad))
+  }
+  for (const huge of [1e21, 1e305]) {
+    assert.equal(await result({ prChaseDmWindowHours: huge }, 720 * 3600_000 - 1), 'already-pinged', String(huge))
+    assert.equal(await result({ prChaseDmWindowHours: huge }, 720 * 3600_000 + 1), 'done', String(huge))
+  }
+})
+test('the state file pr-chase.json is written in stateDir after a DM and holds the pr|email key and a time only', async (t) => {
+  const { queue, dir } = setup(t)
+  const file = join(dir, 'pr-chase.json')
+  assert.equal(existsSync(file), false)
+  await queue.prChaseAct([{ prId: 7, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }])
+  const state = JSON.parse(readFileSync(file, 'utf8'))
+  assert.deepEqual(Object.keys(state), ['7|laska.fitzhugh@ingeniux.com']); assert.equal(typeof state['7|laska.fitzhugh@ingeniux.com'], 'number')
+})
+
+test('without a PAT the scan is no-pat and the PAT is never in the answer', async (t) => {
+  const { queue } = setup(t, {}, { env: {} })
+  assert.deepEqual(await queue.prChaseScan(), { ok: false, error: 'no-pat' })
+})
+test('fix-conflicts finds the "PR <n>" session through the queue and adds a follow-up todo card addressed to exactly that session (it waits for the user to confirm)', async (t) => {
+  const { queue, store, prompts } = setup(t, {}, { rows: [row({ mergeStatus: 'conflicts' })], titles: ['PR 70', 'PR 7'] })
+  const r = await queue.prChaseAct([{ prId: 7, kind: 'fix-conflicts' }])
+  assert.equal(r.results[0].result, 'queued', JSON.stringify(r))
+  await queue.todoIdle()
+  const [card, ...more] = store.list({ status: 'open' }).filter((i) => i.type === 'todo' && i.kind === 'followup')
+  assert.equal(more.length, 0); assert.equal(card.suggested?.sessionId, 's1', 'the exact "PR 7" session, not "PR 70"')
+  assert.match(card.text, /PR 7\b/); assert.deepEqual(prompts, [], 'nothing is sent before the user confirms')
+})

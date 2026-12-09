@@ -385,5 +385,12 @@
   "test/pr-status-fetch.test.mjs",
   "test/pr-status-run.test.mjs",
   "test/pr-status-card.test.mjs",
-  "test/pr-status-wiring.test.mjs"
+  "test/pr-status-wiring.test.mjs",
+  "test/pr-chase-core.test.mjs",
+  "test/pr-chase-scripts.test.mjs",
+  "test/pr-chase-run.test.mjs",
+  "test/pr-chase-server.test.mjs",
+  "test/pr-chase-wiring.test.mjs",
+  "test/pr-chase-proxy.test.mjs",
+  "test/client-pr-chase.test.mjs"
 ]
