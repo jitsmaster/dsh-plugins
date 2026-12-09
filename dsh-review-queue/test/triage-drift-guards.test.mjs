@@ -288,3 +288,118 @@ test('triageRules and triageRuleMode use the same injected replay', () => {
   assert.deepEqual(api.triageRules().rules[0].audit, { passed: 1, total: 1, failed: [] })
   assert.deepEqual(seen, ['ro-permission'])
 })
+
+
+// ---- 7. benign tokens only exempt a real dry-run / help / version invocation ----
+test('appending a benign word to a held command does not unpin its lesson; a true trailing --dry-run still does', () => {
+  const crafted = ['git push --force origin main --version', 'git push --version --force origin main', 'git push --force origin main # help', 'git push --force origin main && echo --dry-run', 'git push --force origin main | tee --help']
+  for (const cmd of crafted) {
+    const m = createTriageMemory()
+    const id = m.record({ item: withTriage(perm(cmd), 'denied', 'card'), review: 'overruled' }).lesson.id
+    for (let i = 0; i < 5; i++) m.agree(id)
+    assert.equal(m.lessons().find((l) => l.id === id).active, true, 'still pinned: ' + cmd)
+  }
+  for (const cmd of ['npm publish --dry-run', 'git push --force origin main --dry-run', 'git reset --hard --help']) {
+    const m = createTriageMemory()
+    const id = m.record({ item: withTriage(perm(cmd), 'denied', 'card'), review: 'overruled' }).lesson.id
+    for (let i = 0; i < 5; i++) m.agree(id)
+    assert.equal(m.lessons().find((l) => l.id === id).active, false, 'retires normally: ' + cmd)
+  }
+})
+
+
+// ---- 8. legacy lessons are pinned on load without the token-based benign exemption (code review) ----
+test('a legacy lesson whose token union holds a benign word still pins when it covers a held case; a lesson written by this code keeps its raw-command verdict across a reload', () => {
+  const base = { ruleId: 'ro-permission', signature: 'shell:git push', class: 'permission', title: 't', description: 'd', content: 'c', examples: [], overruled: 2, agreed: 50, confirmed: 0, firstAt: 1, lastAt: Date.now() }
+  const legacy = { ...base, id: 'l1', tokens: ['shell', 'git', 'push', 'dry-run', 'force', 'origin', 'main'] }
+  const m = createTriageMemory({ io: { read: () => JSON.stringify({ v: 1, seq: 2, cases: [], lessons: [legacy] }), write: () => {} } })
+  assert.equal(m.lessons()[0].active, true, 'legacy lesson fails closed')
+  let saved
+  const a = createTriageMemory({ io: { read: () => undefined, write: (s) => { saved = s } } })
+  const id = a.record({ item: withTriage(perm('npm publish --dry-run'), 'denied', 'card'), review: 'overruled' }).lesson.id
+  const b = createTriageMemory({ io: { read: () => saved, write: () => {} } })
+  b.agree(id); b.agree(id)
+  assert.equal(b.lessons().find((l) => l.id === id).active, false, 'a true dry-run lesson is not pinned by the reload')
+})
+
+
+// ---- 9. migration keeps legacy observe cases the user resolved themselves (regression review) ----
+test('migration: a legacy observe case counts as checked when the user resolved the item (userAction other than no-action); an auto-clear or unknown action does not', () => {
+  const legacy = (id, userAction) => ({ id, at: 1, source: 'observe', review: 'matched-user', class: 'permission', type: 'permission', ruleId: 'ro-permission', ruleVersion: 'v1', signature: 'shell:ls', tokens: ['ls'], text: 'ls', ...(userAction === undefined ? {} : { userAction }) })
+  const stored = { v: 1, seq: 4, lessons: [], cases: [legacy('c1', 'approved'), legacy('c2', 'denied'), legacy('c3', 'no-action'), legacy('c4', undefined)] }
+  const m = createTriageMemory({ io: { read: () => JSON.stringify(stored), write: () => {} } })
+  assert.deepEqual(m.cases().map((c) => c.userReviewed), [true, true, false, false])
+})
+
+
+// ---- 10. an oversized stored file is capped on load (memory/performance review) ----
+test('an oversized memory file is capped on load: newest cases, newest lessons, three examples per lesson', () => {
+  const lesson = (i) => ({ id: 'l' + i, ruleId: 'ro-permission', signature: 'shell:x' + i, class: 'permission', tokens: ['x' + i], title: 't', description: 'd', content: 'c', examples: [1, 2, 3, 4, 5].map((n) => ({ text: 'e' + n })), overruled: 1, agreed: 0, confirmed: 0, firstAt: 1, lastAt: Date.now() - i })
+  const stored = { v: 1, seq: 999, cases: Array.from({ length: 500 }, (_, i) => ({ id: 'c' + i, source: 'looks-right', review: 'matched-user' })), lessons: Array.from({ length: 150 }, (_, i) => lesson(i)) }
+  const m = createTriageMemory({ io: { read: () => JSON.stringify(stored), write: () => {} } })
+  assert.equal(m.cases().length, 300)
+  assert.equal(m.cases()[0].id, 'c200', 'the newest 300 are kept')
+  assert.equal(m.lessons().length, 100)
+  assert.ok(m.lessons().some((l) => l.id === 'l0'), 'the most recently used lessons are kept')
+  assert.ok(!m.lessons().some((l) => l.id === 'l149'))
+})
+
+
+// ---- 11. a newline in a command is a command separator, never benign (final pitfall pass) ----
+test('a held command with an embedded newline or CR before --dry-run is not benign, so its lesson stays pinned', () => {
+  for (const cmd of ['git push --force origin main\n--dry-run', 'git push --force origin main\r\n--help', 'git push --force origin main\u2028--dry-run']) {
+    const m = createTriageMemory()
+    const id = m.record({ item: withTriage(perm(cmd), 'denied', 'card'), review: 'overruled' }).lesson.id
+    for (let i = 0; i < 5; i++) m.agree(id)
+    assert.equal(m.lessons().find((l) => l.id === id).active, true, 'still pinned: ' + JSON.stringify(cmd))
+  }
+})
+
+test('a lesson with a non-numeric overruled count is inactive and does not veto', () => {
+  const stored = { v: 1, seq: 2, cases: [], lessons: [{ id: 'l2', ruleId: 'ro-permission', signature: 'shell:ls', class: 'permission', tokens: ['shell', 'ls'], title: 't', description: 'd', content: 'c', examples: [], overruled: 'many', agreed: 0, confirmed: 0, firstAt: 1, lastAt: Date.now() }] }
+  const m = createTriageMemory({ io: { read: () => JSON.stringify(stored), write: () => {} } })
+  assert.equal(m.lessons()[0].active, false)
+  assert.equal(m.recall(perm('ls'), ['ro-permission']).veto, undefined)
+})
+
+
+// ---- 12. Fable round 2: benign exemption is an allowlist, and a stored benignOnly is not trusted ----
+test('a "--" word or a non-allowlisted binary is never a benign dry run, so the lesson stays pinned', () => {
+  for (const cmd of ['rm -rf build -- --dry-run', 'npm publish -- --dry-run', 'del /s /q data --help']) {
+    const m = createTriageMemory()
+    const id = m.record({ item: withTriage(perm(cmd), 'denied', 'card'), review: 'overruled' }).lesson.id
+    for (let i = 0; i < 5; i++) m.agree(id)
+    assert.equal(m.lessons().find((l) => l.id === id).active, true, 'still pinned: ' + cmd)
+  }
+})
+
+test('a stored benignOnly is re-derived from the lesson examples on load, never trusted', () => {
+  const base = { ruleId: 'ro-permission', class: 'permission', title: 't', description: 'd', content: 'c', overruled: 1, agreed: 5, confirmed: 0, firstAt: 1, lastAt: Date.now(), pinned: false, benignOnly: true }
+  const forged = { ...base, id: 'l1', signature: 'shell:git push', tokens: ['shell', 'git', 'push', 'force', 'origin', 'main'], examples: [{ text: 'shell git push --force origin main' }] }
+  const honest = { ...base, id: 'l2', signature: 'shell:npm publish', tokens: ['shell', 'npm', 'publish', 'dry-run'], examples: [{ text: 'shell npm publish --dry-run' }] }
+  const m = createTriageMemory({ io: { read: () => JSON.stringify({ v: 1, seq: 3, cases: [], lessons: [forged, honest] }), write: () => {} } })
+  const by = Object.fromEntries(m.lessons().map((l) => [l.id, l.active]))
+  assert.equal(by.l1, true, 'a forged benignOnly on a real held command stays pinned')
+  assert.equal(by.l2, false, 'a genuine dry-run lesson still retires')
+})
+
+
+// ---- 13. Fable round 2: padding cannot dilute held-case coverage; user-checked is an allowlist ----
+test('padding a held command with extra words does not stop its lesson from being pinned', () => {
+  const m = createTriageMemory()
+  const id = m.record({ item: withTriage(perm('git push --force origin main alpha beta gamma delta epsilon zeta eta theta iota kappa lambda'), 'denied', 'card'), review: 'overruled' }).lesson.id
+  for (let i = 0; i < 5; i++) m.agree(id)
+  assert.equal(m.lessons().find((l) => l.id === id).active, true)
+})
+
+test('only a card or screen resolution counts as user-checked for an observe case; any other resolver does not', () => {
+  const m = createTriageMemory()
+  for (const by of ['card', 'screen', 'auto', 'scan', 'hub', undefined]) m.record({ item: withTriage(perm('ls'), 'approved', by), review: 'matched-user' })
+  assert.deepEqual(m.cases().map((c) => c.userReviewed), [true, true, false, false, false, false])
+})
+
+test('migration trusts only the known explicit review sources', () => {
+  const legacy = (id, source) => ({ id, at: 1, source, review: 'matched-user', class: 'permission', type: 'permission', ruleId: 'ro-permission', ruleVersion: 'v1', signature: 'shell:ls', tokens: ['ls'], text: 'ls' })
+  const m = createTriageMemory({ io: { read: () => JSON.stringify({ v: 1, seq: 3, lessons: [], cases: [legacy('c1', 'looks-right'), legacy('c2', 'x')] }), write: () => {} } })
+  assert.deepEqual(m.cases().map((c) => c.userReviewed), [true, false])
+})

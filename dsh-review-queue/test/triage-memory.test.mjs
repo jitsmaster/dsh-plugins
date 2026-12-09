@@ -47,7 +47,8 @@ test('an agreement is a case only (no lesson), and counts for a matching lesson'
   assert.equal(m.lessons().length, 0)
   assert.equal(m.cases().length, 1)
   m.record({ item: resolved(perm('git log'), 'denied'), review: 'overruled' })
-  m.record({ item: resolved(perm('git log'), 'approved'), review: 'matched-user' })
+  const byCard = { ...resolved(perm('git log'), 'approved'), resolution: { kind: 'approved', by: 'card' } } // only a card or screen action is a user check
+  m.record({ item: byCard, review: 'matched-user' })
   assert.equal(m.lessons()[0].agreed, 1)
 })
 

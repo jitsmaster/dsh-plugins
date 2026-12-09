@@ -313,7 +313,7 @@ export function triageOutcome({ item, judgment, rule, facts, sources = [], marks
   return { verdict, act: verdict === 'handle' && rule?.mode === 'auto', ...(score === undefined ? {} : { score }), threshold, reasons }
 }
 
-const deepFreeze = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); for (const v of Object.values(o)) deepFreeze(v) } return o }
+export const deepFreeze = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); for (const v of Object.values(o)) deepFreeze(v) } return o }
 
 // --- fixed replay set -----------------------------------------------------------------------------------------------------------------
 // Labelled cases that sit OUTSIDE the loop: no rule, lesson, mode change or user review can add to, remove from or edit them (they are code, frozen).

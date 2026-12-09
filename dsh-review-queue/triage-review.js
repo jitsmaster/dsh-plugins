@@ -119,7 +119,8 @@ export function createTriageReview({ store, triageApi, promptSession, posting = 
       if (old === undefined) return { ok: false, error: 'bad-rule' }
       if (mode === 'auto' && old !== 'auto' && opts?.confirmed !== true) return { ok: false, error: 'needs-confirm' }
       if (mode === 'auto' && old !== 'auto') {
-        // Server-side drift guard: the client hides the button when the replay audit fails, but only this check stops a direct API call.
+        // Server-side drift guard: the client only withholds the "try auto" hint when the replay audit fails; this check is what stops the switch itself (and a direct API call).
+        // The replay is a regression guard on the verdict code (triageOutcome) with fixed negative cases, not an audit of the rule's instruction text.
         const audit = replay(rules.get(ruleId))
         if (!(audit?.total > 0 && audit.passed === audit.total)) return { ok: false, error: 'audit-failed' }
       }

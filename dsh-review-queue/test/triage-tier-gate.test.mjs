@@ -47,7 +47,7 @@ test('auto question: a risk flag is vetoed', () => {
   assert.ok(o.reasons.includes('tier-above-auto'))
 })
 
-test('auto: an attention score of 30+ maps to Medium, so the gate vetoes even when the rule threshold would allow it', () => {
+test('auto: an attention score of 30+ maps to Medium, so the tier gate vetoes it', () => {
   const o = run('auto', { judgment: { ...GOOD, attention: 35 }, rule: { ...rule('auto'), threshold: 50 } })
   assert.ok(o.reasons.includes('tier-above-auto'))
   assert.equal(o.act, false)

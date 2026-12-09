@@ -34,7 +34,7 @@ test('LLM score gate: at or below the threshold is processed, above stays a card
   assert.deepEqual(run({ judgment: judgment({ attention: 26 }) }).reasons, ['score-above-threshold'])
   assert.equal(run({ judgment: judgment({ attention: 10 }), rule: rule({ threshold: 5 }) }).verdict, 'ask')
   assert.equal(run({ judgment: judgment({ attention: 5 }), rule: rule({ threshold: 5 }) }).verdict, 'handle')
-  assert.equal(run({ judgment: judgment({ attention: 1 }), rule: rule({ threshold: 500 }) }).verdict, 'handle', 'a threshold above 100 is capped, not a way to pass everything')
+  assert.equal(run({ judgment: judgment({ attention: 1 }), rule: rule({ threshold: 500 }) }).verdict, 'handle', 'a threshold above the default is capped at the default, not a way to pass everything')
   assert.equal(run({ judgment: judgment({ attention: 99 }), rule: rule({ threshold: 500 }) }).verdict, 'ask')
 })
 

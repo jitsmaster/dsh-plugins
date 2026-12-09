@@ -398,7 +398,7 @@ test('a rule block shows the replay audit result and how many cases were left ou
   assert.doesNotMatch(textOf(block(view(T), 'r2')), /replay audit|not counted/, 'no audit and no unreviewed cases: nothing shown')
 })
 
-test('a failing replay audit is shown as failed, with the number of cases that stayed unheld', () => {
+test('a failing replay audit is shown as FAILED with the passed count', () => {
   const { T } = load()
   const p = PAYLOAD()
   p.rules[0].audit = { passed: 12, total: 14, failed: ['auto:score-26', 'auto:score-30'] }
