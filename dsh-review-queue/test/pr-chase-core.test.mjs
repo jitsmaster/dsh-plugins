@@ -74,3 +74,30 @@ test('summaryLine', () => {
   assert.equal(summaryLine({ dm: 1, merge: 0, fix: 0 }), 'DM 1 reviewer')
   assert.equal(summaryLine({ dm: 0, merge: 0, fix: 0 }), '')
 })
+
+test('safeName strips control, bidi, zero-width and angle characters; it cuts by code point and trims after the cut', () => {
+  assert.equal(safeName('a\u202Eevil\u202C b'), 'aevil b', 'bidi override and pop')
+  assert.equal(safeName('a\u2066x\u2069'), 'ax', 'bidi isolates')
+  assert.equal(safeName('a\u0085b\u009Fc'), 'abc', 'C1 controls')
+  assert.equal(safeName('a\u200Bb\u200Fc\u2028d\uFEFFe'), 'abcde', 'zero-width, line separator and BOM')
+  assert.equal(safeName('<b>x</b>'), 'bx/b', 'angle brackets are removed')
+  const boundary = 'x'.repeat(59) + '\u{1F600}' + 'tail'
+  const cut = safeName(boundary)
+  assert.equal(Array.from(cut).length, 60); assert.ok(cut.endsWith('\u{1F600}'), 'the pair at the boundary stays whole')
+  assert.equal(cut.isWellFormed(), true, 'no lone surrogate')
+  assert.equal(safeName('x'.repeat(59) + ' ' + 'tail'), 'x'.repeat(59), 'a space left at the end by the cut is trimmed')
+  assert.equal(safeName(' \u202E '), 'reviewer'); assert.equal(safeName(null), 'reviewer')
+})
+test('a hostile stuck text or blocker name is cleaned in the status and next-step text', () => {
+  const evil = 'x\u202Ey\u0007\n<script>' + 'z'.repeat(100)
+  const s = statusText(row({ stuck: evil }), 'ForceMergeCandidate')
+  assert.ok(!/[\u202E\u0007\n<>]/.test(s)); assert.ok(s.length < 120)
+  const b = row({ blockingFailing: [evil], activeThreads: 0 })
+  assert.ok(!/[\u202E\u0007\n<>]/.test(statusText(b, 'BlockedByOtherPolicy'))); assert.ok(!/[\u202E\u0007\n<>]/.test(nextStep(b, 'BlockedByOtherPolicy')))
+})
+test('votes 5 and 10 together are Other: only a unanimous 10 is approved', () => {
+  assert.equal(classify(row({ reviewers: [rev('A B', 5), rev('C D', 10)] })), 'Other')
+})
+test('the force-merge row says it is a normal completion', () => {
+  assert.equal(nextStep(row({ stuck: 'x' }), 'ForceMergeCandidate'), 'Merge now (normal completion)')
+})

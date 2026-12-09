@@ -299,17 +299,19 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
     ...(config.tipSurveyDeps ?? {}),
   }
   // PR chase tab (pr-chase-run.js): on unless prChase: false. The scan, the merge and the DM run the scripts of scripts/pr-chase with the PAT from the environment only; a DM is remembered in pr-chase.json (the state file holds the object, fileIo the text).
-  // Tunables: prChaseRcEnvFile (the RingCentral env file, default ~/.claude/skills/ado-monitor/.env), prChaseStuckMinutes (60), prChaseDmWindowHours (4); an invalid value falls back to the default. config.prChaseDeps replaces { run, env } (tests).
+  // Tunables: prChaseRcEnvFile (the RingCentral env file, default ~/.claude/skills/ado-monitor/.env), prChaseStuckMinutes (60), prChaseDmWindowHours (4); a non-number or non-positive value falls back to the default, a number outside the range is clamped (stuck minutes 1..10080, DM window 1..720 hours). config.prChaseDeps replaces { run, env, now } and is a test seam only.
   // `queue` is created below: the two lambdas close over it and run only on a user action, after construction.
   const positiveNum = (v, d) => (Number.isFinite(v) && v > 0 ? v : d)
+  const clampedNum = (v, d, min, max) => Math.min(max, Math.max(min, positiveNum(v, d)))
   const prChaseFile = stateDir ? fileIo(join(stateDir, 'pr-chase.json')) : undefined
   const prChase = config.prChase === false ? undefined : createPrChase({
     scriptsDir: join(HERE, 'scripts', 'pr-chase'),
     rcEnvFile: typeof config.prChaseRcEnvFile === 'string' && config.prChaseRcEnvFile ? config.prChaseRcEnvFile : join(homedir(), '.claude', 'skills', 'ado-monitor', '.env'),
-    stuckMinutes: positiveNum(config.prChaseStuckMinutes, 60),
-    dmWindowMs: positiveNum(config.prChaseDmWindowHours, 4) * 3600_000,
+    stuckMinutes: clampedNum(config.prChaseStuckMinutes, 60, 1, 10080),
+    dmWindowMs: clampedNum(config.prChaseDmWindowHours, 4, 1, 720) * 3600_000,
     env: config.prChaseDeps?.env ?? process.env,
     ...(config.prChaseDeps?.run ? { run: config.prChaseDeps.run } : {}),
+    ...(config.prChaseDeps?.now ? { now: config.prChaseDeps.now } : {}),
     io: prChaseFile ? { read: () => { try { const text = prChaseFile.read(); return text ? JSON.parse(text) : undefined } catch { return undefined } }, write: (state) => prChaseFile.write(JSON.stringify(state)) } : undefined,
     log,
     sessionsOf: () => queue.followUpSessions({ snippets: false }),

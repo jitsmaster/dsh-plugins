@@ -7,8 +7,8 @@ $ErrorActionPreference = 'Stop'
 function Fail([string]$Message) { [Console]::Error.WriteLine('pr-chase dm: ' + $Message); exit 1 }
 function StatusOf($err) { try { return [int]$err.Exception.Response.StatusCode } catch { return 0 } }
 
-# The recipient is only ever used as this validated value (the first character must be alphanumeric, so it can never look like an option).
-if ($To -notmatch '^[A-Za-z0-9][A-Za-z0-9._%+-]{0,63}@[A-Za-z0-9.-]{1,120}\.[A-Za-z]{2,24}$') { Fail 'bad recipient' }
+# The recipient is only ever used as this validated value (the first character must be alphanumeric, so it can never look like an option; \z, not $, so a trailing newline is refused).
+if ($To -notmatch '^[A-Za-z0-9][A-Za-z0-9._%+-]{0,63}@[A-Za-z0-9.-]{1,120}\.[A-Za-z]{2,24}\z') { Fail 'bad recipient' }
 
 # Stdin as raw bytes decoded as UTF-8, so the console code page cannot garble the text.
 $stdin = [Console]::OpenStandardInput()

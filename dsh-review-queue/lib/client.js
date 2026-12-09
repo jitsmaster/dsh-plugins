@@ -1474,7 +1474,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		const workspacesNote = (list) => (Array.isArray(list) && !list.length ? "No workspace is listed yet (the app may still be loading them). Choose for me works without one." : undefined);
 		// Each tune takes a number; closing or reopening the form takes the next one, so the answer of a tune from before is ignored and cannot overwrite the saved draft.
 		let tuneSeq = 0;
-		function openTodoForm() { if (!state.todoForm.open) tuneSeq++; patchForm({ open: true, error: undefined }); if (isFollowUpForm(state.todoForm)) loadFollowSessions(); else { loadWorkspaces(); loadEfforts(); } }
+		function openTodoForm() { if (!state.todoForm.open) tuneSeq++; patchForm({ open: true, error: undefined }); if (isFollowUpForm(state.todoForm)) loadFollowSessions(); else if (!isChaseForm(state.todoForm)) { loadWorkspaces(); loadEfforts(); } }
 		/** The switch of the form: New session (the dropdown needs the workspaces) or Follow up (its dropdown needs the sessions, never the workspaces). */
 		function setTodoMode(mode) { patchForm({ mode: mode === "followup" ? "followup" : mode === "chase" ? "chase" : "new", error: undefined }); if (mode === "chase") return; if (mode === "followup") loadFollowSessions(); else { ensureWorkspaces(); loadEfforts(); } }
 		/** Hides the form. Does nothing while an add is in flight (the Cancel button is disabled then too): a refusal must find the form open to show its reason. */
@@ -1483,8 +1483,9 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		/** The words of each error code of the two PR chase routes. */
 		const CHASE_ERRORS = { "no-pat": "Set AZURE_DEVOPS_EXT_PAT for the DSH server, then scan again.", "scan-failed": "The scan failed. Try again.", busy: "An action is still running.", unavailable: "PR chase is switched off or not available in this app.", "too-many": "Too many actions at once (30 at most).", "bad-input": "That request was not valid." };
 		/** The words of each per-action result of the act route. */
-		const CHASE_RESULT = { done: "DM sent", "already-pinged": "Already pinged recently", "no-email": "No email for that reviewer", "dm-failed": "DM failed", merged: "Merged", "merge-rejected": "Not merged", "no-session": "No session found for this PR", queued: "Fix card queued: confirm it in the queue", changed: "Changed since the scan, nothing done", failed: "Failed" };
+		const CHASE_RESULT = { done: "DM sent", "already-pinged": "Already pinged recently", "dm-failed": "DM failed", merged: "Merged", "merge-rejected": "Not merged", "no-session": "No session found for this PR", queued: "Fix card queued: confirm it in the queue", changed: "Changed since the scan, nothing done", failed: "Failed" };
 		/** The key of one action of one PR (ticks and results): the id, the kind and, for a DM, the reviewer. */
+		const CHASE_KIND = { dm: "DM", merge: "Merge", "fix-conflicts": "Fix conflicts" };
 		const chaseKey = (prId, kind, reviewer) => prId + "|" + kind + "|" + (reviewer || "");
 		/** Ticks or unticks an action of a row. An action the row does not offer is ignored. */
 		function tickPrChase(prId, kind, on, reviewer) {
@@ -1510,21 +1511,21 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			if (c.fix) parts.push("ask " + c.fix + (c.fix === 1 ? " session" : " sessions") + " to fix conflicts");
 			return parts.join(", ");
 		}
-		/** Scans the user's PRs (the button): stores the rows and the time, clears the ticks; an error becomes words. Does nothing while a scan runs. */
-		async function loadPrChase() {
-			if (state.prChase.scanning) return;
+		/** Scans the user's PRs: stores the rows and the time, clears the ticks; an error becomes words. Does nothing while a scan runs. A manual scan (the button) also clears the results of the earlier actions; the scan after an action passes { keepResults: true } so they stay. */
+		async function loadPrChase(opts) {
+			if (state.prChase.scanning) return; const keepResults = !!(opts && opts.keepResults === true);
 			set({ prChase: { ...state.prChase, scanning: true, error: undefined } });
 			try {
 				const res = await fetch(API + "/v1/pr-chase/scan", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: "{}" });
 				const j = await res.json().catch(() => ({}));
-				if (res.ok && j && j.ok) set({ prChase: { ...state.prChase, scanning: false, rows: j.rows, scannedAt: j.scannedAt, ticks: {} } });
+				if (res.ok && j && j.ok) set({ prChase: { ...state.prChase, scanning: false, rows: j.rows, scannedAt: j.scannedAt, ticks: {}, results: keepResults ? state.prChase.results : {} } });
 				else set({ prChase: { ...state.prChase, scanning: false, error: res.status === 404 ? OLD_SERVER : (CHASE_ERRORS[j && j.error] || "The scan failed. Try again.") } });
 			} catch (_e) { set({ prChase: { ...state.prChase, scanning: false, error: "The scan failed. Try again." } }); }
 		}
-		/** Confirm: sends the ticked actions once, files each result under its own key (the server may skip a duplicate, so never by position), clears the ticks and scans again. A failure keeps the ticks. */
+		/** Confirm: sends the ticked actions once, files each result under its own key (the server may skip a duplicate, so never by position), clears the ticks and scans again (keeping the results). A failure keeps the ticks. Does nothing while a scan runs (Confirm is disabled then too), so the scan after the action is never skipped by the single-flight check of loadPrChase. */
 		async function runPrChase() {
 			const body = prChaseBody(state);
-			if (state.prChase.running || !body.actions.length) return;
+			if (state.prChase.running || state.prChase.scanning || !body.actions.length) return;
 			set({ prChase: { ...state.prChase, running: true, error: undefined } });
 			try {
 				const res = await fetch(API + "/v1/pr-chase/act", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -1533,9 +1534,9 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 					const results = { ...state.prChase.results };
 					for (const r of Array.isArray(j.results) ? j.results : []) results[chaseKey(r.prId, r.kind, r.reviewer)] = { result: r.result, detail: r.detail };
 					set({ prChase: { ...state.prChase, running: false, ticks: {}, results } });
-					await loadPrChase();
+					await loadPrChase({ keepResults: true });
 				} else set({ prChase: { ...state.prChase, running: false, error: res.status === 404 ? OLD_SERVER : (CHASE_ERRORS[j && j.error] || "The action failed.") } });
-			} catch (_e) { set({ prChase: { ...state.prChase, running: false, error: "The action failed." } }); }
+			} catch (_e) { set({ prChase: { ...state.prChase, running: false, error: "The connection dropped; the action may still be running. Scan again." } }); }
 		}
 		// ---- Pasted images of the New session form (never part of the saved draft: the files live on the PC until the todo starts) ----
 		let imageEpoch = 0; // a new number whenever the images are cleared: an upload that was on its way then is dropped
@@ -1957,7 +1958,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			+ ".rq-tab[aria-selected=true]{color:var(--rq-fg);border-bottom-color:var(--rq-accent)!important}.rq-tab:focus-visible,.rq-segb:focus-visible,.rq-row-i:focus-visible,.rq-iconx:focus-visible{outline:2px solid var(--rq-accent);outline-offset:-2px}"
 			+ ".rq-tabs.sub{background:none;gap:0}.rq-tabs.sub .rq-tab{padding:8px 12px;font-weight:500;font-size:12.5px}.rq-tabs.sub .rq-tab[aria-selected=true]{color:var(--rq-accent)}"
 			+ ".rq-todoform .rq-tabs{padding:0;background:none}.rq-todoform .rq-tabs .rq-tab{padding:6px 12px}"
-			+ ".rq-chase{display:flex;flex-direction:column;gap:8px;min-width:0}.rq-chase-table{width:100%;border-collapse:collapse;font-size:12px}.rq-chase-table th,.rq-chase-table td{text-align:left;vertical-align:top;padding:5px 8px;border:1px solid var(--rq-border);overflow-wrap:anywhere}.rq-chase-table th{background:var(--rq-layer);color:var(--rq-mute);font-weight:600}.rq-chase-act{display:block}.rq-chase-result{color:var(--rq-mute);margin-top:3px}"
+			+ ".rq-chase{display:flex;flex-direction:column;gap:8px;min-width:0}.rq-chase-table{width:100%;border-collapse:collapse;font-size:12px}.rq-chase-table th,.rq-chase-table td{text-align:left;vertical-align:top;padding:5px 8px;border:1px solid var(--rq-border);overflow-wrap:anywhere}.rq-chase-table th{background:var(--rq-layer);color:var(--rq-mute);font-weight:600}.rq-chase-act{display:block}.rq-chase-result{color:var(--rq-mute);margin-top:3px}.rq-chase-results{overflow-wrap:anywhere}.rq-chase-orphan{margin-top:3px}"
 			+ ".rq-n{min-width:18px;padding:0 6px;border-radius:9px;background:var(--rq-layer2);color:var(--rq-mute);font-size:11px;line-height:18px;text-align:center;font-weight:600}"
 			+ ".rq-tab[aria-selected=true] .rq-n{background:var(--rq-accent);color:#fff}.rq-n.hot{background:var(--rq-accent);color:#fff}.rq-n.warn{background:var(--rq-warn);color:#fff}"
 			+ ".rq-search{flex:1;min-width:160px;max-width:320px;width:auto;margin:5px 0 5px auto;padding:4px 10px}.rq-tabs.sub select{width:auto;margin:5px 0 5px 8px;padding:4px 8px}"
@@ -2647,10 +2648,12 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const body = prChaseBody(st);
 			const summary = prChaseSummary(st);
 			const lock = p.scanning || p.running;
+				// A result whose PR is no longer in the scan (a merged PR drops out of the active list) is listed under the table so it is not lost.
+				const gone = Object.keys(p.results).filter((k) => !rows.some((r) => k.indexOf(r.id + "|") === 0)).map((k) => { const parts = k.split("|"); return { k, id: parts[0], kind: parts[1], reviewer: parts.slice(2).join("|"), r: p.results[k] }; });
 			const now = Date.now();
 			return h("div", { className: "rq-chase" },
 				h("div", { className: "rq-row" },
-					h("button", { type: "button", className: "rq-btn", disabled: lock, onClick: loadPrChase }, p.scanning ? "Scanning…" : p.rows ? "Scan again" : "Scan my PRs"),
+					h("button", { type: "button", className: "rq-btn", disabled: lock, onClick: () => loadPrChase() }, p.scanning ? "Scanning…" : p.rows ? "Scan again" : "Scan my PRs"),
 					typeof p.scannedAt === "number" ? h("span", { className: "rq-sub" }, "Scanned " + fmtAge(now - p.scannedAt)) : null),
 				p.error ? h("div", { className: "rq-err" }, p.error) : null,
 				p.rows && !rows.length ? h("div", { className: "rq-sub" }, "No active PRs of yours were found.") : null,
@@ -2667,15 +2670,16 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 							h("td", null, String(r.next == null ? "" : r.next)),
 							h("td", null,
 								acts.length ? acts.map((a) => h("label", { key: chaseKey(r.id, a.kind, a.reviewer), className: "rq-chase-act" },
-									h("input", { type: "checkbox", checked: !!p.ticks[chaseKey(r.id, a.kind, a.reviewer)], disabled: p.running, onChange: (e) => tickPrChase(r.id, a.kind, e.target.checked, a.reviewer) }),
+									h("input", { type: "checkbox", checked: !!p.ticks[chaseKey(r.id, a.kind, a.reviewer)], disabled: lock, onChange: (e) => tickPrChase(r.id, a.kind, e.target.checked, a.reviewer) }),
 									" " + String(a.label || a.kind))) : h("span", { className: "rq-sub" }, "Nothing to do here"),
 								keyed.map((x) => h("div", { key: x.k, className: "rq-chase-result" }, (CHASE_RESULT[x.r.result] || String(x.r.result || "")) + (x.r.detail ? " (" + String(x.r.detail) + ")" : "")))));
 					}))) : null,
-				h("div", { className: "rq-row" },
-					h("span", { className: "rq-sub" }, summary),
-					h("span", { className: "rq-grow" }),
-					h("button", { type: "button", className: "rq-btn pri", disabled: p.running || !body.actions.length, onClick: runPrChase }, p.running ? "Working…" : "Confirm"),
-					h("button", { type: "button", className: "rq-link", disabled: p.running, onClick: closeTodoForm }, "Cancel")));
+					gone.length ? h("div", { className: "rq-chase-results" }, h("div", { className: "rq-sub" }, "Results"), gone.map((x) => h("div", { key: x.k, className: "rq-chase-orphan" }, "#" + x.id + " " + (CHASE_KIND[x.kind] || x.kind) + (x.reviewer ? " " + x.reviewer : "") + ": " + (CHASE_RESULT[x.r.result] || String(x.r.result || "")) + (x.r.detail ? " (" + String(x.r.detail) + ")" : "")))) : null,
+					h("div", { className: "rq-row" },
+						h("span", { className: "rq-sub" }, summary),
+						h("span", { className: "rq-grow" }),
+						h("button", { type: "button", className: "rq-btn pri", disabled: lock || !body.actions.length, onClick: runPrChase }, p.running ? "Working…" : "Confirm"),
+						h("button", { type: "button", className: "rq-link", disabled: p.running, onClick: closeTodoForm }, "Cancel")));
 		}
 
 		/** The "+ New todo" form: New session (the task, the workspace - "Choose for me" asks before anything starts - and Use SPARC) or Follow up (the text and which existing session, in words). */
@@ -3007,7 +3011,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			// The right panel service is read when the button is used, not injected: a DSH without it must not keep this plugin from loading.
 			hostApi.sidebar = typeof ctx.get === "function" ? () => { try { const s = ctx.get("sidebarRight"); return s && typeof s.openTab === "function" ? s : undefined; } catch (_e) { return undefined; } } : undefined;
 			stopped = false;
-			if (state.todoForm.open) { if (isFollowUpForm(state.todoForm)) loadFollowSessions(); else { ensureWorkspaces(); loadEfforts(); } } // a draft restored open needs its dropdown (the workspaces, or for a follow-up the sessions)
+			if (state.todoForm.open) { if (isFollowUpForm(state.todoForm)) loadFollowSessions(); else if (!isChaseForm(state.todoForm)) { ensureWorkspaces(); loadEfforts(); } } // a draft restored open needs its dropdown (the workspaces, or for a follow-up the sessions); the PR chase tab has none
 			ctx.effect(() => { pollLoop(); return () => { stopped = true; if (pollCtl) pollCtl.abort(); }; }, "review-queue: polling");
 			ctx.effect(() => (typeof document === "undefined" || typeof document.addEventListener !== "function" ? () => {} : installRepoll(document)), "review-queue: visibility");
 			ctx.effect(mountOverlayRoot, "review-queue: overlay");

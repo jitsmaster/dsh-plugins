@@ -8,7 +8,7 @@ import { createReviewQueuePlugin } from '../index.js'
 
 const row = (over = {}) => ({ id: 7, repo: 'CTnP-QA', repoId: 'r', title: 't', sourceBranch: 'task/1-x', mergeStatus: 'succeeded', autoComplete: false, isDraft: false, reviewers: [{ name: 'Laska Fitzhugh', email: 'laska.fitzhugh@ingeniux.com', vote: 0, required: true }], ciRounds: 1, newestBuild: null, buildPolicy: null, blockingFailing: [], activeThreads: 0, stuck: null, ...over })
 
-function setup(t, config = {}, { rows = [row()], env = { AZURE_DEVOPS_EXT_PAT: 'x' }, titles = [] } = {}) {
+function setup(t, config = {}, { rows = [row()], env = { AZURE_DEVOPS_EXT_PAT: 'x' }, titles = [], clock } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'rq-'))
   const disposers = []
   const calls = []
@@ -24,7 +24,7 @@ function setup(t, config = {}, { rows = [row()], env = { AZURE_DEVOPS_EXT_PAT: '
     if (name === 'dm.ps1') return { code: 0, stdout: '{"ok":true}' }
     return { code: 0, stdout: '{}' }
   }
-  const made = createReviewQueuePlugin(ctx, { hub: false, stateDir: dir, prStatus: false, idleResume: false, prChaseDeps: { run, env }, ...config })
+  const made = createReviewQueuePlugin(ctx, { hub: false, stateDir: dir, prStatus: false, idleResume: false, prChaseDeps: { run, env, ...(clock ? { now: () => clock.t } : {}) }, ...config })
   t.after(async () => { for (const f of disposers.splice(0)) await f()?.(); rmSync(dir, { recursive: true, force: true }) })
   return { ...made, calls, dir, prompts }
 }
@@ -60,14 +60,39 @@ test('prChaseRcEnvFile reaches dm.ps1 as -EnvFile; an empty or non-string value 
   }
 })
 
-test('prChaseDmWindowHours sets the window: a second DM inside it is already-pinged, an invalid value falls back to 4 hours', async (t) => {
-  const act = { prId: 7, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }
-  const a = setup(t, {}); assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'done'); assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'already-pinged')
-  for (const bad of [0, 'x']) {
-    const b = setup(t, { prChaseDmWindowHours: bad }); await b.queue.prChaseAct([act]); assert.equal((await b.queue.prChaseAct([act])).results[0].result, 'already-pinged', String(bad) + ' is the 4 hour default')
+test('prChaseStuckMinutes is clamped to 1..10080: too large ends at the maximum, tiny at 1, invalid at 60', async (t) => {
+  for (const [given, want] of [[1e21, '10080'], [1e305, '10080'], [10081, '10080'], [10080, '10080'], [0.5, '1'], [1, '1'], [Infinity, '60']]) {
+    const a = setup(t, { prChaseStuckMinutes: given }); await a.queue.prChaseScan(); assert.equal(arg(a.calls[0], '-StuckMinutes'), want, String(given))
   }
 })
 
+test('prChaseDmWindowHours sets the window: a second DM inside it is already-pinged, one after it is sent again', async (t) => {
+  const act = { prId: 7, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }
+  const clock = { t: 1_000_000 }
+  const a = setup(t, { prChaseDmWindowHours: 1 }, { clock })
+  assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'done')
+  clock.t += 3600_000 - 1
+  assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'already-pinged', 'inside one hour')
+  clock.t += 2
+  assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'done', 'after one hour')
+  assert.equal(a.calls.filter((c) => c.name === 'dm.ps1').length, 2)
+})
+test('prChaseDmWindowHours: an invalid value falls back to 4 hours and a huge one is clamped to 720 hours', async (t) => {
+  const act = { prId: 7, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }
+  const result = async (config, afterMs) => {
+    const clock = { t: 1_000_000 }; const s = setup(t, config, { clock })
+    await s.queue.prChaseAct([act]); clock.t += afterMs
+    return (await s.queue.prChaseAct([act])).results[0].result
+  }
+  for (const bad of [0, 'x', -1, NaN, undefined]) {
+    assert.equal(await result({ prChaseDmWindowHours: bad }, 4 * 3600_000 - 1), 'already-pinged', String(bad))
+    assert.equal(await result({ prChaseDmWindowHours: bad }, 4 * 3600_000 + 1), 'done', String(bad))
+  }
+  for (const huge of [1e21, 1e305]) {
+    assert.equal(await result({ prChaseDmWindowHours: huge }, 720 * 3600_000 - 1), 'already-pinged', String(huge))
+    assert.equal(await result({ prChaseDmWindowHours: huge }, 720 * 3600_000 + 1), 'done', String(huge))
+  }
+})
 test('the state file pr-chase.json is written in stateDir after a DM and holds the pr|email key and a time only', async (t) => {
   const { queue, dir } = setup(t)
   const file = join(dir, 'pr-chase.json')

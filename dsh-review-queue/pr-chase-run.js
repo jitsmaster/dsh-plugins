@@ -6,6 +6,9 @@ const MAX_ACTIONS = 30
 const KINDS = new Set(['dm', 'merge', 'fix-conflicts'])
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/
 const REPO = /^[A-Za-z0-9._-]{1,64}$/
+const SHA1 = /^[0-9a-f]{40}$/
+const GREETING_NAME = /^[\p{L}][\p{L}'’.-]{0,29}$/u
+const withoutPat = (env) => Object.fromEntries(Object.entries(env ?? {}).filter(([k]) => k.toUpperCase() !== 'AZURE_DEVOPS_EXT_PAT'))
 const PR_URL = 'https://ingeniuxdev.visualstudio.com/DefaultCollection/Ingeniux/_git/'
 const isPrId = (v) => Number.isInteger(v) && v > 0 && v < 1_000_000_000
 
@@ -46,19 +49,23 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
   async function sendDm(row, email) {
     const st = dmState(); const key = row.id + '|' + email
     if (now() - (st[key] ?? -Infinity) < dmWindowMs) return { result: 'already-pinged' }
-    const first = safeName(row.reviewers.find((x) => x.email === email)?.name).split(' ')[0]
-    const text = 'Hi ' + first + ', the CI review is done on one of my PRs and it is waiting for your review whenever you have a minute.\n' + PR_URL + row.repo + '/pullrequest/' + row.id
+    const rawName = row.reviewers.find((x) => x.email === email)?.name
+    const token = typeof rawName === 'string' ? safeName(rawName).split(' ')[0] : ''
+    const greeting = GREETING_NAME.test(token) ? 'Hi ' + token + ',' : 'Hi,' // anything that is not a plain name (@everyone, a URL, markup) is never echoed
+    const text = greeting + ' the CI review is done on one of my PRs and it is waiting for your review whenever you have a minute.\n' + PR_URL + row.repo + '/pullrequest/' + row.id
     let res
-    try { res = await run(script('dm.ps1'), ['-EnvFile', String(rcEnvFile), '-To', email], { env, timeoutMs: 30_000, input: JSON.stringify({ text }) }) } catch { return { result: 'dm-failed' } }
+    try { res = await run(script('dm.ps1'), ['-EnvFile', String(rcEnvFile), '-To', email], { env: withoutPat(env), timeoutMs: 60_000, input: JSON.stringify({ text }) }) } catch { return { result: 'dm-failed' } }
     if (res?.code !== 0) return { result: 'dm-failed' }
     st[key] = now(); try { io?.write?.(st) } catch { /* the window just is not remembered */ }
     return { result: 'done' }
   }
 
+  // The merge is pinned to the commit the scan saw: complete.ps1 refuses (source-moved) when the branch has moved since.
   async function merge(row) {
+    if (typeof row.sourceCommit !== 'string' || !SHA1.test(row.sourceCommit)) return { result: 'changed', detail: 'no commit to pin' }
     let res
-    try { res = await run(script('complete.ps1'), ['-PrId', String(row.id)], { env, timeoutMs: mergeTimeoutMs }) } catch { return { result: 'merge-rejected', detail: 'failed' } }
-    let j; try { j = JSON.parse(res.stdout.trim().split('\n').pop()) } catch { return { result: 'merge-rejected', detail: 'no answer' } }
+    try { res = await run(script('complete.ps1'), ['-PrId', String(row.id), '-Commit', row.sourceCommit], { env, timeoutMs: mergeTimeoutMs }) } catch { return { result: 'merge-rejected', detail: 'failed' } }
+    let j; try { j = JSON.parse(String(res?.stdout ?? '').trim().split('\n').pop()) } catch { return { result: 'merge-rejected', detail: 'no answer from the script; check the PR' } }
     if (j?.status === 'completed') return { result: 'merged', detail: String(j.mergeCommit ?? '').slice(0, 12) }
     const why = j?.error ? String(j.error) + (j.detail ? ': ' + String(j.detail) : '') : 'still active, mergeStatus ' + String(j?.mergeStatus ?? 'unknown')
     return { result: 'merge-rejected', detail: why.replace(/\s+/g, ' ').slice(0, 200) }

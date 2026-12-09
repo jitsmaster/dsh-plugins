@@ -1,6 +1,7 @@
 # Read-only scan of the signed-in user's active Azure DevOps PRs (Ingeniux project).
 # Prints ONE JSON array of rows to stdout; the plugin (pr-chase.js) classifies them.
 # Any failure writes one fixed line to stderr and exits 1, so no exception text (which could carry a URL) is printed.
+# The scan lists up to 100 active PRs. Each row carries sourceCommit (the PR's lastMergeSourceCommit), which Merge is pinned to.
 # Usage: pwsh -NoProfile -File scan.ps1 [-StuckMinutes 60]
 # Auth: Basic auth with $env:AZURE_DEVOPS_EXT_PAT (az login is not needed).
 param([int]$StuckMinutes = 60)
@@ -12,7 +13,7 @@ try {
     $project = 'Ingeniux'
     if (-not $env:AZURE_DEVOPS_EXT_PAT) { throw 'AZURE_DEVOPS_EXT_PAT is not set' }
     $h = @{ Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(":$($env:AZURE_DEVOPS_EXT_PAT)")) }
-    function Get-Ado([string]$Url) { Invoke-RestMethod -Headers $h -Uri $Url }
+    function Get-Ado([string]$Url) { Invoke-RestMethod -Headers $h -TimeoutSec 20 -Uri $Url }
 
     $me = (Get-Ado "$org/_apis/connectionData?api-version=7.1-preview").authenticatedUser
     $projId = (Get-Ado "$org/_apis/projects/$($project)?api-version=7.1").id
@@ -58,7 +59,7 @@ try {
         }
 
         $rows += [pscustomobject]@{
-            id = $n; repo = $pr.repository.name; repoId = $repoId; title = [string]$pr.title; sourceBranch = ([string]$pr.sourceRefName) -replace '^refs/heads/', ''
+            id = $n; repo = $pr.repository.name; repoId = $repoId; title = [string]$pr.title; sourceBranch = ([string]$pr.sourceRefName) -replace '^refs/heads/', ''; sourceCommit = if ($pr.lastMergeSourceCommit.commitId) { [string]$pr.lastMergeSourceCommit.commitId } else { $null }
             mergeStatus = $pr.mergeStatus; autoComplete = [bool]$pr.autoCompleteSetBy; isDraft = [bool]$pr.isDraft
             reviewers = @($humans | ForEach-Object { [pscustomobject]@{ name = $_.displayName; email = $_.uniqueName; vote = [int]$_.vote; required = [bool]$_.isRequired } })
             ciRounds = $ciRounds

@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { loadClient, okJson, formOf, savedDraft, need, tick, el, findAll, textOf, deferred } from './client-todo-helpers.mjs'
+import { loadClient, okJson, formOf, savedDraft, need, tick, el, findAll, textOf, deferred, source } from './client-todo-helpers.mjs'
 
-// The PR chase tab of the "+ New todo" form: the third tab, its scan, the table, the ticks and the confirm. The server (lib/pr-chase*.js)
+// The PR chase tab of the "+ New todo" form: the third tab, its scan, the table, the ticks and the confirm. The server (pr-chase.js and pr-chase-run.js at the plugin root)
 // decides what each row offers (row.actions); the client carries no eligibility rules and only shows them.
 const row = (id, actions = [], over = {}) => ({ id, repo: 'CTnP-QA', title: 'T' + id, class: 'ApprovedMergeable', status: 's', next: 'n', actions, ...over })
 const plain = (v) => JSON.parse(JSON.stringify(v))
@@ -123,7 +123,7 @@ test('a network failure of the scan or the action says so and unlocks', async ()
   const { T } = loadClient({ fetchImpl: async () => { throw new Error('down') } })
   await T.loadPrChase(); assert.equal(T.state.prChase.scanning, false); assert.match(T.state.prChase.error, /scan failed/)
   T.set({ prChase: { ...T.state.prChase, rows: [row(1, [{ kind: 'merge' }])] } }); T.tickPrChase(1, 'merge', true)
-  await T.runPrChase(); assert.equal(T.state.prChase.running, false); assert.match(T.state.prChase.error, /action failed/)
+  await T.runPrChase(); assert.equal(T.state.prChase.running, false); assert.match(T.state.prChase.error, /connection dropped; the action may still be running/)
   assert.deepEqual(plain(T.state.prChase.ticks), { '1|merge|': true })
 })
 test('a second scan while one runs sends nothing', async () => {
@@ -239,7 +239,112 @@ test('render: Cancel closes the form', () => {
 test('render: the scan stamp and the error line show', async () => {
   const { T } = render([row(1)], { scannedAt: Date.now() - 3 * 60000 })
   await T.loadPrChase(); await tick()
-  assert.match(textOf(T.PrChasePanel()), /Scanned 3m ago|Scanned 3 min/)
+  assert.match(textOf(T.PrChasePanel()), /Scanned 3 min ago/)
   T.set({ prChase: { ...T.state.prChase, error: 'Boom text' } })
   assert.equal(findAll(T.PrChasePanel(), (n) => n.props?.className === 'rq-err').map(textOf)[0], 'Boom text')
+})
+
+// ---- review fixes: results outlive their row, scan/confirm races, the chase form loads no dropdown data ------------------------------
+
+test('render: a merged PR whose row is gone after the re-scan stays visible in a Results list with its result and detail', async () => {
+  let scans = 0
+  const c = loadClient({ react: { createElement: el, useEffect() {}, useState: () => [0, () => {}] }, fetchImpl: async (u) => {
+    if (/pr-chase\/act/.test(u)) return okJson({ ok: true, results: [{ prId: 41, kind: 'merge', result: 'merged', detail: 'abc1234def56' }] })
+    scans++
+    return okJson({ ok: true, scannedAt: 1, rows: scans === 1 ? [row(41, [{ kind: 'merge', label: 'Merge now' }])] : [] })
+  } })
+  const { T } = c
+  T.set({ todoForm: { open: true, text: '', workspaceId: '', sparc: false, busy: false, error: undefined, mode: 'chase' } })
+  await T.loadPrChase(); await tick(); T.tickPrChase(41, 'merge', true)
+  await T.runPrChase(); await tick()
+  assert.equal(T.state.prChase.rows.length, 0)
+  const tree = T.PrChasePanel()
+  const list = findAll(tree, (n) => n.props?.className === 'rq-chase-results')
+  assert.equal(list.length, 1)
+  const text = textOf(list[0])
+  assert.match(text, /Results/); assert.match(text, /#41/); assert.match(text, /Merge/); assert.match(text, /Merged/); assert.match(text, /abc1234def56/)
+  assert.equal(findAll(tree, (n) => n.type === 'a').length, 0, 'no link without a repo')
+})
+test('render: a result whose row is still listed is shown on the row, not twice in the Results list', async () => {
+  const { T } = render([row(1, [{ kind: 'merge' }])])
+  await T.loadPrChase(); await tick()
+  T.set({ prChase: { ...T.state.prChase, results: { '1|merge|': { result: 'changed' }, '2|dm|a@b.com': { result: 'done' } } } })
+  const tree = T.PrChasePanel()
+  assert.equal(findAll(tree, (n) => n.props?.className === 'rq-chase-result').length, 1)
+  const orphans = findAll(tree, (n) => n.props?.className === 'rq-chase-orphan').map(textOf)
+  assert.equal(orphans.length, 1); assert.match(orphans[0], /#2/); assert.match(orphans[0], /DM sent/)
+  assert.ok(!/Changed since the scan/.test(orphans.join(' ')))
+})
+test('render: hostile detail text in the Results list is a text child, not markup', async () => {
+  const { T } = render([])
+  T.set({ prChase: { ...T.state.prChase, rows: [], results: { '5|merge|': { result: 'merge-rejected', detail: '<img src=x onerror=1>' } } } })
+  const tree = T.PrChasePanel()
+  assert.match(textOf(tree), /<img src=x onerror=1>/); assert.equal(findAll(tree, (n) => n.type === 'img').length, 0)
+})
+
+test('render: Confirm and every action checkbox are disabled while a scan or an action runs', async () => {
+  const { T } = render([row(1, [{ kind: 'merge', label: 'Merge' }])])
+  await T.loadPrChase(); await tick(); T.tickPrChase(1, 'merge', true)
+  const state = () => ({ confirm: buttons(T.PrChasePanel()).find((b) => /^(Confirm|Working)/.test(textOf(b))).props.disabled, boxes: findAll(T.PrChasePanel(), (n) => n.type === 'input' && n.props.type === 'checkbox').map((b) => b.props.disabled) })
+  assert.deepEqual(state(), { confirm: false, boxes: [false] })
+  T.set({ prChase: { ...T.state.prChase, scanning: true } })
+  assert.deepEqual(state(), { confirm: true, boxes: [true] })
+  T.set({ prChase: { ...T.state.prChase, scanning: false, running: true } })
+  assert.deepEqual(state(), { confirm: true, boxes: [true] })
+})
+test('a manual scan clears the old results and ticks; the re-scan after an action keeps the results', async () => {
+  const { T } = loadClient({ react: { createElement: el, useEffect() {}, useState: () => [0, () => {}] }, fetchImpl: async (u) => (/pr-chase\/act/.test(u)
+    ? okJson({ ok: true, results: [{ prId: 1, kind: 'merge', result: 'merged', detail: 'abc' }] })
+    : okJson({ ok: true, scannedAt: 1, rows: [row(1, [{ kind: 'merge' }])] })) })
+  T.set({ todoForm: { open: true, text: '', workspaceId: '', sparc: false, busy: false, error: undefined, mode: 'chase' } })
+  await T.loadPrChase(); await tick(); T.tickPrChase(1, 'merge', true)
+  await T.runPrChase(); await tick()
+  assert.equal(T.state.prChase.results['1|merge|'].result, 'merged', 'kept by the post-action re-scan')
+  assert.equal(T.state.prChase.rows.length, 1)
+  T.set({ prChase: { ...T.state.prChase, ticks: { '1|merge|': true } } })
+  button(T.PrChasePanel(), 'Scan again').props.onClick({ type: 'click' }) // the button passes its event, which must not count as an option
+  await tick()
+  assert.deepEqual(plain(T.state.prChase.results), {}); assert.deepEqual(plain(T.state.prChase.ticks), {})
+})
+test('a failed manual scan keeps the old results', async () => {
+  const { T } = loadClient({ fetchImpl: async () => okJson({ ok: false, error: 'scan-failed' }, 409) })
+  T.set({ prChase: { ...T.state.prChase, results: { '1|merge|': { result: 'merged' } } } })
+  await T.loadPrChase(); await tick()
+  assert.equal(T.state.prChase.results['1|merge|'].result, 'merged')
+})
+test('runPrChase does nothing while a scan is in flight, so the post-action re-scan can never be skipped', async () => {
+  let posts = 0
+  const { T } = loadClient({ fetchImpl: async (u) => { if (/pr-chase\/act/.test(u)) posts++; return okJson({ ok: true, scannedAt: 1, rows: [row(1, [{ kind: 'merge' }])] }) } })
+  await T.loadPrChase(); await tick(); T.tickPrChase(1, 'merge', true)
+  T.set({ prChase: { ...T.state.prChase, scanning: true } })
+  await T.runPrChase(); assert.equal(posts, 0)
+})
+test('a dropped connection on the action says it may still be running; a non-ok answer keeps "The action failed."', async () => {
+  const rows = [row(1, [{ kind: 'merge' }])]
+  const down = loadClient({ fetchImpl: async (u) => { if (/pr-chase\/act/.test(u)) throw new Error('down'); return okJson({ ok: true, scannedAt: 1, rows }) } })
+  await down.T.loadPrChase(); await tick(); down.T.tickPrChase(1, 'merge', true); await down.T.runPrChase()
+  assert.equal(down.T.state.prChase.error, 'The connection dropped; the action may still be running. Scan again.')
+  assert.equal(down.T.state.prChase.running, false); assert.deepEqual(plain(down.T.state.prChase.ticks), { '1|merge|': true })
+  const bad = loadClient({ fetchImpl: async (u) => { if (/pr-chase\/act/.test(u)) return okJson({ ok: false, error: 'weird' }, 500); return okJson({ ok: true, scannedAt: 1, rows }) } })
+  await bad.T.loadPrChase(); await tick(); bad.T.tickPrChase(1, 'merge', true); await bad.T.runPrChase()
+  assert.equal(bad.T.state.prChase.error, 'The action failed.')
+})
+
+test('a draft restored open in chase mode fetches no workspaces or efforts; opening the form in chase mode does not either', async () => {
+  const KEY = 'dsh-review-queue.todoDraft'
+  const urls = []
+  const { mod, T } = loadClient({ stored: { [KEY]: JSON.stringify({ text: '', open: true, mode: 'chase' }) }, fetchImpl: async (u) => { urls.push(u); return okJson({ workspaces: [], efforts: [] }) } })
+  mod.apply({ effect() {}, slots: {}, uiWorkspace: undefined })
+  await tick()
+  assert.equal(formOf(T).mode, 'chase'); assert.deepEqual(urls, [], 'restore')
+  T.set({ todoForm: { ...T.state.todoForm, open: false, mode: 'chase' } })
+  T.openTodoForm(); await tick()
+  assert.equal(T.state.todoForm.open, true); assert.deepEqual(urls, [], 'open')
+  // control: a New session form still loads them
+  T.set({ todoForm: { ...T.state.todoForm, open: false, mode: 'new' } })
+  T.openTodoForm(); await tick()
+  assert.ok(urls.some((u) => /workspaces/.test(u)), 'New session still loads the workspaces')
+})
+test('the result words have no unreachable no-email entry', () => {
+  assert.ok(!/no-email/.test(source))
 })

@@ -2,7 +2,9 @@
 const APPROVED = 10
 const EMAIL = /^[A-Za-z0-9][A-Za-z0-9._%+-]{0,63}@[A-Za-z0-9.-]{1,120}\.[A-Za-z]{2,24}$/
 export const isEmail = (s) => typeof s === 'string' && EMAIL.test(s)
-export const safeName = (s) => String(s ?? '').replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'reviewer'
+// Display text of ADO origin: control, bidi, zero-width and angle characters are removed, the cut is by code point (no split surrogate pair) and the trim comes after the cut.
+const STRIP = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff<>]/g
+export const safeName = (s) => Array.from(String(s ?? '').replace(/[\t\n\v\f\r]+/g, ' ').replace(STRIP, '').replace(/\s+/g, ' ')).slice(0, 60).join('').trim() || 'reviewer'
 
 const humans = (r) => (Array.isArray(r.reviewers) ? r.reviewers : [])
 const allApproved = (r) => humans(r).length >= 1 && humans(r).every((x) => x.vote >= APPROVED)
@@ -49,7 +51,7 @@ export function nextStep(r, cls = classify(r)) {
     case 'CiPending': return 'Wait for the AI PR Review build'
     case 'HumanMissing': return names(missing(r)) + ' to review'
     case 'BlockedByOtherPolicy': return r.activeThreads > 0 ? 'Resolve ' + r.activeThreads + ' active CI thread' + (r.activeThreads === 1 ? '' : 's') : 'Satisfy ' + blockers(r).map(safeName).join(', ')
-    case 'ForceMergeCandidate': return 'Merge now (CI skipped)'
+    case 'ForceMergeCandidate': return 'Merge now (normal completion)'
     case 'ApprovedMergeable': return 'Merge now'
     case 'WaitingAutoComplete': return 'Wait; nothing needed'
     default: return 'Check the PR'

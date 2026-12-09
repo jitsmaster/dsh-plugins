@@ -4,21 +4,29 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createPrChase, defaultRun } from '../pr-chase-run.js'
 
-const rev = (name, vote, email) => ({ name, email: email ?? name.toLowerCase().replace(/\W/g, '.') + '@ingeniux.com', vote, required: true })
-const base = (id, over = {}) => ({ id, repo: 'CTnP-QA', repoId: 'r', title: 't', sourceBranch: 'task/1-x', mergeStatus: 'succeeded', autoComplete: false, isDraft: false, reviewers: [rev('Laska Fitzhugh', 10)], ciRounds: 1, newestBuild: null, buildPolicy: null, blockingFailing: [], activeThreads: 0, stuck: null, ...over })
+const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r }); return { promise, resolve } }
 
-function setup({ rows = [], complete = {}, dmFail = false, sessions = [], now = () => 1_000_000, env = { AZURE_DEVOPS_EXT_PAT: 'secret-pat' } } = {}) {
+const rev = (name, vote, email) => ({ name, email: email ?? name.toLowerCase().replace(/\W/g, '.') + '@ingeniux.com', vote, required: true })
+const SHA = 'a'.repeat(40)
+const base = (id, over = {}) => ({ id, repo: 'CTnP-QA', repoId: 'r', title: 't', sourceBranch: 'task/1-x', sourceCommit: SHA, mergeStatus: 'succeeded', autoComplete: false, isDraft: false, reviewers: [rev('Laska Fitzhugh', 10)], ciRounds: 1, newestBuild: null, buildPolicy: null, blockingFailing: [], activeThreads: 0, stuck: null, ...over })
+
+function setup({ rows = [], complete = {}, dmFail = false, sessions = [], now = () => 1_000_000, env = { AZURE_DEVOPS_EXT_PAT: 'secret-pat' }, completeRaw, onComplete, log = () => {} } = {}) {
   const calls = []
   const state = {}
   const todos = []
   const run = async (script, args, opts) => {
-    calls.push({ script: script.split(/[\\/]/).pop(), args, env: opts.env, input: opts.input })
+    calls.push({ script: script.split(/[\\/]/).pop(), args, env: opts.env, input: opts.input, timeoutMs: opts.timeoutMs })
     if (script.endsWith('scan.ps1')) return { code: 0, stdout: JSON.stringify(typeof rows === 'function' ? rows() : rows) }
-    if (script.endsWith('complete.ps1')) { const id = Number(args[args.indexOf('-PrId') + 1]); return { code: 0, stdout: JSON.stringify(complete[id] ?? { id, status: 'completed', mergeCommit: 'abc1234', mergeStatus: 'succeeded', error: null }) } }
+    if (script.endsWith('complete.ps1')) {
+      const id = Number(args[args.indexOf('-PrId') + 1])
+      if (onComplete) await onComplete(id)
+      if (completeRaw !== undefined) return { code: 0, stdout: completeRaw }
+      return { code: 0, stdout: JSON.stringify(complete[id] ?? { id, status: 'completed', mergeCommit: 'abc1234', mergeStatus: 'succeeded', error: null }) }
+    }
     if (script.endsWith('dm.ps1')) return dmFail ? { code: 1, stdout: '' } : { code: 0, stdout: '{"ok":true}' }
     throw new Error('unexpected ' + script)
   }
-  const p = createPrChase({ run, env, scriptsDir: 'S', rcEnvFile: 'E', now, log: () => {}, io: { read: () => state.v, write: (v) => { state.v = v } }, sessionsOf: async () => sessions, addTodo: async (text, o) => { todos.push({ text, o }); return { ok: true, id: 't1' } } })
+  const p = createPrChase({ run, env, scriptsDir: 'S', rcEnvFile: 'E', now, log, io: { read: () => state.v, write: (v) => { state.v = v } }, sessionsOf: async () => sessions, addTodo: async (text, o) => { todos.push({ text, o }); return { ok: true, id: 't1' } } })
   return { p, calls, todos, state }
 }
 
@@ -63,12 +71,41 @@ test('act: a PR missing from the fresh scan (merged meanwhile) is changed', asyn
   const { p } = setup({ rows: [] }); assert.equal((await p.act([{ prId: 9, kind: 'merge' }])).results[0].result, 'changed')
 })
 test('merges run one after another and report the commit', async () => {
-  const order = []
-  const s = setup({ rows: [base(1), base(2)] })
-  const inner = s.p
-  const r = await inner.act([{ prId: 1, kind: 'merge' }, { prId: 2, kind: 'merge' }])
+  const gate = deferred()
+  const s = setup({ rows: [base(1), base(2)], onComplete: async (id) => { if (id === 1) await gate.promise } })
+  const done = s.p.act([{ prId: 1, kind: 'merge' }, { prId: 2, kind: 'merge' }])
+  const completes = () => s.calls.filter((c) => c.script === 'complete.ps1').map((c) => c.args[c.args.indexOf('-PrId') + 1])
+  for (let i = 0; i < 20; i++) await new Promise((res) => setImmediate(res))
+  assert.deepEqual(completes(), ['1'], 'PR 2 does not start while PR 1 is still completing')
+  gate.resolve()
+  const r = await done
   assert.deepEqual(r.results.map((x) => [x.prId, x.result, x.detail]), [[1, 'merged', 'abc1234'], [2, 'merged', 'abc1234']])
-  const ids = s.calls.filter((c) => c.script === 'complete.ps1').map((c) => c.args[c.args.indexOf('-PrId') + 1]); assert.deepEqual(ids, ['1', '2']); void order
+  assert.deepEqual(completes(), ['1', '2'])
+})
+test('merge is pinned to the scanned commit: complete.ps1 gets -Commit <sha>', async () => {
+  const s = setup({ rows: [base(1, { sourceCommit: 'b'.repeat(40) })] })
+  await s.p.act([{ prId: 1, kind: 'merge' }])
+  assert.deepEqual(s.calls.find((c) => c.script === 'complete.ps1').args, ['-PrId', '1', '-Commit', 'b'.repeat(40)])
+})
+test('a merge without a usable scanned commit is refused as changed and complete.ps1 is not run', async () => {
+  for (const sourceCommit of [undefined, null, '', 'abc', 'A'.repeat(40), 'a'.repeat(41), 'a'.repeat(39) + ';', 42]) {
+    const s = setup({ rows: [base(1, { sourceCommit })] })
+    const r = await s.p.act([{ prId: 1, kind: 'merge' }])
+    assert.equal(r.results[0].result, 'changed', String(sourceCommit)); assert.equal(r.results[0].detail, 'no commit to pin')
+    assert.ok(!s.calls.some((c) => c.script === 'complete.ps1'))
+  }
+})
+test('a source-moved answer is a rejected merge that says so', async () => {
+  const s = setup({ rows: [base(1)], complete: { 1: { id: 1, status: 'active', mergeCommit: '', mergeStatus: '', error: 'source-moved' } } })
+  const r = await s.p.act([{ prId: 1, kind: 'merge' }])
+  assert.equal(r.results[0].result, 'merge-rejected'); assert.match(r.results[0].detail, /source-moved/)
+})
+test('a merge with no or unparseable script output is rejected with a check-the-PR detail', async () => {
+  for (const completeRaw of ['', 'not json', '\n']) {
+    const s = setup({ rows: [base(1)], completeRaw })
+    const r = await s.p.act([{ prId: 1, kind: 'merge' }])
+    assert.deepEqual([r.results[0].result, r.results[0].detail], ['merge-rejected', 'no answer from the script; check the PR'], JSON.stringify(completeRaw))
+  }
 })
 test('a PR that flips to conflicts at completion is reported, not retried', async () => {
   const s = setup({ rows: [base(1)], complete: { 1: { id: 1, status: 'active', mergeCommit: '', mergeStatus: 'conflicts', error: null } } })
@@ -124,10 +161,38 @@ test('act is single flight: a second act while one runs is busy', async () => {
   assert.deepEqual(await p.act([{ prId: 1, kind: 'merge' }]), { ok: false, error: 'busy' }); release(); await first
 })
 test('logs carry kind, id and result only', async () => {
-  const lines = []; const s = setup({ rows: [base(1)] })
-  const p = createPrChase({ run: async (sc, a, o) => (sc.endsWith('scan.ps1') ? { code: 0, stdout: JSON.stringify([base(1)]) } : { code: 0, stdout: JSON.stringify({ id: 1, status: 'completed', mergeCommit: 'c', mergeStatus: 'succeeded' }) }), env: { AZURE_DEVOPS_EXT_PAT: 'secret-pat' }, scriptsDir: 'S', log: (l) => lines.push(l) })
-  await p.act([{ prId: 1, kind: 'merge' }]); void s
-  assert.ok(lines.length && lines.every((l) => !l.includes('secret-pat') && /pr-chase/.test(l)))
+  const lines = []
+  const s = setup({ rows: [base(1, { reviewers: [rev('Laska Fitzhugh', 10)] })], log: (l) => lines.push(l) })
+  await s.p.act([{ prId: 1, kind: 'merge' }])
+  assert.deepEqual(lines, ['pr-chase: merge PR 1 -> merged'])
+  const dmLines = []
+  const d = setup({ rows: [base(1, { reviewers: [rev('Laska Fitzhugh', 0)] })], log: (l) => dmLines.push(l) })
+  await d.p.act([{ prId: 1, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }])
+  assert.deepEqual(dmLines, ['pr-chase: dm PR 1 -> done'])
+  assert.ok(dmLines.every((l) => !l.includes('laska') && !l.includes('Laska') && !l.includes('ingeniux.com') && !l.includes('secret-pat')))
+})
+
+test('dm: the greeting uses the first name only when it is a plain name; anything else gets "Hi,"', async () => {
+  const dmText = async (name) => {
+    const s = setup({ rows: [base(1, { reviewers: [rev(name, 0, 'x.y@ingeniux.com')] })] })
+    await s.p.act([{ prId: 1, kind: 'dm', reviewer: 'x.y@ingeniux.com' }])
+    return JSON.parse(s.calls.find((c) => c.script === 'dm.ps1').input).text
+  }
+  assert.match(await dmText('Laska Fitzhugh'), /^Hi Laska, /)
+  assert.match(await dmText("Zoë O'Neil-Smith"), /^Hi Zoë, /)
+  assert.match(await dmText('@everyone please'), /^Hi, /)
+  assert.match(await dmText('http://x/evil now'), /^Hi, /)
+  assert.match(await dmText('<b>Bob</b> X'), /^Hi, /)
+  assert.match(await dmText('1337 hax'), /^Hi, /)
+})
+test('dm: runs with a 60 second timeout and without the Azure DevOps PAT in its environment; scan and merge keep the PAT', async () => {
+  const s = setup({ rows: [base(1, { reviewers: [rev('Laska Fitzhugh', 0)] }), base(2)], env: { AZURE_DEVOPS_EXT_PAT: 'secret-pat', azure_devops_ext_pat: 'lower', KEEP: 'yes' } })
+  await s.p.act([{ prId: 1, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }, { prId: 2, kind: 'merge' }])
+  const dm = s.calls.find((c) => c.script === 'dm.ps1')
+  assert.equal(dm.timeoutMs, 60000)
+  assert.ok(!Object.keys(dm.env).some((k) => k.toUpperCase() === 'AZURE_DEVOPS_EXT_PAT'), 'no PAT for the DM script')
+  assert.equal(dm.env.KEEP, 'yes')
+  for (const c of s.calls.filter((x) => x.script !== 'dm.ps1')) assert.equal(c.env.AZURE_DEVOPS_EXT_PAT, 'secret-pat', c.script)
 })
 
 test('defaultRun: a child that dies at once with a 2 MB input resolves a nonzero code and never throws', async () => {
