@@ -160,6 +160,9 @@ export function createHubQueue({ local, client, speaker, controllerOf = () => un
     triageReview: (id, opts) => local.triageReview(id, opts), // this app's own triage rules: never asked of the hub
     triageForget: (lessonId) => local.triageForget(lessonId), // this app's own triage rules: never asked of the hub
     shown: (id) => local.shown(id), // the event log is this app's own; known limit (spec: slice 5): in hub mode an item held by the hub is not in the local store, so no event is written for it
+    // The PR chase scan and actions use this app's own PAT and scripts: never asked of the hub. Present only when the local service has them (prChase: false leaves them out, so the router answers 'unavailable').
+    ...(typeof local.prChaseScan === 'function' ? { prChaseScan: () => local.prChaseScan() } : {}),
+    ...(typeof local.prChaseAct === 'function' ? { prChaseAct: (actions) => local.prChaseAct(actions) } : {}),
     queueOrder: () => local.queueOrder(), // this app's own display-order switch: never asked of the hub
     setQueueOrder: (value) => local.setQueueOrder(value), // this app's own display-order switch: never asked of the hub
   }
