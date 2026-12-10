@@ -155,6 +155,163 @@ test('the dialog is rendered only inside the PR chase form', async () => {
   assert.equal(findAll(T.TodoForm(), (n) => n.type === T.PrChaseDialog).length, 0)
 })
 
+// ---- review findings: a stale flag, focus, reopening ------------------------------------------------------------------------------
+
+test('closing the form or switching tab closes the dialog flag too, so no invisible dialog swallows the keys', async () => {
+  const a = setup([row(1)])
+  await a.T.loadPrChase(); await tick()
+  a.T.closeTodoForm()
+  assert.equal(a.T.state.prChase.dialog, false)
+  const b = setup([row(1)])
+  await b.T.loadPrChase(); await tick()
+  b.T.setTodoMode('new')
+  assert.equal(b.T.state.prChase.dialog, false)
+})
+
+test('a scan that returns after the form was closed or left for another tab does not open the dialog', async () => {
+  for (const leave of [(T) => T.closeTodoForm(), (T) => T.setTodoMode('followup')]) {
+    let release
+    const gate = new Promise((r) => { release = r })
+    const c = loadClient({ react: { createElement: el, useEffect() {}, useState: () => [0, () => {}] }, fetchImpl: async () => { await gate; return okJson({ ok: true, scannedAt: 1, rows: [row(1)] }) } })
+    const { T } = c
+    T.set({ todoForm: { open: true, text: '', workspaceId: '', sparc: false, busy: false, error: undefined, mode: 'chase' } })
+    const scan = T.loadPrChase()
+    leave(T)
+    release(); await scan; await tick()
+    assert.equal(T.state.prChase.rows.length, 1)
+    assert.equal(T.state.prChase.dialog, false)
+  }
+})
+
+test('Show listing and showPrChaseDialog work when only results are left (a re-scan found no PRs)', async () => {
+  const { T } = setup(undefined, { scans: (n) => (n === 1 ? [row(1, [{ kind: 'merge', label: 'Merge now' }])] : []) })
+  await T.loadPrChase(); await tick(); T.tickPrChase(1, 'merge', true)
+  await T.runPrChase(); await tick()
+  T.closePrChaseDialog()
+  assert.equal(T.state.prChase.rows.length, 0)
+  assert.ok(button(T.PrChasePanel(), 'Show listing'), 'offered while results exist')
+  T.showPrChaseDialog()
+  assert.equal(T.state.prChase.dialog, true)
+  assert.match(textOf(named(T.PrChaseDialog(), 'rq-chase-results')), /Merged/)
+})
+
+test('showPrChaseDialog does nothing when there are neither rows nor results', () => {
+  const { T } = setup([])
+  T.showPrChaseDialog()
+  assert.equal(!!T.state.prChase.dialog, false)
+})
+
+function loadFocus(doc) {
+  const effects = []
+  const c = loadClient({ globals: { document: doc }, react: { createElement: el, useEffect: (fn) => { effects.push(fn) }, useState: () => [0, () => {}] }, fetchImpl: async () => okJson({ ok: true, scannedAt: 1, rows: [row(1)] }) })
+  c.T.set({ todoForm: { open: true, text: '', workspaceId: '', sparc: false, busy: false, error: undefined, mode: 'chase' } })
+  return { T: c.T, effects }
+}
+
+test('the dialog takes the focus on open, makes the form behind it inert, and undoes both on close', async () => {
+  const focusable = { focused: 0, focus() { this.focused++ } }, opener = { focused: 0, focus() { this.focused++ } }
+  const tabs = { inert: false }, panel = { inert: false }
+  const back = { inert: false }
+  const form = { children: [tabs, panel, back] }
+  back.parentElement = form
+  const root = { querySelectorAll: () => [focusable], parentElement: back }
+  const asked = []
+  const doc = { activeElement: opener, querySelector: (s) => { asked.push(s); return root } }
+  const { T, effects } = loadFocus(doc)
+  await T.loadPrChase(); await tick()
+  const host = findAll(T.PrChaseDialog(), (n) => typeof n.type === 'function' && n.type.name === 'DialogFocus')[0]
+  assert.ok(host, 'PrChaseDialog mounts a DialogFocus')
+  host.type(host.props)
+  const cleanup = effects[effects.length - 1]()
+  assert.match(asked[asked.length - 1], /chase-dialog/)
+  assert.equal(focusable.focused, 1)
+  assert.equal(tabs.inert, true); assert.equal(panel.inert, true); assert.equal(back.inert, false, 'the dialog itself stays usable')
+  cleanup()
+  assert.equal(opener.focused, 1)
+  assert.equal(tabs.inert, false); assert.equal(panel.inert, false)
+})
+
+test('the form behind keeps an inert it already had; a detached opener hands the focus to the form panel instead', async () => {
+  const focusable = { focused: 0, focus() { this.focused++ } }
+  const opener = { focused: 0, isConnected: false, focus() { this.focused++ } }
+  const fallback = { focused: 0, focus() { this.focused++ } }
+  const already = { inert: true }, tabs = { inert: false }, back = { inert: false }
+  back.parentElement = { children: [already, tabs, back] }
+  const root = { querySelectorAll: () => [focusable], parentElement: back }
+  const doc = { activeElement: opener, querySelector: (s) => (/chase-dialog/.test(s) ? root : /chase-show/.test(s) ? fallback : null) }
+  const { T, effects } = loadFocus(doc)
+  await T.loadPrChase(); await tick()
+  const host = findAll(T.PrChaseDialog(), (n) => typeof n.type === 'function' && n.type.name === 'DialogFocus')[0]
+  host.type(host.props)
+  const cleanup = effects[effects.length - 1]()
+  cleanup()
+  assert.equal(already.inert, true, 'an element that was inert before stays inert')
+  assert.equal(tabs.inert, false)
+  assert.equal(opener.focused, 0, 'a detached opener is not focused')
+  assert.equal(fallback.focused, 1, 'the focus goes to the form panel instead')
+})
+
+test('when focus had dropped to the page body, closing hands the focus to the Show listing button', async () => {
+  const focusable = { focus() {} }
+  const body = { focused: 0, focus() { this.focused++ } }, show = { focused: 0, focus() { this.focused++ } }
+  const root = { querySelectorAll: () => [focusable], parentElement: { parentElement: { children: [] } } }
+  const doc = { body, activeElement: body, querySelector: (s) => (/chase-dialog/.test(s) ? root : /chase-show/.test(s) ? show : null) }
+  const { T, effects } = loadFocus(doc)
+  await T.loadPrChase(); await tick()
+  const host = findAll(T.PrChaseDialog(), (n) => typeof n.type === 'function' && n.type.name === 'DialogFocus')[0]
+  host.type(host.props)
+  effects[effects.length - 1]()()
+  assert.equal(body.focused, 0); assert.equal(show.focused, 1)
+})
+
+test('Show listing carries the hook the focus fallback looks for', async () => {
+  const { T } = setup([row(1)])
+  await T.loadPrChase(); await tick(); T.closePrChaseDialog()
+  assert.equal(button(T.PrChasePanel(), 'Show listing').props['data-rq'], 'chase-show')
+})
+
+test('Close pressed while "Scan again" runs in the dialog keeps it closed when the scan returns', async () => {
+  let n = 0, release
+  const gate = new Promise((r) => { release = r })
+  const c = loadClient({ react: { createElement: el, useEffect() {}, useState: () => [0, () => {}] }, fetchImpl: async () => { n++; if (n === 2) await gate; return okJson({ ok: true, scannedAt: n, rows: [row(1)] }) } })
+  const { T } = c
+  T.set({ todoForm: { open: true, text: '', workspaceId: '', sparc: false, busy: false, error: undefined, mode: 'chase' } })
+  await T.loadPrChase(); await tick()
+  const again = T.loadPrChase()
+  T.closePrChaseDialog()
+  release(); await again; await tick()
+  assert.equal(T.state.prChase.rows.length, 1)
+  assert.equal(T.state.prChase.dialog, false)
+})
+
+test('the dialog header shows no count when only results are left', async () => {
+  const { T } = setup(undefined, { scans: (k) => (k === 1 ? [row(1, [{ kind: 'merge', label: 'Merge now' }])] : []) })
+  await T.loadPrChase(); await tick(); T.tickPrChase(1, 'merge', true)
+  await T.runPrChase(); await tick()
+  assert.doesNotMatch(textOf(named(T.PrChaseDialog(), 'rq-modal-h')), /\(0\)/)
+})
+
+test('closing the overlay closes the listing dialog flag too, so it is not back on reopen', async () => {
+  const { T } = setup([row(1)])
+  await T.loadPrChase(); await tick()
+  assert.equal(T.state.prChase.dialog, true)
+  T.setOverlay(false)
+  assert.equal(T.state.prChase.dialog, false)
+})
+
+test('the error shows once: in the dialog while it is open, in the form panel only after it is closed', async () => {
+  let fail = false
+  const c = loadClient({ react: { createElement: el, useEffect() {}, useState: () => [0, () => {}] }, fetchImpl: async () => (fail ? okJson({ ok: false, error: 'scan-failed' }, 409) : okJson({ ok: true, scannedAt: 1, rows: [row(1)] })) })
+  const { T } = c
+  T.set({ todoForm: { open: true, text: '', workspaceId: '', sparc: false, busy: false, error: undefined, mode: 'chase' } })
+  await T.loadPrChase(); await tick()
+  fail = true
+  await T.loadPrChase(); await tick()
+  assert.equal(findAll(T.PrChasePanel(), (n) => n.props?.className === 'rq-err').length, 0, 'not behind the open dialog')
+  T.closePrChaseDialog()
+  assert.equal(findAll(T.PrChasePanel(), (n) => n.props?.className === 'rq-err').length, 1)
+})
+
 // ---- layout: never taller than the screen, the body scrolls -----------------------------------------------------------------------
 
 const rule = (selector) => { const m = source.match(new RegExp('(?:^|[+"}\\s])' + selector.replace(/[.]/g, '\\.') + '\\{([^}]*)\\}')); return m ? m[1] : '' }

@@ -1480,9 +1480,9 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		let tuneSeq = 0;
 		function openTodoForm() { if (!state.todoForm.open) tuneSeq++; patchForm({ open: true, error: undefined }); if (isFollowUpForm(state.todoForm)) loadFollowSessions(); else if (!isChaseForm(state.todoForm)) { loadWorkspaces(); loadEfforts(); } }
 		/** The switch of the form: New session (the dropdown needs the workspaces) or Follow up (its dropdown needs the sessions, never the workspaces). */
-		function setTodoMode(mode) { patchForm({ mode: mode === "followup" ? "followup" : mode === "chase" ? "chase" : "new", error: undefined }); if (mode === "chase") return; if (mode === "followup") loadFollowSessions(); else { ensureWorkspaces(); loadEfforts(); } }
+		function setTodoMode(mode) { patchForm({ mode: mode === "followup" ? "followup" : mode === "chase" ? "chase" : "new", error: undefined }); if (state.prChase.dialog) set({ prChase: { ...state.prChase, dialog: false } }); if (mode === "chase") return; if (mode === "followup") loadFollowSessions(); else { ensureWorkspaces(); loadEfforts(); } }
 		/** Hides the form. Does nothing while an add is in flight (the Cancel button is disabled then too): a refusal must find the form open to show its reason. */
-		function closeTodoForm() { if (state.todoForm.busy) return; tuneSeq++; patchForm({ open: false, error: undefined, tuning: false, questions: undefined }); }
+		function closeTodoForm() { if (state.todoForm.busy) return; tuneSeq++; patchForm({ open: false, error: undefined, tuning: false, questions: undefined }); if (state.prChase.dialog) set({ prChase: { ...state.prChase, dialog: false } }); }
 		// ---- The PR chase tab of the form: the server scans the user's own PRs and says per row what can be done (row.actions); nothing here decides that ----
 		/** The words of each error code of the two PR chase routes. */
 		const CHASE_ERRORS = { "no-pat": "Set AZURE_DEVOPS_EXT_PAT for the DSH server, then scan again.", "scan-failed": "The scan failed. Try again.", busy: "An action is still running.", unavailable: "PR chase is switched off or not available in this app.", "too-many": "Too many actions at once (30 at most).", "bad-input": "That request was not valid." };
@@ -1518,11 +1518,16 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		/** Scans the user's PRs: stores the rows and the time, clears the ticks; an error becomes words. Does nothing while a scan runs. A manual scan (the button) also clears the results of the earlier actions; the scan after an action passes { keepResults: true } so they stay. */
 		async function loadPrChase(opts) {
 			if (state.prChase.scanning) return; const keepResults = !!(opts && opts.keepResults === true);
+			const wasOpen = !!state.prChase.dialog; // a Close pressed while this scan runs (from the dialog) must stay closed when it returns
 			set({ prChase: { ...state.prChase, scanning: true, error: undefined } });
 			try {
 				const res = await fetch(API + "/v1/pr-chase/scan", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: "{}" });
 				const j = await res.json().catch(() => ({}));
-				if (res.ok && j && j.ok) set({ prChase: { ...state.prChase, scanning: false, rows: j.rows, scannedAt: j.scannedAt, ticks: {}, results: keepResults ? state.prChase.results : {}, dialog: keepResults ? state.prChase.dialog : (Array.isArray(j.rows) && j.rows.length > 0) } });
+				if (res.ok && j && j.ok) {
+					// The dialog belongs to the open PR chase form: a scan that returns after the form was closed or left for another tab only stores its rows.
+					const formShown = !!state.todoForm.open && isChaseForm(state.todoForm);
+					set({ prChase: { ...state.prChase, scanning: false, rows: j.rows, scannedAt: j.scannedAt, ticks: {}, results: keepResults ? state.prChase.results : {}, dialog: formShown && (keepResults || (wasOpen && !state.prChase.dialog) ? !!state.prChase.dialog : (Array.isArray(j.rows) && j.rows.length > 0)) } });
+				}
 				else set({ prChase: { ...state.prChase, scanning: false, error: res.status === 404 ? OLD_SERVER : (CHASE_ERRORS[j && j.error] || "The scan failed. Try again.") } });
 			} catch (_e) { set({ prChase: { ...state.prChase, scanning: false, error: "The scan failed. Try again." } }); }
 		}
@@ -1542,8 +1547,10 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				} else set({ prChase: { ...state.prChase, running: false, error: res.status === 404 ? OLD_SERVER : (CHASE_ERRORS[j && j.error] || "The action failed.") } });
 			} catch (_e) { set({ prChase: { ...state.prChase, running: false, error: "The connection dropped; the action may still be running. Scan again." } }); }
 		}
-		/** Opens the PR chase listing dialog (only when a scan left rows). */
-		function showPrChaseDialog() { if ((state.prChase.rows || []).length) set({ prChase: { ...state.prChase, dialog: true } }); }
+		/** True when the dialog has something to show: scanned rows, or the results of earlier actions (a re-scan may have left no rows). */
+		const chaseHasListing = (p) => (p.rows || []).length > 0 || Object.keys(p.results || {}).length > 0;
+		/** Opens the PR chase listing dialog (only when there are rows or results to show). */
+		function showPrChaseDialog() { if (chaseHasListing(state.prChase)) set({ prChase: { ...state.prChase, dialog: true } }); }
 		/** Closes the listing dialog; the rows and the ticks stay. Does nothing while an action runs. */
 		function closePrChaseDialog() { if (state.prChase.running) return; set({ prChase: { ...state.prChase, dialog: false } }); }
 		// ---- Pasted images of the New session form (never part of the saved draft: the files live on the PC until the todo starts) ----
@@ -1923,7 +1930,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				set({ scanning: false, scanNote: res.ok ? (j.added ? "Found " + j.added + " paused session" + (j.added === 1 ? "" : "s") + "." : "No new paused sessions.") : errorText(res.status, j) });
 			} catch (e) { set({ scanning: false, scanNote: "Request failed: " + String((e && e.message) || e) }); }
 		}
-		function setOverlay(on) { if (!on && !confirmLeavePanel()) return; if (!on) stopReading(); storage.set(LS.overlay, on ? "1" : "0"); set({ overlay: on, hold: on && state.snap ? holdOf() : null, ...(on ? {} : { panel: { ...state.panel, open: false } }) }); if (pollCtl) pollCtl.abort(); }
+		function setOverlay(on) { if (!on && !confirmLeavePanel()) return; if (!on) stopReading(); storage.set(LS.overlay, on ? "1" : "0"); set({ overlay: on, hold: on && state.snap ? holdOf() : null, ...(on ? {} : { panel: { ...state.panel, open: false }, ...(state.prChase.dialog ? { prChase: { ...state.prChase, dialog: false } } : {}) }) }); if (pollCtl) pollCtl.abort(); }
 
 		// =====================================================================================
 		// Styles
@@ -2393,14 +2400,28 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			if (e.shiftKey ? (outside || a === list[0]) : (outside || a === list[list.length - 1])) { e.preventDefault(); list[e.shiftKey ? list.length - 1 : 0].focus(); }
 		}
 		/** Mounted with the dialog: moves the focus to its first control, and gives it back to the opener when the dialog goes. Renders nothing. */
-		function DialogFocus() {
+		function DialogFocus(props) {
+			const selector = (props && props.selector) || "[data-rq=\"dialog\"] [role=\"dialog\"]";
+			const inertRest = !!(props && props.inertRest);
+			const fallback = props && props.fallback;
 			useEffect(() => {
 				if (typeof document === "undefined") return undefined;
 				const opener = document.activeElement;
-				const root = document.querySelector("[data-rq=\"dialog\"] [role=\"dialog\"]");
+				const root = document.querySelector(selector);
 				const first = root && typeof root.querySelectorAll === "function" ? root.querySelectorAll(FOCUSABLE)[0] : null;
 				if (first && typeof first.focus === "function") first.focus();
-				return () => { if (opener && typeof opener.focus === "function") opener.focus(); };
+				// inertRest: the siblings of the dialog's backdrop (the form behind it) cannot take focus or clicks while it is open; each keeps its own earlier value.
+				const back = inertRest && root ? root.parentElement : null;
+				const siblings = back && back.parentElement && back.parentElement.children ? Array.from(back.parentElement.children).filter((n) => n !== back) : [];
+				const before = siblings.map((n) => !!n.inert);
+				siblings.forEach((n) => { n.inert = true; });
+				return () => {
+					siblings.forEach((n, i) => { n.inert = before[i]; });
+					// The opener may be gone (its button was disabled or unmounted while the dialog was open): then the fallback control gets the focus.
+					const usable = opener && opener !== document.body && opener !== document.documentElement && opener.isConnected !== false && typeof opener.focus === "function";
+					const target = usable ? opener : (fallback ? document.querySelector(fallback) : null);
+					if (target && typeof target.focus === "function") target.focus();
+				};
 			}, []);
 			return null;
 		}
@@ -2683,9 +2704,9 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			return h("div", { className: "rq-chase" },
 				h("div", { className: "rq-row" },
 					h("button", { type: "button", className: "rq-btn", disabled: lock, onClick: () => loadPrChase() }, p.scanning ? "Scanning…" : p.rows ? "Scan again" : "Scan my PRs"),
-					rows.length && !p.dialog ? h("button", { type: "button", className: "rq-btn", disabled: lock, onClick: showPrChaseDialog }, "Show listing") : null,
+					chaseHasListing(p) && !p.dialog ? h("button", { type: "button", className: "rq-btn", "data-rq": "chase-show", disabled: lock, onClick: showPrChaseDialog }, "Show listing") : null,
 					typeof p.scannedAt === "number" ? h("span", { className: "rq-sub" }, "Scanned " + fmtAge(now - p.scannedAt)) : null),
-				p.error ? h("div", { className: "rq-err" }, p.error) : null,
+				p.error && !p.dialog ? h("div", { className: "rq-err" }, p.error) : null,
 				p.rows && !rows.length ? h("div", { className: "rq-sub" }, "No active PRs of yours were found.") : null,
 				h("div", { className: "rq-row" },
 					h("span", { className: "rq-grow" }),
@@ -2701,7 +2722,8 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const lock = p.scanning || p.running;
 			return h("div", { className: "rq-modal-back", "data-rq": "chase-dialog", onMouseDown: (e) => { if (e.target === e.currentTarget) closePrChaseDialog(); } },
 				h("div", { className: "rq-modal wide", role: "dialog", "aria-modal": "true", "aria-label": "Your pull requests", onKeyDown: (e) => trapTab(e, e.currentTarget) },
-					h("div", { className: "rq-modal-h" }, "Your pull requests (" + rows.length + ")" + (typeof p.scannedAt === "number" ? " · scanned " + fmtAge(Date.now() - p.scannedAt) : "")),
+					h(DialogFocus, { selector: "[data-rq=\"chase-dialog\"] [role=\"dialog\"]", inertRest: true, fallback: "[data-rq=\"chase-show\"]" }),
+					h("div", { className: "rq-modal-h" }, "Your pull requests" + (rows.length ? " (" + rows.length + ")" : "") + (typeof p.scannedAt === "number" ? " · scanned " + fmtAge(Date.now() - p.scannedAt) : "")),
 					h("div", { className: "rq-modal-b" }, chaseListing(p, rows, lock)),
 					h("div", { className: "rq-modal-f" },
 						h("span", { className: "rq-sub" }, prChaseSummary(st)),

@@ -82,6 +82,7 @@ test('a result is shown on the right row when the server returns fewer results t
     if (/pr-chase\/act/.test(u)) return okJson({ ok: true, results: [{ prId: 3, kind: 'fix-conflicts', result: 'queued' }] })
     return okJson({ ok: true, scannedAt: 1, rows })
   } })
+  T.set({ todoForm: { open: true, text: '', workspaceId: '', sparc: false, busy: false, error: undefined, mode: 'chase' } })
   await T.loadPrChase(); await tick()
   T.tickPrChase(1, 'merge', true); T.tickPrChase(2, 'dm', true, 'a@b.com'); T.tickPrChase(3, 'fix-conflicts', true)
   await T.runPrChase(); await tick()
@@ -241,7 +242,9 @@ test('render: the scan stamp and the error line show', async () => {
   await T.loadPrChase(); await tick()
   assert.match(textOf(T.PrChasePanel()), /Scanned 3 min ago/)
   T.set({ prChase: { ...T.state.prChase, error: 'Boom text' } })
-  assert.equal(findAll(T.PrChasePanel(), (n) => n.props?.className === 'rq-err').map(textOf)[0], 'Boom text')
+  assert.equal(findAll(T.PrChaseDialog(), (n) => n.props?.className === 'rq-err').map(textOf)[0], 'Boom text', 'in the dialog while it is open')
+  T.closePrChaseDialog()
+  assert.equal(findAll(T.PrChasePanel(), (n) => n.props?.className === 'rq-err').map(textOf)[0], 'Boom text', 'in the form panel once it is closed')
 })
 
 // ---- review fixes: results outlive their row, scan/confirm races, the chase form loads no dropdown data ------------------------------
