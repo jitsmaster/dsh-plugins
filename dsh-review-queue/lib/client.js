@@ -1487,14 +1487,16 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		/** The words of each error code of the two PR chase routes. */
 		const CHASE_ERRORS = { "no-pat": "Set AZURE_DEVOPS_EXT_PAT for the DSH server, then scan again.", "scan-failed": "The scan failed. Try again.", busy: "An action is still running.", unavailable: "PR chase is switched off or not available in this app.", "too-many": "Too many actions at once (30 at most).", "bad-input": "That request was not valid." };
 		/** The words of each per-action result of the act route. */
-		const CHASE_RESULT = { done: "DM sent", "already-pinged": "Already pinged recently", "dm-failed": "DM failed", merged: "Merged", "merge-rejected": "Not merged", "no-session": "No session found for this PR", queued: "Card queued: confirm it in the queue", prompted: "Prompt sent to the PR session", "session-started": "New session started for this PR", "session-queued": "New session card queued: pick the workspace on the card", "starting-slow": "The session is still starting; it will show up in the sidebar", changed: "Changed since the scan, nothing done", failed: "Failed" };
+		const CHASE_RESULT = { done: "DM sent", "already-pinged": "Already pinged recently", "dm-failed": "DM failed", merged: "Merged", "merge-rejected": "Not merged", "no-session": "No session found for this PR", queued: "Card queued: confirm it in the queue", prompted: "Prompt sent to the PR session", "session-started": "New session started for this PR", "session-queued": "New session card queued: pick the workspace on the card", "starting-slow": "The session is still starting; it will show up in the sidebar", changed: "Changed since the scan, nothing done", "already-actioned": "Already actioned, nothing done", failed: "Failed" };
 		/** The key of one action of one PR (ticks and results): the id, the kind and, for a DM, the reviewer. */
 		const CHASE_KIND = { dm: "DM", merge: "Merge", address: "Prompt session", "fix-conflicts": "Fix conflicts", "new-session": "New session" };
 		const chaseKey = (prId, kind, reviewer) => prId + "|" + kind + "|" + (reviewer || "");
+		/** " " + the local time an action was taken ("" when the time is not a usable number). */
+		const chaseWhen = (at) => { const t = new Date(at).getTime(); return Number.isFinite(at) && Number.isFinite(t) ? " " + new Date(t).toLocaleString() : ""; };
 		/** Ticks or unticks an action of a row. An action the row does not offer is ignored. */
 		function tickPrChase(prId, kind, on, reviewer) {
 			const row = (state.prChase.rows || []).find((r) => r.id === prId);
-			if (!row || !(row.actions || []).some((a) => a.kind === kind && (kind !== "dm" || a.reviewer === reviewer))) return;
+			if (!row || !(row.actions || []).some((a) => a.kind === kind && !a.actioned && (kind !== "dm" || a.reviewer === reviewer))) return; // an action that was already taken (a.actioned, set by the server and kept across scans) cannot be ticked
 			const ticks = { ...state.prChase.ticks }; const k = chaseKey(prId, kind, reviewer);
 			if (on) ticks[k] = true; else delete ticks[k];
 			set({ prChase: { ...state.prChase, ticks } });
@@ -1502,7 +1504,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		/** The body of the act request: only ids, kinds and the reviewer of a DM, taken from the rows' own actions (never typed). */
 		function prChaseBody(st) {
 			const out = [];
-			for (const r of st.prChase.rows || []) for (const a of r.actions || []) if (st.prChase.ticks[chaseKey(r.id, a.kind, a.reviewer)]) out.push({ prId: r.id, kind: a.kind, ...(a.kind === "dm" ? { reviewer: a.reviewer } : {}) });
+			for (const r of st.prChase.rows || []) for (const a of r.actions || []) if (!a.actioned && st.prChase.ticks[chaseKey(r.id, a.kind, a.reviewer)]) out.push({ prId: r.id, kind: a.kind, ...(a.kind === "dm" ? { reviewer: a.reviewer } : {}) });
 			return { actions: out };
 		}
 		/** The line above Confirm that says what the ticks will do ("" when nothing is ticked). */
@@ -1591,7 +1593,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				const cls = r && r.class;
 				const label = typeof cls === "string" && Object.prototype.hasOwnProperty.call(CHASE_CLASS_LABEL, cls) ? CHASE_CLASS_LABEL[cls] : "other";
 				by[label] = (by[label] || 0) + 1;
-				if (r && Array.isArray(r.actions) && r.actions.length) withAction++;
+				if (r && Array.isArray(r.actions) && r.actions.some((a) => a && !a.actioned)) withAction++;
 			}
 			return { found: list.length, withAction, parts: CHASE_CLASS_ORDER.filter((l) => by[l]).map((l) => by[l] + " " + l) };
 		}
@@ -2738,8 +2740,8 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 									const st = chaseStatusOf(p, k); // an action that was acted on shows its status instead of a usable checkbox (a failed one may be ticked again)
 									if (st && !st.retry) return h("div", { key: k, className: "rq-chase-act rq-chase-status", "data-rq": "chase-status", "data-status": st.text }, (CHASE_KIND[a.kind] || a.kind) + ": " + st.text);
 									return h("label", { key: k, className: "rq-chase-act" },
-										h("input", { type: "checkbox", checked: !!p.ticks[k], disabled: lock, onChange: (e) => tickPrChase(r.id, a.kind, e.target.checked, a.reviewer) }),
-										" " + String(a.label || a.kind),
+										h("input", { type: "checkbox", checked: !a.actioned && !!p.ticks[k], disabled: lock || !!a.actioned, onChange: (e) => tickPrChase(r.id, a.kind, e.target.checked, a.reviewer) }),
+										" " + String(a.label || a.kind) + (a.actioned ? " (Actioned" + chaseWhen(a.actioned.at) + "; it can be done again once the PR changes)" : ""),
 										st ? h("div", { className: "rq-chase-result" }, st.text) : null);
 								}) : h("span", { className: "rq-sub" }, "Nothing to do here"),
 								keyed.filter((x) => !acts.some((a) => chaseKey(r.id, a.kind, a.reviewer) === x.k)).map((x) => h("div", { key: x.k, className: "rq-chase-result" }, chaseResultText(x.r)))));

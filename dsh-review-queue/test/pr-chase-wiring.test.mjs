@@ -1,7 +1,7 @@
 // PR chase wiring (index.js, service.js): config.prChase (default on) builds the runner and the queue gets prChaseScan / prChaseAct; the tunables and the state file.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync, readdirSync, mkdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createReviewQueuePlugin } from '../index.js'
@@ -66,11 +66,14 @@ test('prChaseStuckMinutes is clamped to 1..10080: too large ends at the maximum,
   }
 })
 
-test('prChaseDmWindowHours sets the window: a second DM inside it is already-pinged, one after it is sent again', async (t) => {
+test('prChaseDmWindowHours sets the window: after a state change a second DM inside it is already-pinged, one after it is sent again', async (t) => {
   const act = { prId: 7, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }
   const clock = { t: 1_000_000 }
-  const a = setup(t, { prChaseDmWindowHours: 1 }, { clock })
+  const rows = [row({ sourceCommit: 'a'.repeat(40) })]
+  const a = setup(t, { prChaseDmWindowHours: 1 }, { clock, rows })
   assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'done')
+  assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'already-actioned', 'unchanged PR: the action was taken')
+  rows[0] = row({ sourceCommit: 'b'.repeat(40) }) // the branch moved: the mark is gone, the DM window is not
   clock.t += 3600_000 - 1
   assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'already-pinged', 'inside one hour')
   clock.t += 2
@@ -80,8 +83,8 @@ test('prChaseDmWindowHours sets the window: a second DM inside it is already-pin
 test('prChaseDmWindowHours: an invalid value falls back to 4 hours and a huge one is clamped to 720 hours', async (t) => {
   const act = { prId: 7, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }
   const result = async (config, afterMs) => {
-    const clock = { t: 1_000_000 }; const s = setup(t, config, { clock })
-    await s.queue.prChaseAct([act]); clock.t += afterMs
+    const clock = { t: 1_000_000 }; const rows = [row({ sourceCommit: 'a'.repeat(40) })]; const s = setup(t, config, { clock, rows })
+    await s.queue.prChaseAct([act]); clock.t += afterMs; rows[0] = row({ sourceCommit: 'b'.repeat(40) })
     return (await s.queue.prChaseAct([act])).results[0].result
   }
   for (const bad of [0, 'x', -1, NaN, undefined]) {
@@ -93,15 +96,56 @@ test('prChaseDmWindowHours: an invalid value falls back to 4 hours and a huge on
     assert.equal(await result({ prChaseDmWindowHours: huge }, 720 * 3600_000 + 1), 'done', String(huge))
   }
 })
-test('the state file pr-chase.json is written in stateDir after a DM and holds the pr|email key and a time only', async (t) => {
+test('the state file pr-chase.json is written in stateDir after a DM and holds the pr|email key and a time, plus the actioned mark (time and state signature only)', async (t) => {
   const { queue, dir } = setup(t)
   const file = join(dir, 'pr-chase.json')
   assert.equal(existsSync(file), false)
   await queue.prChaseAct([{ prId: 7, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }])
   const state = JSON.parse(readFileSync(file, 'utf8'))
-  assert.deepEqual(Object.keys(state), ['7|laska.fitzhugh@ingeniux.com']); assert.equal(typeof state['7|laska.fitzhugh@ingeniux.com'], 'number')
+  assert.deepEqual(Object.keys(state).sort(), ['7|laska.fitzhugh@ingeniux.com', 'actioned']); assert.equal(typeof state['7|laska.fitzhugh@ingeniux.com'], 'number')
+  assert.deepEqual(Object.keys(state.actioned), ['7|dm|laska.fitzhugh@ingeniux.com'])
+  assert.deepEqual(Object.keys(state.actioned['7|dm|laska.fitzhugh@ingeniux.com']).sort(), ['at', 'sig'])
+  assert.ok(JSON.stringify(state).length < 400)
+})
+test('the mark survives a restart: a second plugin on the same state dir flags the action and refuses a repeat', async (t) => {
+  const act = { prId: 7, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }
+  const a = setup(t)
+  assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'done')
+  const b = setup(t, { stateDir: a.dir })
+  const scanned = await b.queue.prChaseScan()
+  assert.ok(scanned.rows[0].actions.find((x) => x.kind === 'dm').actioned)
+  assert.equal((await b.queue.prChaseAct([act])).results[0].result, 'already-actioned')
+  assert.equal(b.calls.filter((c) => c.name === 'dm.ps1').length, 0)
+})
+test('an unparseable pr-chase.json is moved aside to pr-chase.json.bad (not lost) and a fresh state file is written, so it heals', async (t) => {
+  const act = { prId: 7, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }
+  const a = setup(t)
+  writeFileSync(join(a.dir, 'pr-chase.json'), '{ not json')
+  assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'done')
+  assert.equal(readFileSync(join(a.dir, 'pr-chase.json.bad'), 'utf8'), '{ not json')
+  assert.ok(JSON.parse(readFileSync(join(a.dir, 'pr-chase.json'), 'utf8')).actioned)
+  assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'already-actioned')
 })
 
+test('a pr-chase.json that is valid JSON of the wrong shape is also moved aside to .bad, and an older .bad is not replaced', async (t) => {
+  const act = { prId: 7, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }
+  const a = setup(t)
+  writeFileSync(join(a.dir, 'pr-chase.json'), '[1,2]')
+  writeFileSync(join(a.dir, 'pr-chase.json.bad'), 'older')
+  assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'done')
+  assert.equal(readFileSync(join(a.dir, 'pr-chase.json.bad'), 'utf8'), 'older', 'the older copy is kept')
+  const kept = readdirSync(a.dir).filter((n) => /^pr-chase\.json\..+\.bad$/.test(n))
+  assert.equal(kept.length, 1); assert.equal(readFileSync(join(a.dir, kept[0]), 'utf8'), '[1,2]')
+  assert.ok(JSON.parse(readFileSync(join(a.dir, 'pr-chase.json'), 'utf8')).actioned)
+})
+test('a pr-chase.json that exists but cannot be read (a directory in its place) is never replaced; the marks live in memory', async (t) => {
+  const act = { prId: 7, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }
+  const a = setup(t)
+  mkdirSync(join(a.dir, 'pr-chase.json'))
+  assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'done')
+  assert.ok(statSync(join(a.dir, 'pr-chase.json')).isDirectory())
+  assert.equal((await a.queue.prChaseAct([act])).results[0].result, 'already-actioned')
+})
 test('without a PAT the scan is no-pat and the PAT is never in the answer', async (t) => {
   const { queue } = setup(t, {}, { env: {} })
   assert.deepEqual(await queue.prChaseScan(), { ok: false, error: 'no-pat' })
@@ -149,4 +193,3 @@ test('prChase: false leaves the queue without prChaseStart and prChaseProgress',
   const { queue } = setup(t, { prChase: false })
   assert.equal(queue.prChaseStart, undefined); assert.equal(queue.prChaseProgress, undefined)
 })
-

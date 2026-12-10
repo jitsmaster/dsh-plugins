@@ -28,7 +28,7 @@
  */
 import { randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -303,7 +303,20 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
   // `queue` is created below: the two lambdas close over it and run only on a user action, after construction.
   const positiveNum = (v, d) => (Number.isFinite(v) && v > 0 ? v : d)
   const clampedNum = (v, d, min, max) => Math.min(max, Math.max(min, positiveNum(v, d)))
-  const prChaseFile = stateDir ? fileIo(join(stateDir, 'pr-chase.json')) : undefined
+  const prChasePath = stateDir ? join(stateDir, 'pr-chase.json') : undefined
+  const prChaseFile = prChasePath ? fileIo(prChasePath) : undefined
+  // read: undefined = no file yet. A file that exists but cannot be read throws, so the runner never writes over it. Text that does not parse, or parses to something that is not a plain object, is moved aside (pr-chase.json.bad, or pr-chase.json.<time>.bad when one exists: an older copy is never replaced) and the state starts fresh; if the move fails it throws too.
+  const readPrChaseState = () => {
+    if (!existsSync(prChasePath)) return undefined
+    const text = prChaseFile.read()
+    if (text === undefined) throw new Error('pr-chase.json unreadable')
+    if (!text.trim()) return undefined
+    let parsed
+    try { parsed = JSON.parse(text) } catch { parsed = undefined }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
+    renameSync(prChasePath, existsSync(prChasePath + '.bad') ? prChasePath + '.' + Date.now() + '.bad' : prChasePath + '.bad')
+    return undefined
+  }
   const prChase = config.prChase === false ? undefined : createPrChase({
     scriptsDir: join(HERE, 'scripts', 'pr-chase'),
     rcEnvFile: typeof config.prChaseRcEnvFile === 'string' && config.prChaseRcEnvFile ? config.prChaseRcEnvFile : join(homedir(), '.claude', 'skills', 'ado-monitor', '.env'),
@@ -312,7 +325,7 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
     env: config.prChaseDeps?.env ?? process.env,
     ...(config.prChaseDeps?.run ? { run: config.prChaseDeps.run } : {}),
     ...(config.prChaseDeps?.now ? { now: config.prChaseDeps.now } : {}),
-    io: prChaseFile ? { read: () => { try { const text = prChaseFile.read(); return text ? JSON.parse(text) : undefined } catch { return undefined } }, write: (state) => prChaseFile.write(JSON.stringify(state)) } : undefined,
+    io: prChaseFile ? { read: readPrChaseState, write: (state) => prChaseFile.write(JSON.stringify(state)) } : undefined,
     log,
     sessionsOf: () => queue.followUpSessions({ snippets: false }),
     addTodo: (text, o) => queue.addTodo(text, o),

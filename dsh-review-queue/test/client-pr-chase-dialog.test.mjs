@@ -505,3 +505,61 @@ test('the new-session action is ticked, sent as id and kind only, and summarised
   assert.deepEqual(sent, [{ actions: [{ prId: 4, kind: 'new-session' }] }])
   assert.equal(T.state.prChase.results['4|new-session|'].result, 'session-queued')
 })
+
+// ---- actioned actions: an action that was already taken is shown as such, cannot be ticked, and is never sent again ----
+const AT = Date.UTC(2026, 11, 10, 18, 30)
+const doneAct = (kind = 'merge', over = {}) => ({ kind, label: 'Merge it', actioned: { at: AT }, ...over })
+
+test('an actioned action shows a disabled, unchecked checkbox and an "Actioned" note; the others stay tickable', async () => {
+  const { T } = setup([row(1, [doneAct('merge'), { kind: 'dm', reviewer: 'a@b.com', label: 'DM A' }])])
+  await T.loadPrChase(); await tick()
+  const boxes = findAll(T.PrChaseDialog(), (n) => n.type === 'input' && n.props.type === 'checkbox')
+  assert.equal(boxes.length, 2)
+  assert.equal(boxes[0].props.disabled, true); assert.equal(boxes[0].props.checked, false)
+  assert.equal(boxes[1].props.disabled, false)
+  const labels = findAll(T.PrChaseDialog(), (n) => n.type === 'label')
+  assert.match(textOf(labels[0]), /Actioned/); assert.doesNotMatch(textOf(labels[1]), /Actioned/)
+  assert.ok(textOf(labels[0]).includes(new Date(AT).toLocaleString()), 'the time is shown')
+})
+
+test('an actioned action with a missing or invalid time still shows "Actioned", without a time and without throwing', async () => {
+  for (const at of [undefined, 'x', NaN, 1e20]) {
+    const { T } = setup([row(1, [doneAct('merge', { actioned: { at } })])])
+    await T.loadPrChase(); await tick()
+    const labels = findAll(T.PrChaseDialog(), (n) => n.type === 'label')
+    assert.match(textOf(labels[0]), /Actioned/, String(at))
+    assert.ok(!/Invalid Date/.test(textOf(labels[0])), String(at))
+  }
+})
+
+test('an actioned action cannot be ticked, even by a direct call, and never reaches the Confirm body or its summary', async () => {
+  const { T } = setup([row(1, [doneAct('merge')])])
+  await T.loadPrChase(); await tick()
+  T.tickPrChase(1, 'merge', true)
+  assert.deepEqual(plain(T.state.prChase.ticks), {})
+  T.set({ prChase: { ...T.state.prChase, ticks: { '1|merge|': true } } }) // a stale tick key from before it was actioned
+  assert.deepEqual(plain(T.prChaseBody(T.state).actions), [])
+  assert.equal(T.prChaseSummary(T.state), '')
+  assert.equal(button(named(T.PrChaseDialog(), 'rq-modal-f'), 'Confirm').props.disabled, true)
+})
+
+test('a row whose actions are all actioned does not count as "with an action to take"', () => {
+  const { T } = setup([])
+  const c = T.chaseCounts([row(1, [doneAct()]), row(2, [doneAct(), { kind: 'dm', reviewer: 'a@b.com' }]), row(3, [{ kind: 'merge' }]), row(4, [])])
+  assert.equal(c.found, 4); assert.equal(c.withAction, 2)
+})
+
+test('the "already-actioned" result has its own words', async () => {
+  const { T } = setup([row(1, [{ kind: 'merge' }])])
+  await T.loadPrChase(); await tick()
+  T.set({ prChase: { ...T.state.prChase, results: { '1|merge|': { result: 'already-actioned' } } } })
+  assert.match(textOf(T.PrChaseDialog()), /Already actioned/)
+})
+
+test('the actioned flag arrives with each rescan, so it survives "Scan again" and is gone when the server drops it', async () => {
+  const { T } = setup(undefined, { scans: (n) => (n < 3 ? [row(1, [doneAct()])] : [row(1, [{ kind: 'merge', label: 'Merge it' }])]) })
+  await T.loadPrChase(); await tick(); await T.loadPrChase(); await tick()
+  assert.equal(findAll(T.PrChaseDialog(), (n) => n.type === 'input' && n.props.type === 'checkbox')[0].props.disabled, true)
+  await T.loadPrChase(); await tick()
+  assert.equal(findAll(T.PrChaseDialog(), (n) => n.type === 'input' && n.props.type === 'checkbox')[0].props.disabled, false)
+})

@@ -11,6 +11,29 @@ const GREETING_NAME = /^[\p{L}][\p{L}'’.-]{0,29}$/u
 const withoutPat = (env) => Object.fromEntries(Object.entries(env ?? {}).filter(([k]) => k.toUpperCase() !== 'AZURE_DEVOPS_EXT_PAT'))
 const PR_URL = 'https://ingeniuxdev.visualstudio.com/DefaultCollection/Ingeniux/_git/'
 const isPrId = (v) => Number.isInteger(v) && v > 0 && v < 1_000_000_000
+// An action that was taken is remembered per PR + kind (+ reviewer) with the state it was taken in (class + scanned commit): it stays flagged across rescans and restarts until the PR's state changes or the PR is gone.
+const MARK_KEY = /^\d{1,9}\|(?:dm|merge|address|new-session)\|[^|]{0,256}$/
+const MAX_MARKS = 500
+const MAX_SCANNED_KEYS = 10_000
+const TAKEN = new Set(['done', 'prompted', 'session-started', 'starting-slow', 'session-queued'])
+// A started or queued new-session creates the PR's session (then address is the offered action) and a gone session flips it back: either mark covers both.
+const COVERS = { 'new-session': 'address', address: 'new-session' }
+const SCAN_PAGE = 100 // scan.ps1 reads at most this many PRs: a PR missing from a full page may only have fallen off it
+const markKey = (id, kind, reviewer) => id + '|' + kind + '|' + (kind === 'dm' ? String(reviewer) : '')
+// The commit part is bounded (a 40 hex sha, else empty) so the stored sig always passes the load-side length check in marksOf.
+const sigOf = (r) => String(r.class).slice(0, 50) + '|' + (SHA1.test(String(r.sourceCommit ?? '')) ? r.sourceCommit : '')
+/** The valid marks of a state object (validated first, then capped at MAX_MARKS); anything malformed is dropped (the file is untrusted data). */
+function marksOf(st) {
+  const out = {}
+  const raw = st && typeof st === 'object' ? st.actioned : undefined
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  let n = 0
+  for (const k of Object.keys(raw).slice(0, MAX_SCANNED_KEYS)) {
+    const m = raw[k]
+    if (MARK_KEY.test(k) && m && typeof m === 'object' && Number.isFinite(m.at) && typeof m.sig === 'string' && m.sig.length <= 100) { out[k] = { at: m.at, sig: m.sig }; if (++n >= MAX_MARKS) break }
+  }
+  return out
+}
 
 /** Runs a PowerShell script with no shell; the child is killed at the timeout. Resolves { code, stdout } and never rejects. */
 export function defaultRun(script, args, { env = process.env, timeoutMs = 90_000, input } = {}) {
@@ -47,18 +70,64 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
     if (!Array.isArray(rows)) return { ok: false, error: 'scan-failed' }
     // Rows that offer an action come first; within each group the newest PR id first.
     const sessions = await sessionList()
-    const clean = rows.filter((r) => r && isPrId(r.id) && REPO.test(String(r.repo ?? ''))).map((r) => { const s = sessions ? sessionFor(sessions, r.id) : undefined; return decorate(r, sessions ? !!s : true, s) }).sort((a, b) => (b.actions.length > 0) - (a.actions.length > 0) || b.id - a.id)
+    const full = rows.length >= SCAN_PAGE
+    const clean = applyMarks(full, rows.filter((r) => r && isPrId(r.id) && REPO.test(String(r.repo ?? ''))).map((r) => { const s = sessions ? sessionFor(sessions, r.id) : undefined; return decorate(r, sessions ? !!s : true, s) })).sort((a, b) => takeable(b) - takeable(a) || b.id - a.id)
     return { ok: true, scannedAt: now(), rows: clean }
   }
   // Whatever goes wrong inside (a malformed row, decorate, log) is a scan-failed: scan() and act() never reject.
   const doScan = async () => { try { return await scanBody() } catch { return { ok: false, error: 'scan-failed' } } }
   const scan = () => (flight ??= doScan().finally(() => { flight = undefined }))
 
-  const dmState = () => { try { const v = io?.read?.(); return v && typeof v === 'object' ? { ...v } : {} } catch { return {} } }
+  // mem is the in-process copy: the state when there is no state file, the last good state read or written otherwise. It is the fallback when the file exists but cannot be read (then the file is never written over, so a locked or damaged file is not wiped) and the source of truth while the last write failed (stale), until a write succeeds again.
+  let mem = {}
+  let unreadable = false
+  let stale = false
+  // Only what the runner understands is kept: the validated marks and the DM window entries (unknown keys of a damaged or hand-edited file are not carried along).
+  const cleanState = (v) => {
+    const out = {}
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return out
+    for (const k of Object.keys(v).slice(0, MAX_SCANNED_KEYS)) if (k.length <= 300 && /^\d{1,9}\|/.test(k) && Number.isFinite(v[k])) out[k] = v[k]
+    const marks = marksOf(v)
+    if (Object.keys(marks).length) out.actioned = marks
+    return out
+  }
+  const readState = () => {
+    if (!io) return { ...mem }
+    let v
+    try { v = io.read?.(); unreadable = false } catch { unreadable = true; return { ...mem } } // the probe runs even while a write is pending, so an unreadable file is never written over
+    if (stale) return { ...mem }
+    mem = cleanState(v); return { ...mem }
+  }
+  const saveState = (st) => { mem = st; if (!io || unreadable) return; try { io.write?.(st); stale = false } catch { stale = true /* kept in memory, written again on the next save */ } }
+  /** Read-modify-write on a fresh read, so a scan's pruning and an action's mark never overwrite each other. */
+  const update = (fn) => { const st = readState(); fn(st); saveState(st) }
+  /** Marks an action as taken; a DM's window entry (windowKey) goes into the same write, and DM window entries older than the window are dropped. */
+  const markTaken = (row, a, windowKey) => update((st) => {
+    const at = now()
+    const marks = marksOf(st)
+    const key = markKey(row.id, a.kind, a.reviewer)
+    delete marks[key]
+    while (Object.keys(marks).length >= MAX_MARKS) { const oldest = Object.keys(marks).reduce((x, y) => (marks[y].at < marks[x].at ? y : x)); delete marks[oldest] } // at the cap the oldest mark goes, never the one just written
+    marks[key] = { at, sig: sigOf(row) }
+    st.actioned = marks
+    for (const k of Object.keys(st)) if (/^\d{1,9}\|/.test(k) && typeof st[k] === 'number' && at - st[k] >= dmWindowMs) delete st[k]
+    if (windowKey) st[windowKey] = at
+  })
+  /** Drops the marks whose PR is gone or whose state changed (a successful scan only), then flags the offered actions that are still marked. */
+  function applyMarks(fullPage, rows) {
+    const marks = marksOf(readState())
+    const byId = new Map(rows.map((r) => [r.id, r]))
+    let dirty = false
+    for (const k of Object.keys(marks)) { const r = byId.get(Number(k.split('|')[0])); if (r ? sigOf(r) !== marks[k].sig : !fullPage) { delete marks[k]; dirty = true } }
+    if (dirty) update((s) => { if (Object.keys(marks).length) s.actioned = marks; else delete s.actioned })
+    return rows.map((r) => ({ ...r, actions: r.actions.map((a) => { const m = marks[markKey(r.id, a.kind, a.reviewer)] ?? (COVERS[a.kind] ? marks[markKey(r.id, COVERS[a.kind])] : undefined); return m ? { ...a, actioned: { at: m.at } } : a }) }))
+  }
+  const takeable = (r) => r.actions.some((a) => !a.actioned)
 
   async function sendDm(row, email) {
-    const st = dmState(); const key = row.id + '|' + email
-    if (now() - (st[key] ?? -Infinity) < dmWindowMs) return { result: 'already-pinged' }
+    const key = row.id + '|' + email
+    const last = readState()[key]
+    if (now() - (typeof last === 'number' ? last : -Infinity) < dmWindowMs) return { result: 'already-pinged' }
     const rawName = row.reviewers.find((x) => x.email === email)?.name
     const token = typeof rawName === 'string' ? safeName(rawName).split(' ')[0] : ''
     const greeting = GREETING_NAME.test(token) ? 'Hi ' + token + ',' : 'Hi,' // anything that is not a plain name (@everyone, a URL, markup) is never echoed
@@ -66,8 +135,7 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
     let res
     try { res = await run(script('dm.ps1'), ['-EnvFile', String(rcEnvFile), '-To', email], { env: withoutPat(env), timeoutMs: 60_000, input: JSON.stringify({ text }) }) } catch { return { result: 'dm-failed' } }
     if (res?.code !== 0) return { result: 'dm-failed' }
-    st[key] = now(); try { io?.write?.(st) } catch { /* the window just is not remembered */ }
-    return { result: 'done' }
+    return { result: 'done', windowKey: key } // act() records the window and the mark in one write
   }
 
   // The merge is pinned to the commit the scan saw: complete.ps1 refuses (source-moved) when the branch has moved since.
@@ -117,7 +185,7 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
     return { result: 'starting-slow', detail: ws.title }
   }
 
-  const dupKey = (a) => a.prId + '|' + a.kind + '|' + (a.kind === 'dm' ? a.reviewer : '')
+  const dupKey = (a) => markKey(a.prId, a.kind, a.reviewer)
   const uniqueOf = (actions) => { const seen = new Set(); return actions.filter((a) => { const k = dupKey(a); if (seen.has(k)) return false; seen.add(k); return true }) } // a repeat of the same action is skipped silently
   const WORDS = { dm: 'sending the DM', merge: 'merging', address: 'prompting the session', 'new-session': 'starting a session' }
   const validate = (actions) => {
@@ -142,12 +210,15 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
       if (step) { step.status = 'running'; j.message = 'PR ' + a.prId + ': ' + WORDS[a.kind] + ' (' + (n + 1) + ' of ' + j.steps.length + ')…' }
       const row = byId.get(a.prId)
       const fits = row?.actions.find((x) => x.kind === a.kind && (a.kind !== 'dm' || x.reviewer === a.reviewer))
-      let out
-      if (!row || !fits) out = { result: 'changed', detail: row ? row.status : 'no longer an active PR of yours' }
-      else if (a.kind === 'dm') out = await sendDm(row, a.reviewer)
-      else if (a.kind === 'merge') out = await merge(row)
-      else if (a.kind === 'new-session') out = await newSession(row, step)
-      else out = await address(row)
+      let raw
+      if (!row || !fits) raw = { result: 'changed', detail: row ? row.status : 'no longer an active PR of yours' }
+      else if (fits.actioned) raw = { result: 'already-actioned' }
+      else if (a.kind === 'dm') raw = await sendDm(row, a.reviewer)
+      else if (a.kind === 'merge') raw = await merge(row)
+      else if (a.kind === 'new-session') raw = await newSession(row, step)
+      else raw = await address(row)
+      const { windowKey, ...out } = raw
+      if (row && fits && TAKEN.has(out.result)) markTaken(row, a, windowKey)
       say(a.kind, a.prId, out.result)
       if (step) { Object.assign(step, out, { status: 'done' }) }
       results.push({ prId: a.prId, kind: a.kind, ...(a.kind === 'dm' ? { reviewer: a.reviewer } : {}), ...out })

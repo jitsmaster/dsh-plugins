@@ -10,9 +10,8 @@ const rev = (name, vote, email) => ({ name, email: email ?? name.toLowerCase().r
 const SHA = 'a'.repeat(40)
 const base = (id, over = {}) => ({ id, repo: 'CTnP-QA', repoId: 'r', title: 't', sourceBranch: 'task/1-x', sourceCommit: SHA, mergeStatus: 'succeeded', autoComplete: false, isDraft: false, reviewers: [rev('Laska Fitzhugh', 10)], ciRounds: 1, newestBuild: null, buildPolicy: null, blockingFailing: [], activeThreads: 0, stuck: null, ...over })
 
-function setup({ rows = [], complete = {}, dmFail = false, sessions = [], workspaces = [], sendFails = false, todoStateOf, now = () => 1_000_000, env = { AZURE_DEVOPS_EXT_PAT: 'secret-pat' }, completeRaw, onComplete, log = () => {} } = {}) {
+function setup({ rows = [], complete = {}, dmFail = false, sessions = [], workspaces = [], sendFails = false, todoStateOf, now = () => 1_000_000, env = { AZURE_DEVOPS_EXT_PAT: 'secret-pat' }, completeRaw, onComplete, log = () => {}, state = {}, io } = {}) {
   const calls = []
-  const state = {}
   const todos = []
   const prompts = []
   const run = async (script, args, opts) => {
@@ -27,7 +26,7 @@ function setup({ rows = [], complete = {}, dmFail = false, sessions = [], worksp
     if (script.endsWith('dm.ps1')) return dmFail ? { code: 1, stdout: '' } : { code: 0, stdout: '{"ok":true}' }
     throw new Error('unexpected ' + script)
   }
-  const p = createPrChase({ run, env, scriptsDir: 'S', rcEnvFile: 'E', now, log, io: { read: () => state.v, write: (v) => { state.v = v } }, sessionsOf: async () => sessions, workspacesOf: () => workspaces, todoStateOf, sleep: async () => {}, pollMs: 1, startWaitMs: 5, sendPrompt: async (sessionId, text, mode, requestId) => { if (sendFails) throw new Error('x'); prompts.push({ sessionId, text, mode, requestId }) }, addTodo: async (text, o) => { todos.push({ text, o }); return { ok: true, id: 't1' } } })
+  const p = createPrChase({ run, env, scriptsDir: 'S', rcEnvFile: 'E', now, log, io: io ?? { read: () => state.v, write: (v) => { state.v = v } }, sessionsOf: async () => sessions, workspacesOf: () => workspaces, todoStateOf, sleep: async () => {}, pollMs: 1, startWaitMs: 5, sendPrompt: async (sessionId, text, mode, requestId) => { if (sendFails) throw new Error('x'); prompts.push({ sessionId, text, mode, requestId }) }, addTodo: async (text, o) => { todos.push({ text, o }); return { ok: true, id: 't1' } } })
   return { p, calls, todos, state, prompts }
 }
 
@@ -125,12 +124,14 @@ test('merge never passes a bypass switch', async () => {
   assert.ok(!JSON.stringify(s.calls).toLowerCase().includes('bypass'))
 })
 
-test('dm: sent once, then refused inside the window; a failure is not retried', async () => {
-  const rows = [base(1, { reviewers: [rev('Laska Fitzhugh', 0)] })]
+test('dm: sent once, then refused (already-actioned); after a state change the DM window still applies; a failure is not retried', async () => {
+  let rows = [base(1, { reviewers: [rev('Laska Fitzhugh', 0)] })]
   let t = 1_000_000
-  const s = setup({ rows, now: () => t })
+  const s = setup({ rows: () => rows, now: () => t })
   const a = { prId: 1, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }
   assert.equal((await s.p.act([a])).results[0].result, 'done')
+  assert.equal((await s.p.act([a])).results[0].result, 'already-actioned')
+  rows = [base(1, { sourceCommit: 'c'.repeat(40), reviewers: [rev('Laska Fitzhugh', 0)] })] // the branch moved: the mark is gone, the 4 h window is not
   assert.equal((await s.p.act([a])).results[0].result, 'already-pinged')
   t += 5 * 3600_000
   assert.equal((await s.p.act([a])).results[0].result, 'done')
@@ -321,4 +322,232 @@ test('new-session with a workspace waits until the session really started; a fai
   const r = (await bad.p.act([{ prId: 5, kind: 'new-session' }])).results[0]; assert.equal(r.result, 'failed'); assert.match(r.detail, /no controller/)
   const slow = setup({ rows: [base(5, { mergeStatus: 'conflicts' })], workspaces: ws, todoStateOf: () => ({ state: 'starting' }) })
   assert.equal((await slow.p.act([{ prId: 5, kind: 'new-session' }])).results[0].result, 'starting-slow')
+})
+
+// ---- actioned marks: an action that was taken is flagged on the row, cannot be taken again, and the flag survives a rescan until the PR's state changes or the PR is gone ----
+const LASKA = 'laska.fitzhugh@ingeniux.com'
+const dmRow = (over = {}) => base(1, { reviewers: [rev('Laska Fitzhugh', 0)], ...over })
+const dmAct = { prId: 1, kind: 'dm', reviewer: LASKA }
+const actionOf = (scan, id, kind, reviewer) => scan.rows.find((r) => r.id === id).actions.find((a) => a.kind === kind && (kind !== 'dm' || a.reviewer === reviewer))
+
+test('actioned: a DM that was sent is flagged on its action after a rescan, and a second try does nothing (even after the 4 h DM window)', async () => {
+  let t = 1_000_000
+  const s = setup({ rows: [dmRow()], now: () => t })
+  assert.equal(actionOf(await s.p.scan(), 1, 'dm', LASKA).actioned, undefined)
+  assert.equal((await s.p.act([dmAct])).results[0].result, 'done')
+  const a = actionOf(await s.p.scan(), 1, 'dm', LASKA)
+  assert.equal(a.actioned.at, t); assert.equal(typeof a.actioned.at, 'number')
+  t += 9 * 3600_000
+  const again = await s.p.act([dmAct])
+  assert.equal(again.results[0].result, 'already-actioned')
+  assert.equal(s.calls.filter((c) => c.script === 'dm.ps1').length, 1, 'no second DM')
+})
+test('actioned: only the reviewer that was DMed is flagged, the other one can still be DMed', async () => {
+  const s = setup({ rows: [base(1, { reviewers: [rev('Laska Fitzhugh', 0), rev('Bo Li', 0)] })] })
+  await s.p.act([dmAct])
+  const scan = await s.p.scan()
+  assert.ok(actionOf(scan, 1, 'dm', LASKA).actioned); assert.equal(actionOf(scan, 1, 'dm', 'bo.li@ingeniux.com').actioned, undefined)
+  assert.equal((await s.p.act([{ prId: 1, kind: 'dm', reviewer: 'bo.li@ingeniux.com' }])).results[0].result, 'done')
+})
+test('actioned: a prompted PR session marks address; a queued new session marks new-session', async () => {
+  const s = setup({ rows: [base(1, { mergeStatus: 'conflicts' })], sessions: [{ sessionId: 'a', title: 'PR 1', running: false }] })
+  assert.equal((await s.p.act([{ prId: 1, kind: 'address' }])).results[0].result, 'prompted')
+  assert.ok(actionOf(await s.p.scan(), 1, 'address').actioned)
+  assert.equal((await s.p.act([{ prId: 1, kind: 'address' }])).results[0].result, 'already-actioned')
+  assert.equal(s.prompts.length, 1, 'one prompt, none for the refused repeat')
+  const n = setup({ rows: [base(5, { mergeStatus: 'conflicts' })], sessions: [] })
+  assert.equal((await n.p.act([{ prId: 5, kind: 'new-session' }])).results[0].result, 'session-queued')
+  assert.ok(actionOf(await n.p.scan(), 5, 'new-session').actioned)
+  assert.equal((await n.p.act([{ prId: 5, kind: 'new-session' }])).results[0].result, 'already-actioned')
+  assert.equal(n.todos.length, 1)
+})
+test('actioned: a failed or refused action is not marked and can be tried again', async () => {
+  const f = setup({ rows: [dmRow()], dmFail: true })
+  assert.equal((await f.p.act([dmAct])).results[0].result, 'dm-failed')
+  assert.equal(actionOf(await f.p.scan(), 1, 'dm', LASKA).actioned, undefined)
+  assert.equal((await f.p.act([dmAct])).results[0].result, 'dm-failed', 'tried again, not refused')
+  const m = setup({ rows: [base(1)], complete: { 1: { id: 1, status: 'active', mergeCommit: '', mergeStatus: 'conflicts', error: null } } })
+  assert.equal((await m.p.act([{ prId: 1, kind: 'merge' }])).results[0].result, 'merge-rejected')
+  assert.equal(actionOf(await m.p.scan(), 1, 'merge').actioned, undefined)
+})
+test('actioned: a changed state clears the mark (new commit, or another class)', async () => {
+  let rows = [dmRow()]
+  const s = setup({ rows: () => rows })
+  await s.p.act([dmAct])
+  assert.ok(actionOf(await s.p.scan(), 1, 'dm', LASKA).actioned)
+  rows = [dmRow({ sourceCommit: 'c'.repeat(40) })]
+  assert.equal(actionOf(await s.p.scan(), 1, 'dm', LASKA).actioned, undefined, 'the branch moved')
+  rows = [dmRow()] // back to the old state: the mark was dropped for good, not hidden
+  assert.equal(actionOf(await s.p.scan(), 1, 'dm', LASKA).actioned, undefined)
+  let rows2 = [base(2, { mergeStatus: 'conflicts' })]
+  const cs = setup({ rows: () => rows2, sessions: [{ sessionId: 'a', title: 'PR 2', running: false }] })
+  await cs.p.act([{ prId: 2, kind: 'address' }])
+  rows2 = [base(2, { mergeStatus: 'succeeded' })]; await cs.p.scan() // no longer conflicted
+  rows2 = [base(2, { mergeStatus: 'conflicts' })] // conflicted again later: a new situation
+  assert.equal(actionOf(await cs.p.scan(), 2, 'address').actioned, undefined)
+  assert.equal((await cs.p.act([{ prId: 2, kind: 'address' }])).results[0].result, 'prompted')
+})
+test('actioned: the mark goes when the PR is gone (work done) and does not come back with the PR', async () => {
+  let rows = [dmRow()]
+  const s = setup({ rows: () => rows })
+  await s.p.act([dmAct])
+  rows = []; await s.p.scan()
+  rows = [dmRow()]
+  assert.equal(actionOf(await s.p.scan(), 1, 'dm', LASKA).actioned, undefined)
+})
+test('actioned: a failed scan keeps the marks', async () => {
+  let fail = false
+  const s = setup({ rows: () => { if (fail) throw new Error('boom'); return [dmRow()] } })
+  await s.p.act([dmAct])
+  fail = true; assert.deepEqual(await s.p.scan(), { ok: false, error: 'scan-failed' })
+  fail = false; assert.ok(actionOf(await s.p.scan(), 1, 'dm', LASKA).actioned)
+})
+test('actioned: the marks are kept in the state file, so a restart still has them, and the DM window stays in it too', async () => {
+  const state = {}
+  const a = setup({ rows: [dmRow()], state })
+  await a.p.act([dmAct])
+  const b = setup({ rows: [dmRow()], state }) // a new instance on the same file: DSH was restarted
+  assert.ok(actionOf(await b.p.scan(), 1, 'dm', LASKA).actioned)
+  assert.equal((await b.p.act([dmAct])).results[0].result, 'already-actioned')
+  assert.equal(typeof state.v['1|' + LASKA], 'number', 'the DM window entry is still there')
+  assert.ok(JSON.stringify(state.v).length < 1000, 'small state')
+})
+test('actioned: a corrupt state file is ignored, not fatal', async () => {
+  for (const bad of [null, 'x', 5, [], { actioned: 'x' }, { actioned: { ['1|dm|' + LASKA]: 'nope' } }, { actioned: { ['1|dm|' + LASKA]: { at: 'x', sig: 5 } } }]) {
+    const s = setup({ rows: [dmRow()], state: { v: bad } })
+    const scan = await s.p.scan(); assert.equal(scan.ok, true)
+    assert.equal(actionOf(scan, 1, 'dm', LASKA).actioned, undefined)
+  }
+})
+test('actioned: rows whose actions are all actioned sort like rows with nothing to do', async () => {
+  const s = setup({ rows: [dmRow(), base(2), base(3, { isDraft: true })] })
+  await s.p.act([dmAct])
+  assert.deepEqual((await s.p.scan()).rows.map((r) => r.id), [2, 3, 1])
+})
+test('actioned: a second try is refused as already-actioned and the log line carries no address', async () => {
+  const lines = []
+  const s = setup({ rows: [dmRow()], log: (l) => lines.push(l) })
+  await s.p.act([dmAct]); await s.p.act([dmAct])
+  assert.deepEqual(lines, ['pr-chase: dm PR 1 -> done', 'pr-chase: dm PR 1 -> already-actioned'])
+})
+test('actioned: a state file that cannot be read is never overwritten; marks and the DM window still hold for this process', async () => {
+  const writes = []
+  const s = setup({ rows: [dmRow()], io: { read: () => { throw new Error('locked') }, write: (v) => writes.push(v) } })
+  assert.equal((await s.p.act([dmAct])).results[0].result, 'done')
+  assert.ok(actionOf(await s.p.scan(), 1, 'dm', LASKA).actioned, 'kept in memory')
+  assert.equal((await s.p.act([dmAct])).results[0].result, 'already-actioned')
+  assert.deepEqual(writes, [], 'the unreadable file was not written over')
+  assert.equal(s.calls.filter((c) => c.script === 'dm.ps1').length, 1)
+})
+test('actioned: the longest address isEmail accepts can be marked and is still flagged after a rescan', async () => {
+  const email = 'a'.repeat(64) + '@' + 'b'.repeat(120) + '.' + 'c'.repeat(24)
+  const s = setup({ rows: [base(1, { reviewers: [rev('Laska Fitzhugh', 0, email)] })] })
+  assert.equal((await s.p.act([{ prId: 1, kind: 'dm', reviewer: email }])).results[0].result, 'done')
+  assert.ok(actionOf(await s.p.scan(), 1, 'dm', email).actioned)
+})
+test('actioned: junk entries ahead of a valid mark do not push it out (validate first, then cap)', async () => {
+  const junk = {}
+  for (let i = 0; i < 600; i++) junk['bad' + i] = { at: 1, sig: 'x' }
+  junk['1|dm|' + LASKA] = { at: 5, sig: 'HumanMissing|' + SHA }
+  const s = setup({ rows: [dmRow()], state: { v: { actioned: junk } } })
+  assert.equal(actionOf(await s.p.scan(), 1, 'dm', LASKA).actioned.at, 5)
+})
+test('actioned: an oversized or odd scanned commit still gives a mark that survives a rescan', async () => {
+  for (const sourceCommit of ['x'.repeat(300), 'a|b', undefined]) {
+    const s = setup({ rows: [dmRow({ sourceCommit })] })
+    assert.equal((await s.p.act([dmAct])).results[0].result, 'done')
+    assert.ok(actionOf(await s.p.scan(), 1, 'dm', LASKA).actioned, String(sourceCommit).slice(0, 10))
+  }
+})
+test('actioned: a queued new-session also locks address (its session now exists), and a prompted address locks new-session', async () => {
+  const sessions = []
+  const s = setup({ rows: [base(5, { mergeStatus: 'conflicts' })], sessions })
+  assert.equal((await s.p.act([{ prId: 5, kind: 'new-session' }])).results[0].result, 'session-queued')
+  sessions.push({ sessionId: 'a', title: 'PR 5: handle', running: true }) // the card was confirmed and the session exists
+  const scan = await s.p.scan()
+  assert.deepEqual(scan.rows[0].actions.map((a) => a.kind), ['address'])
+  assert.ok(actionOf(scan, 5, 'address').actioned)
+  assert.equal((await s.p.act([{ prId: 5, kind: 'address' }])).results[0].result, 'already-actioned')
+  assert.equal(s.todos.length, 1)
+  const sessions2 = [{ sessionId: 'b', title: 'PR 6', running: false }]
+  const t = setup({ rows: [base(6, { mergeStatus: 'conflicts' })], sessions: sessions2 })
+  assert.equal((await t.p.act([{ prId: 6, kind: 'address' }])).results[0].result, 'prompted')
+  sessions2.length = 0 // the session is gone
+  assert.ok(actionOf(await t.p.scan(), 6, 'new-session').actioned)
+})
+test('actioned: a PR missing from a full page of 100 rows keeps its mark (it may only have fallen off the list); from a short list it loses it', async () => {
+  let rows = [dmRow()]
+  const s = setup({ rows: () => rows })
+  await s.p.act([dmAct])
+  rows = Array.from({ length: 100 }, (_, i) => base(200 + i))
+  assert.equal((await s.p.scan()).ok, true)
+  rows = [dmRow()]
+  assert.ok(actionOf(await s.p.scan(), 1, 'dm', LASKA).actioned, 'kept')
+  rows = []; await s.p.scan(); rows = [dmRow()]
+  assert.equal(actionOf(await s.p.scan(), 1, 'dm', LASKA).actioned, undefined, 'dropped after a short scan')
+})
+test('actioned: a transient read failure falls back to the last state that was read, not to an empty one', async () => {
+  const state = { v: { actioned: { ['1|dm|' + LASKA]: { at: 5, sig: 'HumanMissing|' + SHA } } } }
+  let fail = false
+  const s = setup({ rows: [dmRow()], io: { read: () => { if (fail) throw new Error('EBUSY'); return state.v }, write: (v) => { state.v = v } } })
+  assert.ok(actionOf(await s.p.scan(), 1, 'dm', LASKA).actioned, 'read fine')
+  fail = true
+  assert.ok(actionOf(await s.p.scan(), 1, 'dm', LASKA).actioned, 'still flagged while the file is locked')
+  assert.equal((await s.p.act([dmAct])).results[0].result, 'already-actioned')
+  assert.equal(s.calls.filter((c) => c.script === 'dm.ps1').length, 0)
+})
+test('actioned: when a state write fails the newest state is kept in memory and used by the next read', async () => {
+  const s = setup({ rows: [dmRow()], io: { read: () => undefined, write: () => { throw new Error('ENOSPC') } } })
+  assert.equal((await s.p.act([dmAct])).results[0].result, 'done')
+  assert.ok(actionOf(await s.p.scan(), 1, 'dm', LASKA).actioned)
+  assert.equal((await s.p.act([dmAct])).results[0].result, 'already-actioned')
+  assert.equal(s.calls.filter((c) => c.script === 'dm.ps1').length, 1)
+})
+test('actioned: at the 500-mark cap the oldest mark is evicted, never the one just written', async () => {
+  const actioned = {}
+  for (let i = 1; i <= 500; i++) actioned[(1000 + i) + '|merge|'] = { at: i, sig: 'ApprovedMergeable|' + SHA }
+  const state = { v: { actioned } }
+  const filler = Array.from({ length: 100 }, (_, i) => base(2000 + i, { isDraft: true })) // a full page, so the marks of PRs that are not listed are kept
+  const s = setup({ rows: [dmRow(), ...filler], state })
+  assert.equal((await s.p.act([dmAct])).results[0].result, 'done')
+  const keys = Object.keys(state.v.actioned)
+  assert.equal(keys.length, 500)
+  assert.ok(keys.includes('1|dm|' + LASKA)); assert.ok(!keys.includes('1001|merge|'), 'the oldest (at 1) went')
+  assert.equal(actionOf(await s.p.scan(), 1, 'dm', LASKA).actioned.at, 1_000_000)
+})
+test('actioned: unknown keys of the state file are not carried into what is written back', async () => {
+  const state = { v: { junk: 'x'.repeat(500), nested: { a: 1 }, 'bad key': 3, actioned: {} } }
+  const s = setup({ rows: [dmRow()], state })
+  await s.p.act([dmAct])
+  assert.deepEqual(Object.keys(state.v).sort(), ['1|' + LASKA, 'actioned'])
+})
+test('actioned: a file that turns unreadable while an earlier write is pending is not written over', async () => {
+  let writes = 0; let failWrite = true; let failRead = false
+  const state = { v: undefined }
+  const s = setup({ rows: [base(1, { reviewers: [rev('Laska Fitzhugh', 0), rev('Bo Li', 0)] })], io: { read: () => { if (failRead) throw new Error('EACCES'); return state.v }, write: (v) => { writes++; if (failWrite) throw new Error('ENOSPC'); state.v = v } } })
+  assert.equal((await s.p.act([dmAct])).results[0].result, 'done')
+  assert.equal(writes, 1)
+  failWrite = false; failRead = true
+  assert.equal((await s.p.act([{ prId: 1, kind: 'dm', reviewer: 'bo.li@ingeniux.com' }])).results[0].result, 'done')
+  assert.equal(writes, 1, 'no write while the file cannot be read')
+  assert.equal(state.v, undefined)
+})
+test('actioned: a DM records its window and its mark in one state write', async () => {
+  const writes = []
+  const state = {}
+  const s = setup({ rows: [dmRow()], io: { read: () => state.v, write: (v) => { writes.push(1); state.v = v } } })
+  await s.p.act([dmAct])
+  assert.equal(writes.length, 1)
+  assert.ok(state.v['1|' + LASKA] && state.v.actioned['1|dm|' + LASKA])
+})
+test('actioned: a background job (start) marks a taken action, and a later job step reports already-actioned without a second DM', async () => {
+  const s = setup({ rows: [dmRow()] })
+  const finish = async () => { for (let i = 0; i < 100 && s.p.progress().job.state !== 'done'; i++) await new Promise((r) => setImmediate(r)); return s.p.progress().job }
+  assert.equal(s.p.start([dmAct]).ok, true)
+  assert.equal((await finish()).steps[0].result, 'done')
+  assert.ok(actionOf(await s.p.scan(), 1, 'dm', LASKA).actioned)
+  assert.equal(s.p.start([dmAct]).ok, true)
+  const job = await finish()
+  assert.equal(job.steps[0].result, 'already-actioned')
+  assert.equal(s.calls.filter((c) => c.script === 'dm.ps1').length, 1)
 })
