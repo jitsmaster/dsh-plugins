@@ -1487,9 +1487,9 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		/** The words of each error code of the two PR chase routes. */
 		const CHASE_ERRORS = { "no-pat": "Set AZURE_DEVOPS_EXT_PAT for the DSH server, then scan again.", "scan-failed": "The scan failed. Try again.", busy: "An action is still running.", unavailable: "PR chase is switched off or not available in this app.", "too-many": "Too many actions at once (30 at most).", "bad-input": "That request was not valid." };
 		/** The words of each per-action result of the act route. */
-		const CHASE_RESULT = { done: "DM sent", "already-pinged": "Already pinged recently", "dm-failed": "DM failed", merged: "Merged", "merge-rejected": "Not merged", "no-session": "No session found for this PR", queued: "Fix card queued: confirm it in the queue", changed: "Changed since the scan, nothing done", failed: "Failed" };
+		const CHASE_RESULT = { done: "DM sent", "already-pinged": "Already pinged recently", "dm-failed": "DM failed", merged: "Merged", "merge-rejected": "Not merged", "no-session": "No session found for this PR", queued: "Fix card queued: confirm it in the queue", "session-queued": "New session card queued: confirm it in the queue", changed: "Changed since the scan, nothing done", failed: "Failed" };
 		/** The key of one action of one PR (ticks and results): the id, the kind and, for a DM, the reviewer. */
-		const CHASE_KIND = { dm: "DM", merge: "Merge", "fix-conflicts": "Fix conflicts" };
+		const CHASE_KIND = { dm: "DM", merge: "Merge", "fix-conflicts": "Fix conflicts", "new-session": "New session" };
 		const chaseKey = (prId, kind, reviewer) => prId + "|" + kind + "|" + (reviewer || "");
 		/** Ticks or unticks an action of a row. An action the row does not offer is ignored. */
 		function tickPrChase(prId, kind, on, reviewer) {
@@ -1507,13 +1507,20 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		}
 		/** The line above Confirm that says what the ticks will do ("" when nothing is ticked). */
 		function prChaseSummary(st) {
-			const c = { dm: 0, merge: 0, fix: 0 };
-			for (const a of prChaseBody(st).actions) c[a.kind === "dm" ? "dm" : a.kind === "merge" ? "merge" : "fix"]++;
+			const c = { dm: 0, merge: 0, fix: 0, create: 0 };
+			for (const a of prChaseBody(st).actions) c[a.kind === "dm" ? "dm" : a.kind === "merge" ? "merge" : a.kind === "new-session" ? "create" : "fix"]++;
 			const parts = [];
 			if (c.dm) parts.push("DM " + c.dm + (c.dm === 1 ? " reviewer" : " reviewers"));
 			if (c.merge) parts.push("merge " + c.merge + (c.merge === 1 ? " PR" : " PRs"));
 			if (c.fix) parts.push("ask " + c.fix + (c.fix === 1 ? " session" : " sessions") + " to fix conflicts");
+			if (c.create) parts.push("create " + c.create + (c.create === 1 ? " session" : " sessions") + " for PRs");
 			return parts.join(", ");
+		}
+		/** Opens the session of a PR row (the "PR <id>" session the scan found): closes the listing and the overlay like Open session on a card. Does nothing without a host that can open sessions or a session id. */
+		function openChaseSession(row) {
+			if (!row || typeof row.sessionId !== "string" || !row.sessionId) return;
+			if (state.prChase.dialog) set({ prChase: { ...state.prChase, dialog: false } });
+			openSession({ id: "chase-" + String(row.id), sessionId: row.sessionId });
 		}
 		/** Scans the user's PRs: stores the rows and the time, clears the ticks; an error becomes words. Does nothing while a scan runs. A manual scan (the button) also clears the results of the earlier actions; the scan after an action passes { keepResults: true } so they stay. */
 		async function loadPrChase(opts) {
@@ -2699,7 +2706,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 						// A result belongs to the key that was sent (prId|kind|reviewer); it stays on its row even when the fresh scan no longer offers that action.
 						const keyed = Object.keys(p.results).filter((k) => k.indexOf(r.id + "|") === 0).map((k) => ({ k, r: p.results[k] }));
 						return h("tr", { key: r.id },
-							h("td", null, href ? h("a", { href, target: "_blank", rel: "noopener noreferrer" }, "#" + r.id) : h("span", null, "#" + String(r.id)), h("div", { className: "rq-sub" }, String(r.title == null ? "" : r.title))),
+							h("td", null, href ? h("a", { href, target: "_blank", rel: "noopener noreferrer" }, "#" + r.id) : h("span", null, "#" + String(r.id)), h("div", { className: "rq-sub" }, String(r.title == null ? "" : r.title)), hostApi.openSession && typeof r.sessionId === "string" && r.sessionId ? h("button", { type: "button", className: "rq-link", "data-rq": "chase-open-session", disabled: lock, title: "Open the session of this PR", onClick: () => openChaseSession(r) }, "Open session ↗") : null),
 							h("td", null, String(r.status == null ? "" : r.status)),
 							h("td", null, String(r.next == null ? "" : r.next)),
 							h("td", null,
@@ -3112,7 +3119,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		Object.assign(exports.__test, { patchForm, openTodoForm, closeTodoForm, installDraftFlush, canTune, nextFormAfterTune, tuneTodo, undoTune, setTuneAnswer, applyTuneAnswers, skipTuneQuestions, revealSessionRow, setHostOpen: (fn) => { hostApi.openSession = fn; }, setHostSidebar: (fn) => { hostApi.sidebar = fn; }, openGitTab, viewChanges, canViewChanges, imageFilesOf, addImages, removeImage, clearImages, TodoForm, loadEfforts });
 		Object.assign(exports.__test, { hotkeyAction, installHotkey, act, errorText, openSession, resolvedOpenAction, isButtonClick, Panel, PhoneHost, loadPhonePanel, viewOf, setView, nextTabId, openDialog, closeDialog, overlayKey, setPhoneImporter: (fn) => { phoneImporter = fn; phonePanel = undefined; } });
 		Object.assign(exports.__test, { loadGitView });
-		Object.assign(exports.__test, { isChaseForm, loadPrChase, tickPrChase, prChaseBody, prChaseSummary, runPrChase, PrChasePanel, PrChaseDialog, showPrChaseDialog, closePrChaseDialog, chaseCounts });
+		Object.assign(exports.__test, { isChaseForm, openChaseSession, loadPrChase, tickPrChase, prChaseBody, prChaseSummary, runPrChase, PrChasePanel, PrChaseDialog, showPrChaseDialog, closePrChaseDialog, chaseCounts });
 		Object.assign(exports.__test, { Overlay, registerPanelView, openPanel, closePanel, togglePanel, togglePanelFull, panelShown, panelAvailable, PanelPane, Head });
 		Object.assign(exports.__test, { cardText, isCommitCard, changeLinks, loadChanges, ChangesRow, DiffPanelView, confirmLeavePanel, isPanelDirty: () => panelDirty });
 		return module.exports;

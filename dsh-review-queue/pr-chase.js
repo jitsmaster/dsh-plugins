@@ -58,22 +58,30 @@ export function nextStep(r, cls = classify(r)) {
   }
 }
 
-export function eligible(r, cls = classify(r)) {
-  if (cls === 'HumanMissing') return missing(r).filter((x) => isEmail(x.email)).map((x) => ({ kind: 'dm', reviewer: x.email, label: 'DM ' + safeName(x.name) }))
-  if (cls === 'ForceMergeCandidate' || cls === 'ApprovedMergeable') return [{ kind: 'merge', label: 'Merge now' }]
-  if (cls === 'HasConflicts') return [{ kind: 'fix-conflicts', label: "Ask the PR's session to fix conflicts" }]
-  return []
+/**
+ * hasSession: whether a "PR <id>" session exists (true when unknown, so a failed session lookup never offers a duplicate).
+ * Without one, a PR with conflicts, a reject vote or active threads offers 'new-session' (a todo card that starts a session for it).
+ */
+export function eligible(r, cls = classify(r), hasSession = true) {
+  const out = []
+  if (cls === 'HumanMissing') out.push(...missing(r).filter((x) => isEmail(x.email)).map((x) => ({ kind: 'dm', reviewer: x.email, label: 'DM ' + safeName(x.name) })))
+  if (cls === 'ForceMergeCandidate' || cls === 'ApprovedMergeable') out.push({ kind: 'merge', label: 'Merge now' })
+  if (cls === 'HasConflicts' && hasSession) out.push({ kind: 'fix-conflicts', label: "Ask the PR's session to fix conflicts" })
+  if (!hasSession && cls !== 'Draft' && (cls === 'HasConflicts' || cls === 'Rejected' || r.activeThreads > 0)) out.push({ kind: 'new-session', label: 'Create a session to handle this PR' })
+  return out
 }
 
-export function decorate(r) {
+/** session: the "PR <id>" session found for the row, { sessionId, running }; hasSession false means the lookup worked and found none. */
+export function decorate(r, hasSession = true, session) {
   const cls = classify(r)
-  return { ...r, class: cls, status: statusText(r, cls), next: nextStep(r, cls), actions: eligible(r, cls) }
+  return { ...r, class: cls, status: statusText(r, cls), next: nextStep(r, cls), actions: eligible(r, cls, hasSession), ...(session ? { sessionId: session.sessionId, sessionRunning: session.running === true } : {}) }
 }
 
-export function summaryLine({ dm = 0, merge = 0, fix = 0 }) {
+export function summaryLine({ dm = 0, merge = 0, fix = 0, create = 0 }) {
   const parts = []
   if (dm) parts.push('DM ' + dm + (dm === 1 ? ' reviewer' : ' reviewers'))
   if (merge) parts.push('merge ' + merge + (merge === 1 ? ' PR' : ' PRs'))
   if (fix) parts.push('ask ' + fix + (fix === 1 ? ' session' : ' sessions') + ' to fix conflicts')
+  if (create) parts.push('create ' + create + (create === 1 ? ' session' : ' sessions') + ' for PRs')
   return parts.join(', ')
 }

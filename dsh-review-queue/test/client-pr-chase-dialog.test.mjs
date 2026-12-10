@@ -427,3 +427,38 @@ test('css: the modal is at most as high as the screen and only its body scrolls'
   assert.match(body, /overflow:auto/); assert.match(body, /min-height:0/, 'a flex child must be allowed to shrink for its scrollbar to appear')
   assert.match(wide, /width:min\(\d+px,100%\)/)
 })
+
+test('a row with a PR session shows Open session; a row without one does not; it needs a host that can open sessions', async () => {
+  const { T } = setup([row(1, [], { sessionId: 's-1' }), row(2, [])])
+  await T.loadPrChase(); await tick()
+  const links = (tree) => findAll(tree, (n) => n.props?.['data-rq'] === 'chase-open-session')
+  assert.equal(links(T.PrChaseDialog()).length, 0, 'no host opener, no link')
+  const opened = []
+  T.setHostOpen((id) => { opened.push(id) })
+  const found = links(T.PrChaseDialog())
+  assert.equal(found.length, 1)
+  assert.match(textOf(found[0]), /Open session/)
+  found[0].props.onClick(); await tick()
+  assert.deepEqual(opened, ['s-1'])
+  assert.equal(!!T.state.prChase.dialog, false, 'the listing closes when the session opens')
+})
+
+test('openChaseSession ignores a row with no usable session id', async () => {
+  const { T } = setup([row(1)])
+  const opened = []; T.setHostOpen((id) => { opened.push(id) })
+  T.openChaseSession({ id: 1 }); T.openChaseSession({ id: 1, sessionId: '' }); T.openChaseSession(undefined)
+  assert.deepEqual(opened, [])
+})
+
+test('the new-session action is ticked, sent as id and kind only, and summarised', async () => {
+  const sent = []
+  const c = loadClient({ react: { createElement: el, useEffect() {}, useState: () => [0, () => {}] }, fetchImpl: async (u, o) => { if (/pr-chase\/act/.test(u)) { sent.push(JSON.parse(o.body)); return okJson({ ok: true, results: [{ prId: 4, kind: 'new-session', result: 'session-queued' }] }) } return okJson({ ok: true, scannedAt: 1, rows: [row(4, [{ kind: 'new-session', label: 'Create a session to handle this PR' }], { class: 'HasConflicts' })] }) } })
+  const { T } = c
+  T.set({ todoForm: { open: true, text: '', workspaceId: '', sparc: false, busy: false, error: undefined, mode: 'chase' } })
+  await T.loadPrChase(); await tick()
+  T.tickPrChase(4, 'new-session', true)
+  assert.equal(T.prChaseSummary(T.state), 'create 1 session for PRs')
+  await T.runPrChase(); await tick()
+  assert.deepEqual(sent, [{ actions: [{ prId: 4, kind: 'new-session' }] }])
+  assert.equal(T.state.prChase.results['4|new-session|'].result, 'session-queued')
+})

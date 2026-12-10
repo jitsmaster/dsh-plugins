@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { decorate, isEmail, safeName } from './pr-chase.js'
 
 const MAX_ACTIONS = 30
-const KINDS = new Set(['dm', 'merge', 'fix-conflicts'])
+const KINDS = new Set(['dm', 'merge', 'fix-conflicts', 'new-session'])
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/
 const REPO = /^[A-Za-z0-9._-]{1,64}$/
 const SHA1 = /^[0-9a-f]{40}$/
@@ -29,6 +29,14 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
   let flight
   let acting = false
 
+  /** The "PR <id>" session of a row (the running one first), from this app's sessions; undefined when there is none or the list cannot be read. */
+  const sessionFor = (list, id) => {
+    const mine = list.filter((s) => typeof s?.sessionId === 'string' && s.sessionId && new RegExp('^PR\\s+' + id + '(?!\\d)', 'i').test(String(s.title ?? '')))
+    return mine.find((s) => s.running) ?? mine[0]
+  }
+  // null = the list could not be read: the scan then treats every row as "has a session" so no duplicate-prone create action is offered.
+  const sessionList = async () => { try { const l = await sessionsOf(); return Array.isArray(l) ? l : null } catch { return null } }
+
   async function scanBody() {
     if (!env?.AZURE_DEVOPS_EXT_PAT) return { ok: false, error: 'no-pat' }
     let res
@@ -38,7 +46,8 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
     try { rows = JSON.parse(res.stdout) } catch { return { ok: false, error: 'scan-failed' } }
     if (!Array.isArray(rows)) return { ok: false, error: 'scan-failed' }
     // Rows that offer an action come first; within each group the newest PR id first.
-    const clean = rows.filter((r) => r && isPrId(r.id) && REPO.test(String(r.repo ?? ''))).map(decorate).sort((a, b) => (b.actions.length > 0) - (a.actions.length > 0) || b.id - a.id)
+    const sessions = await sessionList()
+    const clean = rows.filter((r) => r && isPrId(r.id) && REPO.test(String(r.repo ?? ''))).map((r) => { const s = sessions ? sessionFor(sessions, r.id) : undefined; return decorate(r, sessions ? !!s : true, s) }).sort((a, b) => (b.actions.length > 0) - (a.actions.length > 0) || b.id - a.id)
     return { ok: true, scannedAt: now(), rows: clean }
   }
   // Whatever goes wrong inside (a malformed row, decorate, log) is a scan-failed: scan() and act() never reject.
@@ -74,11 +83,18 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
 
   const fixText = (r) => 'From the PR chase tab of the review queue: PR ' + r.id + ' (repo ' + r.repo + ', project Ingeniux, org ingeniuxdev) now has merge conflicts with develop. Branch: ' + r.sourceBranch + '. Please do this now: find your worktree for this branch, fetch origin develop, merge it into the branch, resolve the conflicts keeping both sides\' intent (shared files such as trackers: keep every other ticket\'s rows and re-add yours; a binary xlsx: take develop\'s version and re-add your row), run only the affected specs, push, confirm mergeStatus=succeeded on ADO, and report the new head and whether the reviewer vote is still 10. No git commit except via smart-commit. Do not merge the PR yourself.'
 
+  // The first line becomes the session title ("PR <id> ..."), so the PR's session is found again by that number. Only the id, repo, branch and counts go in: never ADO text.
+  const newSessionText = (r) => 'PR ' + r.id + ': handle the open review threads and merge conflicts (repo ' + r.repo + ')\n\nFrom the PR chase tab of the review queue. Azure DevOps PR ' + r.id + ' (repo ' + r.repo + ', project Ingeniux, org ingeniuxdev), branch ' + r.sourceBranch + ', status: ' + r.status + '. Use the ado-pr-implement skill to evaluate and resolve its active review threads, and if it has merge conflicts with develop, merge develop into the branch and resolve them keeping both sides\' intent. Run only the affected specs, push, and report the new head. No git commit except via smart-commit. Do not merge the PR yourself.'
+
+  async function newSession(row) {
+    if (!BRANCH.test(String(row.sourceBranch))) return { result: 'changed', detail: 'unusable branch name' }
+    let res; try { res = await addTodo(newSessionText(row), {}) } catch { return { result: 'failed' } }
+    return res?.ok ? { result: 'session-queued' } : { result: 'failed', detail: String(res?.error ?? 'failed').slice(0, 60) }
+  }
+
   async function fix(row) {
     if (!BRANCH.test(String(row.sourceBranch))) return { result: 'changed', detail: 'unusable branch name' }
-    let list = []; try { list = await sessionsOf() } catch { /* none */ }
-    const mine = list.filter((s) => new RegExp('^PR\\s+' + row.id + '(?!\\d)', 'i').test(String(s.title ?? '')))
-    const target = mine.find((s) => s.running) ?? mine[0]
+    const target = sessionFor((await sessionList()) ?? [], row.id)
     if (!target) return { result: 'no-session' }
     let res; try { res = await addTodo(fixText(row), { followUp: target.sessionId, ...(target.running ? { mode: 'steer' } : {}) }) } catch { return { result: 'failed' } }
     return res?.ok ? { result: 'queued' } : { result: 'failed', detail: String(res?.error ?? 'failed').slice(0, 60) }
@@ -109,6 +125,7 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
         if (!row || !fits) out = { result: 'changed', detail: row ? row.status : 'no longer an active PR of yours' }
         else if (a.kind === 'dm') out = await sendDm(row, a.reviewer)
         else if (a.kind === 'merge') out = await merge(row)
+        else if (a.kind === 'new-session') out = await newSession(row)
         else out = await fix(row)
         say(a.kind, a.prId, out.result)
         results.push({ prId: a.prId, kind: a.kind, ...(a.kind === 'dm' ? { reviewer: a.reviewer } : {}), ...out })
