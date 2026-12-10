@@ -86,7 +86,7 @@ test('a result is shown on the right row when the server returns fewer results t
   T.tickPrChase(1, 'merge', true); T.tickPrChase(2, 'dm', true, 'a@b.com'); T.tickPrChase(3, 'fix-conflicts', true)
   await T.runPrChase(); await tick()
   assert.deepEqual(Object.keys(plain(T.state.prChase.results)), ['3|fix-conflicts|'])
-  const lines = findAll(T.PrChasePanel(), (n) => n.props?.className === 'rq-chase-result').map((n) => textOf(n))
+  const lines = findAll(T.PrChaseDialog(), (n) => n.props?.className === 'rq-chase-result').map((n) => textOf(n))
   assert.equal(lines.length, 1)
   assert.match(lines[0], /Fix card queued: confirm it in the queue/)
 })
@@ -186,7 +186,7 @@ test('render: after a scan a row shows id, title as text, status, next step, a c
   ]
   const { T } = render(rows)
   await T.loadPrChase(); await tick()
-  const tree = T.PrChasePanel()
+  const tree = T.PrChaseDialog()
   const text = textOf(tree)
   assert.match(text, /11/); assert.match(text, /<b>x<\/b>/); assert.match(text, /Approved/); assert.match(text, /Quiet one/)
   assert.equal(findAll(tree, (n) => n.type === 'b').length, 0, 'a title is never an element')
@@ -196,12 +196,12 @@ test('render: after a scan a row shows id, title as text, status, next step, a c
   assert.match(text, /Nothing to do here/)
   assert.equal((text.match(/Nothing to do here/g) || []).length, 1)
   // ticking a box through its handler fills the summary and enables Confirm
-  const confirm = () => button(T.PrChasePanel(), 'Confirm')
+  const confirm = () => button(T.PrChaseDialog(), 'Confirm')
   assert.equal(confirm().props.disabled, true)
   boxes[1].props.onChange({ target: { checked: true } })
   assert.equal(confirm().props.disabled, false)
-  assert.match(textOf(T.PrChasePanel()), /DM 1 reviewer/)
-  assert.equal(findAll(T.PrChasePanel(), (n) => n.type === 'input' && n.props.type === 'checkbox')[1].props.checked, true)
+  assert.match(textOf(T.PrChaseDialog()), /DM 1 reviewer/)
+  assert.equal(findAll(T.PrChaseDialog(), (n) => n.type === 'input' && n.props.type === 'checkbox')[1].props.checked, true)
 })
 test('render: the PR link is built from the integer id and a valid repo name; a hostile title or repo adds none', async () => {
   const rows = [
@@ -211,7 +211,7 @@ test('render: the PR link is built from the integer id and a valid repo name; a 
   ]
   const { T } = render(rows)
   await T.loadPrChase(); await tick()
-  const tree = T.PrChasePanel()
+  const tree = T.PrChaseDialog()
   const links = findAll(tree, (n) => n.type === 'a')
   assert.equal(links.length, 1)
   assert.equal(links[0].props.href, 'https://ingeniuxdev.visualstudio.com/DefaultCollection/Ingeniux/_git/CTnP-QA/pullrequest/21')
@@ -229,7 +229,7 @@ test('render: Scan is disabled while scanning or running; Confirm is disabled wh
   T.set({ prChase: { ...T.state.prChase, scanning: false, running: true } })
   assert.equal(button(T.PrChasePanel(), 'Scan again').props.disabled, true)
   T.set({ prChase: { ...T.state.prChase, ticks: { '1|merge|': true } } })
-  assert.equal(buttons(T.PrChasePanel()).find((b) => /^(Confirm|Working)/.test(textOf(b))).props.disabled, true)
+  assert.equal(buttons(T.PrChaseDialog()).find((b) => /^(Confirm|Working)/.test(textOf(b))).props.disabled, true)
 })
 test('render: Cancel closes the form', () => {
   const { T } = render([])
@@ -258,7 +258,7 @@ test('render: a merged PR whose row is gone after the re-scan stays visible in a
   await T.loadPrChase(); await tick(); T.tickPrChase(41, 'merge', true)
   await T.runPrChase(); await tick()
   assert.equal(T.state.prChase.rows.length, 0)
-  const tree = T.PrChasePanel()
+  const tree = T.PrChaseDialog()
   const list = findAll(tree, (n) => n.props?.className === 'rq-chase-results')
   assert.equal(list.length, 1)
   const text = textOf(list[0])
@@ -269,7 +269,7 @@ test('render: a result whose row is still listed is shown on the row, not twice 
   const { T } = render([row(1, [{ kind: 'merge' }])])
   await T.loadPrChase(); await tick()
   T.set({ prChase: { ...T.state.prChase, results: { '1|merge|': { result: 'changed' }, '2|dm|a@b.com': { result: 'done' } } } })
-  const tree = T.PrChasePanel()
+  const tree = T.PrChaseDialog()
   assert.equal(findAll(tree, (n) => n.props?.className === 'rq-chase-result').length, 1)
   const orphans = findAll(tree, (n) => n.props?.className === 'rq-chase-orphan').map(textOf)
   assert.equal(orphans.length, 1); assert.match(orphans[0], /#2/); assert.match(orphans[0], /DM sent/)
@@ -277,15 +277,15 @@ test('render: a result whose row is still listed is shown on the row, not twice 
 })
 test('render: hostile detail text in the Results list is a text child, not markup', async () => {
   const { T } = render([])
-  T.set({ prChase: { ...T.state.prChase, rows: [], results: { '5|merge|': { result: 'merge-rejected', detail: '<img src=x onerror=1>' } } } })
-  const tree = T.PrChasePanel()
+  T.set({ prChase: { ...T.state.prChase, rows: [], dialog: true, results: { '5|merge|': { result: 'merge-rejected', detail: '<img src=x onerror=1>' } } } })
+  const tree = T.PrChaseDialog()
   assert.match(textOf(tree), /<img src=x onerror=1>/); assert.equal(findAll(tree, (n) => n.type === 'img').length, 0)
 })
 
 test('render: Confirm and every action checkbox are disabled while a scan or an action runs', async () => {
   const { T } = render([row(1, [{ kind: 'merge', label: 'Merge' }])])
   await T.loadPrChase(); await tick(); T.tickPrChase(1, 'merge', true)
-  const state = () => ({ confirm: buttons(T.PrChasePanel()).find((b) => /^(Confirm|Working)/.test(textOf(b))).props.disabled, boxes: findAll(T.PrChasePanel(), (n) => n.type === 'input' && n.props.type === 'checkbox').map((b) => b.props.disabled) })
+  const state = () => ({ confirm: buttons(T.PrChaseDialog()).find((b) => /^(Confirm|Working)/.test(textOf(b))).props.disabled, boxes: findAll(T.PrChaseDialog(), (n) => n.type === 'input' && n.props.type === 'checkbox').map((b) => b.props.disabled) })
   assert.deepEqual(state(), { confirm: false, boxes: [false] })
   T.set({ prChase: { ...T.state.prChase, scanning: true } })
   assert.deepEqual(state(), { confirm: true, boxes: [true] })

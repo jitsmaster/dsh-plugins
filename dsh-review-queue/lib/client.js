@@ -957,7 +957,7 @@ function imageFilesOf(data) {
 			snap: null, error: null, skew: 0, expanded: savedToggles.expanded, drafts: saved.drafts, replies: saved.replies, replyImages: {}, replyOpen: savedToggles.reply, busy: {}, errors: {},
 			selected: null, fresh: {}, hold: null, showResolved: false, showHeld: false, showPhone: false, showRules: false, dialog: null, phoneFrom: "waiting", rulesBusy: {}, rulesConfirm: null, rulesError: undefined, triageRules: undefined, triageRulesError: undefined, aiOpen: {}, resOpen: {}, lateOpen: savedToggles.late, filter: { type: "all", query: "", resolvedBy: "all", resolvedType: "all" }, overlay: storage.get(LS.overlay) === "1",
 			todoForm: loadTodoForm(), workspaces: null, efforts: null, followSessions: null, todoPick: {}, tipDeeper: {}, tipTopic: "", tipUse: { open: false, workspaceId: "" }, tipTicked: {},
-			resumeAll: null, scanNote: undefined, scanning: false, prChase: { scanning: false, rows: undefined, scannedAt: undefined, error: undefined, ticks: {}, running: false, results: {} }, panel: { open: false, view: undefined, params: undefined }, changes: {},
+			resumeAll: null, scanNote: undefined, scanning: false, prChase: { scanning: false, rows: undefined, scannedAt: undefined, error: undefined, ticks: {}, running: false, results: {}, dialog: false }, panel: { open: false, view: undefined, params: undefined }, changes: {},
 		};
 		const listeners = new Set();
 		let version = 0;
@@ -1522,7 +1522,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			try {
 				const res = await fetch(API + "/v1/pr-chase/scan", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: "{}" });
 				const j = await res.json().catch(() => ({}));
-				if (res.ok && j && j.ok) set({ prChase: { ...state.prChase, scanning: false, rows: j.rows, scannedAt: j.scannedAt, ticks: {}, results: keepResults ? state.prChase.results : {} } });
+				if (res.ok && j && j.ok) set({ prChase: { ...state.prChase, scanning: false, rows: j.rows, scannedAt: j.scannedAt, ticks: {}, results: keepResults ? state.prChase.results : {}, dialog: keepResults ? state.prChase.dialog : (Array.isArray(j.rows) && j.rows.length > 0) } });
 				else set({ prChase: { ...state.prChase, scanning: false, error: res.status === 404 ? OLD_SERVER : (CHASE_ERRORS[j && j.error] || "The scan failed. Try again.") } });
 			} catch (_e) { set({ prChase: { ...state.prChase, scanning: false, error: "The scan failed. Try again." } }); }
 		}
@@ -1542,6 +1542,10 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				} else set({ prChase: { ...state.prChase, running: false, error: res.status === 404 ? OLD_SERVER : (CHASE_ERRORS[j && j.error] || "The action failed.") } });
 			} catch (_e) { set({ prChase: { ...state.prChase, running: false, error: "The connection dropped; the action may still be running. Scan again." } }); }
 		}
+		/** Opens the PR chase listing dialog (only when a scan left rows). */
+		function showPrChaseDialog() { if ((state.prChase.rows || []).length) set({ prChase: { ...state.prChase, dialog: true } }); }
+		/** Closes the listing dialog; the rows and the ticks stay. Does nothing while an action runs. */
+		function closePrChaseDialog() { if (state.prChase.running) return; set({ prChase: { ...state.prChase, dialog: false } }); }
 		// ---- Pasted images of the New session form (never part of the saved draft: the files live on the PC until the todo starts) ----
 		let imageEpoch = 0; // a new number whenever the images are cleared: an upload that was on its way then is dropped
 		const revokeUrl = (im) => { try { if (im && im.url) window.URL.revokeObjectURL(im.url); } catch (_e) { /* no object URLs here */ } };
@@ -1969,7 +1973,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			+ ".rq-strip{flex:none;display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 14px;border-bottom:1px solid var(--rq-border);background:#f59e0b14}"
 			+ ".rq-seg{display:inline-flex;border:1px solid var(--rq-border);border-radius:8px;overflow:hidden}.rq-segb{padding:5px 14px;border-right:1px solid var(--rq-border)}.rq-segb:last-child{border-right:0}.rq-segb.on{background:var(--rq-accent);color:#fff}"
 			+ ".rq-iconx{flex:none;width:30px;height:30px;border-radius:7px;display:grid;place-items:center;color:var(--rq-mute);font-size:15px}.rq-iconx:hover{background:var(--rq-hover);color:var(--rq-fg)}"
-			+ ".rq-modal-h{padding:12px 16px;border-bottom:1px solid var(--rq-border);font-weight:600}.rq-modal-b{padding:14px 16px;display:flex;flex-direction:column;gap:10px;overflow:auto}.rq-modal-f{padding:10px 16px;border-top:1px solid var(--rq-border);display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}"
+			+ ".rq-modal-h{padding:12px 16px;border-bottom:1px solid var(--rq-border);font-weight:600}.rq-modal-b{padding:14px 16px;display:flex;flex-direction:column;gap:10px;overflow:auto;min-height:0}.rq-modal.wide{width:min(1100px,100%)}.rq-modal-f{padding:10px 16px;border-top:1px solid var(--rq-border);display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}"
 			+ ".rq-late>summary{cursor:pointer;color:var(--rq-mute);padding:4px 0}"
 			+ ".rq-rules{overflow:auto;padding:12px 14px;display:flex;flex-direction:column;gap:10px}.rq-rule{border:1px solid var(--rq-border);border-radius:10px;padding:10px 12px;background:var(--rq-layer);display:flex;flex-direction:column;gap:6px}.rq-rule-h,.rq-rule-m{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.rq-warnbox{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border:1px solid var(--rq-warn);border-radius:8px;padding:6px 10px}"
 			+ ".rq-sess{font-variant-numeric:tabular-nums;white-space:nowrap}.rq-emptywrap{margin:auto;display:flex;flex-direction:column;gap:16px;align-items:stretch;max-width:100%}.rq-emptywrap .rq-empty{margin:0;padding:8px}"
@@ -2644,24 +2648,13 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 
 		/** The PR link of a row: only for an integer id and a plain repo name, so ADO text can never change where it points. */
 		const chaseHref = (row) => (Number.isInteger(row.id) && typeof row.repo === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(row.repo) ? "https://ingeniuxdev.visualstudio.com/DefaultCollection/Ingeniux/_git/" + row.repo + "/pullrequest/" + row.id : undefined);
-		/** The PR chase tab: Scan my PRs, a table of the PRs (PR, Status, To complete, Do) with a checkbox per offered action, the summary and Confirm. All ADO text is a React text child, never HTML. */
-		function PrChasePanel() {
-			const st = useStore();
-			const p = st.prChase;
-			const rows = p.rows || [];
-			const body = prChaseBody(st);
-			const summary = prChaseSummary(st);
-			const lock = p.scanning || p.running;
-				// A result whose PR is no longer in the scan (a merged PR drops out of the active list) is listed under the table so it is not lost.
-				const gone = Object.keys(p.results).filter((k) => !rows.some((r) => k.indexOf(r.id + "|") === 0)).map((k) => { const parts = k.split("|"); return { k, id: parts[0], kind: parts[1], reviewer: parts.slice(2).join("|"), r: p.results[k] }; });
-			const now = Date.now();
-			return h("div", { className: "rq-chase" },
-				h("div", { className: "rq-row" },
-					h("button", { type: "button", className: "rq-btn", disabled: lock, onClick: () => loadPrChase() }, p.scanning ? "Scanning…" : p.rows ? "Scan again" : "Scan my PRs"),
-					typeof p.scannedAt === "number" ? h("span", { className: "rq-sub" }, "Scanned " + fmtAge(now - p.scannedAt)) : null),
-				p.error ? h("div", { className: "rq-err" }, p.error) : null,
-				p.rows && !rows.length ? h("div", { className: "rq-sub" }, "No active PRs of yours were found.") : null,
-				rows.length ? h("table", { className: "rq-chase-table" },
+		/** The listing inside the PR chase dialog: the error, a table of the PRs (PR, Status, To complete, Do) with a checkbox per offered action, and the results of PRs that are no longer listed. All ADO text is a React text child, never HTML. */
+		function chaseListing(p, rows, lock) {
+			// A result whose PR is no longer in the scan (a merged PR drops out of the active list) is listed under the table so it is not lost.
+			const gone = Object.keys(p.results).filter((k) => !rows.some((r) => k.indexOf(r.id + "|") === 0)).map((k) => { const parts = k.split("|"); return { k, id: parts[0], kind: parts[1], reviewer: parts.slice(2).join("|"), r: p.results[k] }; });
+			return [
+				p.error ? h("div", { key: "err", className: "rq-err" }, p.error) : null,
+				rows.length ? h("table", { key: "table", className: "rq-chase-table" },
 					h("thead", null, h("tr", null, ["PR", "Status", "To complete", "Do"].map((c) => h("th", { key: c }, c)))),
 					h("tbody", null, rows.map((r) => {
 						const href = chaseHref(r);
@@ -2678,12 +2671,44 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 									" " + String(a.label || a.kind))) : h("span", { className: "rq-sub" }, "Nothing to do here"),
 								keyed.map((x) => h("div", { key: x.k, className: "rq-chase-result" }, (CHASE_RESULT[x.r.result] || String(x.r.result || "")) + (x.r.detail ? " (" + String(x.r.detail) + ")" : "")))));
 					}))) : null,
-					gone.length ? h("div", { className: "rq-chase-results" }, h("div", { className: "rq-sub" }, "Results"), gone.map((x) => h("div", { key: x.k, className: "rq-chase-orphan" }, "#" + x.id + " " + (CHASE_KIND[x.kind] || x.kind) + (x.reviewer ? " " + x.reviewer : "") + ": " + (CHASE_RESULT[x.r.result] || String(x.r.result || "")) + (x.r.detail ? " (" + String(x.r.detail) + ")" : "")))) : null,
-					h("div", { className: "rq-row" },
-						h("span", { className: "rq-sub" }, summary),
+				gone.length ? h("div", { key: "gone", className: "rq-chase-results" }, h("div", { className: "rq-sub" }, "Results"), gone.map((x) => h("div", { key: x.k, className: "rq-chase-orphan" }, "#" + x.id + " " + (CHASE_KIND[x.kind] || x.kind) + (x.reviewer ? " " + x.reviewer : "") + ": " + (CHASE_RESULT[x.r.result] || String(x.r.result || "")) + (x.r.detail ? " (" + String(x.r.detail) + ")" : "")))) : null];
+		}
+		/** The PR chase tab of the form: Scan my PRs, the scan stamp, the error, and Show listing once the dialog is closed. The listing itself lives in PrChaseDialog, so a long table never pushes the form's buttons out of sight. */
+		function PrChasePanel() {
+			const st = useStore();
+			const p = st.prChase;
+			const rows = p.rows || [];
+			const lock = p.scanning || p.running;
+			const now = Date.now();
+			return h("div", { className: "rq-chase" },
+				h("div", { className: "rq-row" },
+					h("button", { type: "button", className: "rq-btn", disabled: lock, onClick: () => loadPrChase() }, p.scanning ? "Scanning…" : p.rows ? "Scan again" : "Scan my PRs"),
+					rows.length && !p.dialog ? h("button", { type: "button", className: "rq-btn", disabled: lock, onClick: showPrChaseDialog }, "Show listing") : null,
+					typeof p.scannedAt === "number" ? h("span", { className: "rq-sub" }, "Scanned " + fmtAge(now - p.scannedAt)) : null),
+				p.error ? h("div", { className: "rq-err" }, p.error) : null,
+				p.rows && !rows.length ? h("div", { className: "rq-sub" }, "No active PRs of yours were found.") : null,
+				h("div", { className: "rq-row" },
+					h("span", { className: "rq-grow" }),
+					h("button", { type: "button", className: "rq-link", disabled: p.running, onClick: closeTodoForm }, "Cancel")));
+		}
+		/** The PR chase listing as a modal dialog, opened by a scan that found PRs: it is never taller than the screen and its body scrolls. Footer: the summary of the ticks, Scan again, Confirm, Close. Close, a press on the backdrop and Esc only close it (and do nothing while an action runs). */
+		function PrChaseDialog() {
+			const st = useStore();
+			const p = st.prChase;
+			if (!p.dialog) return null;
+			const rows = p.rows || [];
+			const body = prChaseBody(st);
+			const lock = p.scanning || p.running;
+			return h("div", { className: "rq-modal-back", "data-rq": "chase-dialog", onMouseDown: (e) => { if (e.target === e.currentTarget) closePrChaseDialog(); } },
+				h("div", { className: "rq-modal wide", role: "dialog", "aria-modal": "true", "aria-label": "Your pull requests", onKeyDown: (e) => trapTab(e, e.currentTarget) },
+					h("div", { className: "rq-modal-h" }, "Your pull requests (" + rows.length + ")" + (typeof p.scannedAt === "number" ? " · scanned " + fmtAge(Date.now() - p.scannedAt) : "")),
+					h("div", { className: "rq-modal-b" }, chaseListing(p, rows, lock)),
+					h("div", { className: "rq-modal-f" },
+						h("span", { className: "rq-sub" }, prChaseSummary(st)),
 						h("span", { className: "rq-grow" }),
+						h("button", { type: "button", className: "rq-btn", disabled: lock, onClick: () => loadPrChase() }, p.scanning ? "Scanning…" : "Scan again"),
 						h("button", { type: "button", className: "rq-btn pri", disabled: lock || !body.actions.length, onClick: runPrChase }, p.running ? "Working…" : "Confirm"),
-						h("button", { type: "button", className: "rq-link", disabled: p.running, onClick: closeTodoForm }, "Cancel")));
+						h("button", { type: "button", className: "rq-btn", disabled: p.running, onClick: closePrChaseDialog }, "Close"))));
 		}
 
 		/** The "+ New todo" form: New session (the task, the workspace - "Choose for me" asks before anything starts - and Use SPARC) or Follow up (the text and which existing session, in words). */
@@ -2695,7 +2720,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const note = follow ? undefined : workspacesNote(st.workspaces);
 			const submitOnKey = (e) => { if (isSubmitKey(e.nativeEvent || e)) { e.preventDefault(); submitTodo(); } };
 			const tabs = tabList("Kind of todo", "rq-tabs sub", [{ id: "new", label: "New session", disabled: f.busy || f.tuning }, { id: "followup", label: "Follow up", disabled: f.busy || f.tuning }, { id: "chase", label: "PR chase", disabled: f.busy || f.tuning }], follow ? "followup" : isChaseForm(f) ? "chase" : "new", setTodoMode);
-			if (isChaseForm(f)) return h("div", { className: "rq-todoform" }, tabs, h(PrChasePanel));
+			if (isChaseForm(f)) return h("div", { className: "rq-todoform" }, tabs, h(PrChasePanel), h(PrChaseDialog));
 			return h("div", { className: "rq-todoform" },
 				tabs,
 				h("textarea", { className: "rq-ta", autoFocus: true, placeholder: follow ? "What should the existing session do next? (Ctrl+Enter adds it)" : "What should the new session do? (Ctrl+Enter adds it)", value: f.text, disabled: f.busy || f.tuning, onChange: (e) => patchForm({ text: e.target.value, error: undefined }), onKeyDown: submitOnKey, onPaste: onPasteImages }),
@@ -2967,8 +2992,8 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		/** The keys of the open overlay. Esc closes an open dialog first, then the todo form, then the right panel; on the Phone tab it goes back to the tab you came from (so a pairing in progress is not lost); elsewhere it closes the overlay; the list keys (j / k / arrows, r, e, Shift+A, Shift+D) only act on the list views and never under a dialog. */
 		function overlayKey(e) {
 			if (inEditor(e.target)) return; // typing in the Monaco editor: neither the list keys nor Esc belong to the queue
-			if (e.key === "Escape") { if (state.dialog) dismissDialog(); else if (state.todoForm.open) closeTodoForm(); else if (panelOnShow()) { if (state.panel.full) togglePanelFull(); else closePanel(); } else if (state.showPhone) setView(state.phoneFrom || "waiting"); else setOverlay(false); return; }
-			if (state.dialog) return;
+			if (e.key === "Escape") { if (state.dialog) dismissDialog(); else if (state.prChase.dialog) closePrChaseDialog(); else if (state.todoForm.open) closeTodoForm(); else if (panelOnShow()) { if (state.panel.full) togglePanelFull(); else closePanel(); } else if (state.showPhone) setView(state.phoneFrom || "waiting"); else setOverlay(false); return; }
+			if (state.dialog || state.prChase.dialog) return;
 			if (state.showResolved || state.showPhone || state.showRules) return;
 			const action = keyAction(e);
 			const cur = action ? currentItem() : undefined;
@@ -3046,7 +3071,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		Object.assign(exports.__test, { patchForm, openTodoForm, closeTodoForm, installDraftFlush, canTune, nextFormAfterTune, tuneTodo, undoTune, setTuneAnswer, applyTuneAnswers, skipTuneQuestions, revealSessionRow, setHostOpen: (fn) => { hostApi.openSession = fn; }, setHostSidebar: (fn) => { hostApi.sidebar = fn; }, openGitTab, viewChanges, canViewChanges, imageFilesOf, addImages, removeImage, clearImages, TodoForm, loadEfforts });
 		Object.assign(exports.__test, { hotkeyAction, installHotkey, act, errorText, openSession, resolvedOpenAction, isButtonClick, Panel, PhoneHost, loadPhonePanel, viewOf, setView, nextTabId, openDialog, closeDialog, overlayKey, setPhoneImporter: (fn) => { phoneImporter = fn; phonePanel = undefined; } });
 		Object.assign(exports.__test, { loadGitView });
-		Object.assign(exports.__test, { isChaseForm, loadPrChase, tickPrChase, prChaseBody, prChaseSummary, runPrChase, PrChasePanel });
+		Object.assign(exports.__test, { isChaseForm, loadPrChase, tickPrChase, prChaseBody, prChaseSummary, runPrChase, PrChasePanel, PrChaseDialog, showPrChaseDialog, closePrChaseDialog });
 		Object.assign(exports.__test, { Overlay, registerPanelView, openPanel, closePanel, togglePanel, togglePanelFull, panelShown, panelAvailable, PanelPane, Head });
 		Object.assign(exports.__test, { cardText, isCommitCard, changeLinks, loadChanges, ChangesRow, DiffPanelView, confirmLeavePanel, isPanelDirty: () => panelDirty });
 		return module.exports;
