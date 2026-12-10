@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
-import { decorate, isEmail, safeName } from './pr-chase.js'
+import { decorate, isEmail, safeName, promptText } from './pr-chase.js'
 
 const MAX_ACTIONS = 30
-const KINDS = new Set(['dm', 'merge', 'fix-conflicts', 'new-session'])
+const KINDS = new Set(['dm', 'merge', 'address', 'new-session'])
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/
 const REPO = /^[A-Za-z0-9._-]{1,64}$/
 const SHA1 = /^[0-9a-f]{40}$/
@@ -23,7 +23,7 @@ export function defaultRun(script, args, { env = process.env, timeoutMs = 90_000
   })
 }
 
-export function createPrChase({ run = defaultRun, env = process.env, scriptsDir, rcEnvFile, now = Date.now, log = () => {}, io, sessionsOf = async () => [], addTodo, stuckMinutes = 60, dmWindowMs = 4 * 3600_000, scanTimeoutMs = 90_000, mergeTimeoutMs = 150_000 }) {
+export function createPrChase({ run = defaultRun, env = process.env, scriptsDir, rcEnvFile, now = Date.now, log = () => {}, io, sessionsOf = async () => [], workspacesOf = () => [], sendPrompt = async () => { throw new Error('no controller') }, addTodo, stuckMinutes = 60, dmWindowMs = 4 * 3600_000, scanTimeoutMs = 90_000, mergeTimeoutMs = 150_000 }) {
   const say = (kind, prId, result) => { try { log('pr-chase: ' + kind + ' PR ' + prId + ' -> ' + result) } catch { /* logging never breaks an action */ } }
   const script = (n) => join(scriptsDir, n)
   let flight
@@ -81,25 +81,31 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
     return { result: 'merge-rejected', detail: why.replace(/\s+/g, ' ').slice(0, 200) }
   }
 
-  const fixText = (r) => 'From the PR chase tab of the review queue: PR ' + r.id + ' (repo ' + r.repo + ', project Ingeniux, org ingeniuxdev) now has merge conflicts with develop. Branch: ' + r.sourceBranch + '. Please do this now: find your worktree for this branch, fetch origin develop, merge it into the branch, resolve the conflicts keeping both sides\' intent (shared files such as trackers: keep every other ticket\'s rows and re-add yours; a binary xlsx: take develop\'s version and re-add your row), run only the affected specs, push, confirm mergeStatus=succeeded on ADO, and report the new head and whether the reviewer vote is still 10. No git commit except via smart-commit. Do not merge the PR yourself.'
-
-  // The first line becomes the session title ("PR <id> ..."), so the PR's session is found again by that number. Only the id, repo, branch and counts go in: never ADO text.
-  const newSessionText = (r) => 'PR ' + r.id + ': handle the open review threads and merge conflicts (repo ' + r.repo + ')\n\nFrom the PR chase tab of the review queue. Azure DevOps PR ' + r.id + ' (repo ' + r.repo + ', project Ingeniux, org ingeniuxdev), branch ' + r.sourceBranch + ', status: ' + r.status + '. Use the ado-pr-implement skill to evaluate and resolve its active review threads, and if it has merge conflicts with develop, merge develop into the branch and resolve them keeping both sides\' intent. Run only the affected specs, push, and report the new head. No git commit except via smart-commit. Do not merge the PR yourself.'
-
-  async function newSession(row) {
-    if (!BRANCH.test(String(row.sourceBranch))) return { result: 'changed', detail: 'unusable branch name' }
-    let res; try { res = await addTodo(newSessionText(row), {}) } catch { return { result: 'failed' } }
-    return res?.ok ? { result: 'session-queued' } : { result: 'failed', detail: String(res?.error ?? 'failed').slice(0, 60) }
+  /** The workspace a repo belongs to: the one whose title or folder is the repo name (whole word, any case); undefined when none or several. */
+  const workspaceFor = (repo) => {
+    let list = []; try { list = workspacesOf() ?? [] } catch { return undefined }
+    const want = String(repo).toLowerCase()
+    const hits = list.filter((w) => [w.title, String(w.path ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).pop()].some((n) => String(n ?? '').toLowerCase() === want))
+    return hits.length === 1 ? hits[0] : undefined
   }
 
-  async function fix(row) {
+  /** Prompts the PR's own session with the steps this PR needs. Sent at once: the user's Confirm in the PR chase dialog is the approval. */
+  async function address(row) {
     if (!BRANCH.test(String(row.sourceBranch))) return { result: 'changed', detail: 'unusable branch name' }
     const target = sessionFor((await sessionList()) ?? [], row.id)
     if (!target) return { result: 'no-session' }
-    let res; try { res = await addTodo(fixText(row), { followUp: target.sessionId, ...(target.running ? { mode: 'steer' } : {}) }) } catch { return { result: 'failed' } }
-    return res?.ok ? { result: 'queued' } : { result: 'failed', detail: String(res?.error ?? 'failed').slice(0, 60) }
+    try { await sendPrompt(target.sessionId, promptText(row), target.running ? 'steer' : 'queue', 'pr-chase-' + row.id + '-' + now()) } catch { return { result: 'failed' } }
+    return { result: 'prompted', detail: target.running ? 'session is running, prompt steered in' : 'prompt queued in the session' }
   }
 
+  /** No session for the PR: starts one. The workspace is the one named like the repo, so the task starts at once; otherwise a card waits for the user to pick the workspace. */
+  async function newSession(row) {
+    if (!BRANCH.test(String(row.sourceBranch))) return { result: 'changed', detail: 'unusable branch name' }
+    const ws = workspaceFor(row.repo)
+    let res; try { res = await addTodo(promptText(row, { fresh: true }), ws ? { workspaceId: ws.id } : {}) } catch { return { result: 'failed' } }
+    if (!res?.ok) return { result: 'failed', detail: String(res?.error ?? 'failed').slice(0, 60) }
+    return ws ? { result: 'session-started', detail: ws.title } : { result: 'session-queued', detail: 'no workspace is named ' + safeName(row.repo) + ', pick one on the card' }
+  }
   async function act(actions) {
     if (!Array.isArray(actions) || !actions.length) return { ok: false, error: 'bad-input' }
     if (actions.length > MAX_ACTIONS) return { ok: false, error: 'too-many' }
@@ -126,7 +132,7 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
         else if (a.kind === 'dm') out = await sendDm(row, a.reviewer)
         else if (a.kind === 'merge') out = await merge(row)
         else if (a.kind === 'new-session') out = await newSession(row)
-        else out = await fix(row)
+        else out = await address(row)
         say(a.kind, a.prId, out.result)
         results.push({ prId: a.prId, kind: a.kind, ...(a.kind === 'dm' ? { reviewer: a.reviewer } : {}), ...out })
       }

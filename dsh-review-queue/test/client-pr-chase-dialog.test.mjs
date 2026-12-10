@@ -347,7 +347,7 @@ test('an unknown or hostile class is counted as other and never shown raw', asyn
 })
 
 test('the summary says how many PRs offer an action', async () => {
-  const { T } = setup([row(1, [{ kind: 'merge', label: 'Merge now' }], { class: 'ApprovedMergeable' }), row(2, [], { class: 'Draft' }), row(3, [{ kind: 'fix-conflicts' }], { class: 'HasConflicts' })])
+  const { T } = setup([row(1, [{ kind: 'merge', label: 'Merge now' }], { class: 'ApprovedMergeable' }), row(2, [], { class: 'Draft' }), row(3, [{ kind: 'address' }], { class: 'HasConflicts' })])
   await T.loadPrChase(); await tick()
   assert.match(textOf(named(T.PrChasePanel(), 'rq-chase-found')), /3 PRs found, 2 with an action to take/)
 })

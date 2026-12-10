@@ -106,12 +106,16 @@ test('without a PAT the scan is no-pat and the PAT is never in the answer', asyn
   const { queue } = setup(t, {}, { env: {} })
   assert.deepEqual(await queue.prChaseScan(), { ok: false, error: 'no-pat' })
 })
-test('fix-conflicts finds the "PR <n>" session through the queue and adds a follow-up todo card addressed to exactly that session (it waits for the user to confirm)', async (t) => {
+test('address finds the "PR <n>" session through the queue and prompts exactly that session at once (no card, no second confirm)', async (t) => {
   const { queue, store, prompts } = setup(t, {}, { rows: [row({ mergeStatus: 'conflicts' })], titles: ['PR 70', 'PR 7'] })
-  const r = await queue.prChaseAct([{ prId: 7, kind: 'fix-conflicts' }])
-  assert.equal(r.results[0].result, 'queued', JSON.stringify(r))
-  await queue.todoIdle()
-  const [card, ...more] = store.list({ status: 'open' }).filter((i) => i.type === 'todo' && i.kind === 'followup')
-  assert.equal(more.length, 0); assert.equal(card.suggested?.sessionId, 's1', 'the exact "PR 7" session, not "PR 70"')
-  assert.match(card.text, /PR 7\b/); assert.deepEqual(prompts, [], 'nothing is sent before the user confirms')
+  const r = await queue.prChaseAct([{ prId: 7, kind: 'address' }])
+  assert.equal(r.results[0].result, 'prompted', JSON.stringify(r))
+  assert.equal(prompts.length, 1); assert.equal(prompts[0].sessionId, 's1', 'the exact "PR 7" session, not "PR 70"')
+  assert.match(prompts[0].content[0].text, /PR 7\b/); assert.match(prompts[0].content[0].text, /merge conflicts/)
+  assert.equal(store.list({ status: 'open' }).filter((i) => i.type === 'todo').length, 0, 'no waiting card')
+})
+test('new-session with no PR session: a repo-named workspace starts the session, else a card waits', async (t) => {
+  const { queue } = setup(t, {}, { rows: [row({ mergeStatus: 'conflicts' })], titles: [] })
+  const r = await queue.prChaseAct([{ prId: 7, kind: 'new-session' }])
+  assert.equal(r.results[0].result, 'session-queued', JSON.stringify(r))
 })

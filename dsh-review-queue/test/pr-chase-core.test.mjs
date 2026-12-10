@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { classify, statusText, nextStep, eligible, decorate, summaryLine, safeName, isEmail } from '../pr-chase.js'
+import { classify, statusText, nextStep, eligible, decorate, summaryLine, safeName, isEmail, promptText } from '../pr-chase.js'
 
 const rev = (name, vote, email = name.toLowerCase().replace(/\W/g, '.') + '@ingeniux.com') => ({ name, email, vote, required: true })
 const row = (over = {}) => ({
@@ -37,7 +37,11 @@ test('eligible: only the fitting actions', () => {
   assert.deepEqual(eligible(row({ reviewers: [rev('Laska Fitzhugh', 0), rev('Bo Li', 10)] }), 'HumanMissing').map((a) => [a.kind, a.reviewer]), [['dm', 'laska.fitzhugh@ingeniux.com']])
   assert.deepEqual(eligible(row(), 'ApprovedMergeable').map((a) => a.kind), ['merge'])
   assert.deepEqual(eligible(row({ stuck: 'x' }), 'ForceMergeCandidate').map((a) => a.kind), ['merge'])
-  assert.deepEqual(eligible(row({ mergeStatus: 'conflicts' }), 'HasConflicts').map((a) => a.kind), ['fix-conflicts'])
+  assert.deepEqual(eligible(row({ mergeStatus: 'conflicts' }), 'HasConflicts').map((a) => a.kind), ['address'])
+  assert.deepEqual(eligible(row({ mergeStatus: 'conflicts' }), 'HasConflicts', false).map((a) => a.kind), ['new-session'])
+  assert.deepEqual(eligible(row({ activeThreads: 2, blockingFailing: ['Comment requirements'] }), 'BlockedByOtherPolicy').map((a) => a.kind), ['address'])
+  assert.deepEqual(eligible(row({ reviewers: [rev('A B', -5)] }), 'Rejected').map((a) => a.kind), ['address'])
+  assert.deepEqual(eligible(row({ isDraft: true, mergeStatus: 'conflicts' }), 'Draft'), [])
   for (const c of ['Draft', 'Rejected', 'CiPending', 'BlockedByOtherPolicy', 'WaitingAutoComplete', 'Other']) assert.deepEqual(eligible(row(), c), [])
 })
 
@@ -70,7 +74,7 @@ test('CiPending names the build state; blocked names the policies and thread cou
 })
 
 test('summaryLine', () => {
-  assert.equal(summaryLine({ dm: 4, merge: 2, fix: 1 }), 'DM 4 reviewers, merge 2 PRs, ask 1 session to fix conflicts')
+  assert.equal(summaryLine({ dm: 4, merge: 2, fix: 1 }), 'DM 4 reviewers, merge 2 PRs, prompt 1 session')
   assert.equal(summaryLine({ dm: 1, merge: 0, fix: 0 }), 'DM 1 reviewer')
   assert.equal(summaryLine({ dm: 0, merge: 0, fix: 0 }), '')
 })
@@ -100,4 +104,13 @@ test('votes 5 and 10 together are Other: only a unanimous 10 is approved', () =>
 })
 test('the force-merge row says it is a normal completion', () => {
   assert.equal(nextStep(row({ stuck: 'x' }), 'ForceMergeCandidate'), 'Merge now (normal completion)')
+})
+test('promptText: one numbered step per need, no title or thread text, fresh prompt starts with PR <id>', () => {
+  const r = row({ id: 9, title: 'EVIL <b>', mergeStatus: 'conflicts', activeThreads: 2, reviewers: [rev('Evil\u202E Bo', -5)] })
+  const t = promptText(r)
+  assert.match(t, /1\. .*merge conflicts/); assert.match(t, /2\. .*2 active review threads/); assert.match(t, /3\. .*asked for changes/)
+  assert.ok(!t.includes('EVIL <b>') && !t.includes('\u202E'))
+  assert.match(t, /smart-commit/); assert.match(t, /task\/1-x/)
+  assert.match(promptText(r, { fresh: true }).split('\n')[0], /^PR 9: /)
+  assert.ok(!/^PR 9:/.test(t))
 })

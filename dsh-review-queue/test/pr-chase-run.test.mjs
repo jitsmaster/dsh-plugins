@@ -10,10 +10,11 @@ const rev = (name, vote, email) => ({ name, email: email ?? name.toLowerCase().r
 const SHA = 'a'.repeat(40)
 const base = (id, over = {}) => ({ id, repo: 'CTnP-QA', repoId: 'r', title: 't', sourceBranch: 'task/1-x', sourceCommit: SHA, mergeStatus: 'succeeded', autoComplete: false, isDraft: false, reviewers: [rev('Laska Fitzhugh', 10)], ciRounds: 1, newestBuild: null, buildPolicy: null, blockingFailing: [], activeThreads: 0, stuck: null, ...over })
 
-function setup({ rows = [], complete = {}, dmFail = false, sessions = [], now = () => 1_000_000, env = { AZURE_DEVOPS_EXT_PAT: 'secret-pat' }, completeRaw, onComplete, log = () => {} } = {}) {
+function setup({ rows = [], complete = {}, dmFail = false, sessions = [], workspaces = [], sendFails = false, now = () => 1_000_000, env = { AZURE_DEVOPS_EXT_PAT: 'secret-pat' }, completeRaw, onComplete, log = () => {} } = {}) {
   const calls = []
   const state = {}
   const todos = []
+  const prompts = []
   const run = async (script, args, opts) => {
     calls.push({ script: script.split(/[\\/]/).pop(), args, env: opts.env, input: opts.input, timeoutMs: opts.timeoutMs })
     if (script.endsWith('scan.ps1')) return { code: 0, stdout: JSON.stringify(typeof rows === 'function' ? rows() : rows) }
@@ -26,8 +27,8 @@ function setup({ rows = [], complete = {}, dmFail = false, sessions = [], now = 
     if (script.endsWith('dm.ps1')) return dmFail ? { code: 1, stdout: '' } : { code: 0, stdout: '{"ok":true}' }
     throw new Error('unexpected ' + script)
   }
-  const p = createPrChase({ run, env, scriptsDir: 'S', rcEnvFile: 'E', now, log, io: { read: () => state.v, write: (v) => { state.v = v } }, sessionsOf: async () => sessions, addTodo: async (text, o) => { todos.push({ text, o }); return { ok: true, id: 't1' } } })
-  return { p, calls, todos, state }
+  const p = createPrChase({ run, env, scriptsDir: 'S', rcEnvFile: 'E', now, log, io: { read: () => state.v, write: (v) => { state.v = v } }, sessionsOf: async () => sessions, workspacesOf: () => workspaces, sendPrompt: async (sessionId, text, mode, requestId) => { if (sendFails) throw new Error('x'); prompts.push({ sessionId, text, mode, requestId }) }, addTodo: async (text, o) => { todos.push({ text, o }); return { ok: true, id: 't1' } } })
+  return { p, calls, todos, state, prompts }
 }
 
 test('scan: no PAT gives no-pat and runs nothing', async () => {
@@ -147,14 +148,22 @@ test('dm: only a reviewer who really has not voted; the text has no title and th
   assert.deepEqual(dm.args, ['-EnvFile', 'E', '-To', 'laska.fitzhugh@ingeniux.com'])
 })
 
-test('fix-conflicts: queues a follow-up to the exact PR session, steer when it runs', async () => {
-  const rows = [base(1, { mergeStatus: 'conflicts' }), base(2, { mergeStatus: 'conflicts' })]
+test('address: prompts the exact PR session straight away (steer when it runs), no card, no second confirm', async () => {
+  const rows = [base(1, { mergeStatus: 'conflicts', activeThreads: 2 }), base(2, { mergeStatus: 'conflicts' })]
   const sessions = [{ sessionId: 'old', title: 'PR 1', running: false }, { sessionId: 'run', title: 'PR 1', running: true }, { sessionId: 'x', title: 'PR 10 other', running: true }]
   const s = setup({ rows, sessions })
-  const r = await s.p.act([{ prId: 1, kind: 'fix-conflicts' }, { prId: 2, kind: 'fix-conflicts' }])
-  assert.equal(r.results[0].result, 'queued'); assert.equal(s.todos[0].o.followUp, 'run'); assert.equal(s.todos[0].o.mode, 'steer')
-  assert.match(s.todos[0].text, /PR 1\b/); assert.match(s.todos[0].text, /smart-commit/); assert.match(s.todos[0].text, /task\/1-x/)
-  assert.equal(r.results[1].result, 'changed', 'no session: the fix action is no longer offered, a stale request is refused'); assert.equal(s.todos.length, 1)
+  const r = await s.p.act([{ prId: 1, kind: 'address' }, { prId: 2, kind: 'address' }])
+  assert.equal(r.results[0].result, 'prompted'); assert.equal(s.prompts.length, 1); assert.equal(s.prompts[0].sessionId, 'run'); assert.equal(s.prompts[0].mode, 'steer')
+  assert.match(s.prompts[0].text, /PR 1\b/); assert.match(s.prompts[0].text, /smart-commit/); assert.match(s.prompts[0].text, /task\/1-x/)
+  assert.match(s.prompts[0].text, /1\. .*merge conflicts/); assert.match(s.prompts[0].text, /2\. .*2 active review threads/, 'one step per need of THIS PR')
+  assert.equal(r.results[1].result, 'changed', 'no session: the action is not offered, a stale request is refused')
+  assert.equal(s.todos.length, 0, 'no card is queued')
+})
+test('address: a quiet session gets the prompt queued; a failing send is reported failed', async () => {
+  const q = setup({ rows: [base(1, { activeThreads: 1, blockingFailing: ['Comment requirements'] })], sessions: [{ sessionId: 'a', title: 'PR 1', running: false }] })
+  assert.equal((await q.p.act([{ prId: 1, kind: 'address' }])).results[0].result, 'prompted'); assert.equal(q.prompts[0].mode, 'queue')
+  const f = setup({ rows: [base(1, { activeThreads: 1 })], sessions: [{ sessionId: 'a', title: 'PR 1', running: false }], sendFails: true })
+  assert.equal((await f.p.act([{ prId: 1, kind: 'address' }])).results[0].result, 'failed')
 })
 test('scan: a row carries the id and running flag of its "PR <n>" session (running first, never PR 10 for PR 1)', async () => {
   const sessions = [{ sessionId: 'old', title: 'PR 1', running: false }, { sessionId: 'run', title: 'PR 1: fix', running: true }, { sessionId: 'x', title: 'PR 10 other', running: true }]
@@ -164,35 +173,41 @@ test('scan: a row carries the id and running flag of its "PR <n>" session (runni
   assert.equal(by[2].sessionId, undefined)
   assert.equal(by[10].sessionId, 'x')
 })
-test('new-session: offered for a conflicted PR with no session, queues a todo whose first line is "PR <n>" and which carries no ADO text', async () => {
-  const s = setup({ rows: [base(5, { mergeStatus: 'conflicts', title: 'EVIL <b>title</b>' })], sessions: [] })
-  const scanned = await s.p.scan()
-  assert.deepEqual(scanned.rows[0].actions.map((a) => a.kind), ['new-session'])
+test('new-session: with a workspace named like the repo the session starts at once; the text starts with "PR <n>" and carries no ADO text', async () => {
+  const s = setup({ rows: [base(5, { mergeStatus: 'conflicts', title: 'EVIL <b>title</b>' })], sessions: [], workspaces: [{ id: 'w1', title: 'CTnP-QA', path: 'D:\\dev\\CTnP-QA' }] })
+  assert.deepEqual((await s.p.scan()).rows[0].actions.map((a) => a.kind), ['new-session'])
   const r = await s.p.act([{ prId: 5, kind: 'new-session' }])
-  assert.equal(r.results[0].result, 'session-queued')
-  assert.equal(s.todos.length, 1)
+  assert.equal(r.results[0].result, 'session-started')
+  assert.equal(s.todos.length, 1); assert.equal(s.todos[0].o.workspaceId, 'w1'); assert.equal(s.todos[0].o.followUp, undefined)
   assert.match(s.todos[0].text.split('\n')[0], /^PR 5\b/)
   assert.ok(!s.todos[0].text.includes('EVIL')); assert.match(s.todos[0].text, /task\/1-x/); assert.match(s.todos[0].text, /smart-commit/)
-  assert.equal(s.todos[0].o.followUp, undefined, 'a new session, not a follow-up')
+})
+test('new-session: with no workspace named like the repo (or several) a card waits for the user to pick one', async () => {
+  const none = setup({ rows: [base(5, { mergeStatus: 'conflicts' })], sessions: [], workspaces: [{ id: 'w9', title: 'other', path: 'D:\\x' }] })
+  const r = await none.p.act([{ prId: 5, kind: 'new-session' }])
+  assert.equal(r.results[0].result, 'session-queued'); assert.deepEqual(none.todos[0].o, {})
+  const two = setup({ rows: [base(5, { mergeStatus: 'conflicts' })], sessions: [], workspaces: [{ id: 'a', title: 'CTnP-QA', path: 'D:\\a' }, { id: 'b', title: 'x', path: 'D:\\CTnP-QA' }] })
+  assert.equal((await two.p.act([{ prId: 5, kind: 'new-session' }])).results[0].result, 'session-queued')
 })
 test('new-session: not offered when the PR already has a session, or for a PR with nothing to handle', async () => {
   const withSession = await setup({ rows: [base(5, { mergeStatus: 'conflicts' })], sessions: [{ sessionId: 'a', title: 'PR 5', running: false }] }).p.scan()
-  assert.deepEqual(withSession.rows[0].actions.map((a) => a.kind), ['fix-conflicts'])
+  assert.deepEqual(withSession.rows[0].actions.map((a) => a.kind), ['address'])
   const clean = await setup({ rows: [base(6, { reviewers: [rev('Laska Fitzhugh', 0)] })], sessions: [] }).p.scan()
-  assert.ok(!clean.rows[0].actions.some((a) => a.kind === 'new-session'))
+  assert.ok(!clean.rows[0].actions.some((a) => a.kind === 'new-session' || a.kind === 'address'))
   const s = setup({ rows: [base(5, { mergeStatus: 'conflicts' })], sessions: [{ sessionId: 'a', title: 'PR 5', running: false }] })
   assert.equal((await s.p.act([{ prId: 5, kind: 'new-session' }])).results[0].result, 'changed')
   assert.equal(s.todos.length, 0)
 })
-test('new-session: a failing session list never offers a duplicate-prone action on a row it cannot judge', async () => {
+test('a failing session list never offers new-session (no duplicate sessions); the address action stays', async () => {
   const p = createPrChase({ run: async () => ({ code: 0, stdout: JSON.stringify([base(5, { mergeStatus: 'conflicts' })]) }), env: { AZURE_DEVOPS_EXT_PAT: 'x' }, scriptsDir: 'S', log() {}, sessionsOf: async () => { throw new Error('boom') }, addTodo: async () => ({ ok: true }) })
   const r = await p.scan()
   assert.equal(r.ok, true)
-  assert.deepEqual(r.rows[0].actions.map((a) => a.kind), ['fix-conflicts'], 'unknown sessions: no create action')
+  assert.deepEqual(r.rows[0].actions.map((a) => a.kind), ['address'])
 })
-test('fix-conflicts refuses a branch name that is not a plain ref', async () => {
+test('address refuses a branch name that is not a plain ref', async () => {
   const s = setup({ rows: [base(1, { mergeStatus: 'conflicts', sourceBranch: 'x; calc' })], sessions: [{ sessionId: 'a', title: 'PR 1', running: true }] })
-  assert.equal((await s.p.act([{ prId: 1, kind: 'fix-conflicts' }])).results[0].result, 'changed')
+  assert.equal((await s.p.act([{ prId: 1, kind: 'address' }])).results[0].result, 'changed')
+  assert.equal(s.prompts.length, 0)
 })
 test('act is single flight: a second act while one runs is busy', async () => {
   let release; const gate = new Promise((r) => { release = r })

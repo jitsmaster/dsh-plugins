@@ -1487,9 +1487,9 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		/** The words of each error code of the two PR chase routes. */
 		const CHASE_ERRORS = { "no-pat": "Set AZURE_DEVOPS_EXT_PAT for the DSH server, then scan again.", "scan-failed": "The scan failed. Try again.", busy: "An action is still running.", unavailable: "PR chase is switched off or not available in this app.", "too-many": "Too many actions at once (30 at most).", "bad-input": "That request was not valid." };
 		/** The words of each per-action result of the act route. */
-		const CHASE_RESULT = { done: "DM sent", "already-pinged": "Already pinged recently", "dm-failed": "DM failed", merged: "Merged", "merge-rejected": "Not merged", "no-session": "No session found for this PR", queued: "Fix card queued: confirm it in the queue", "session-queued": "New session card queued: confirm it in the queue", changed: "Changed since the scan, nothing done", failed: "Failed" };
+		const CHASE_RESULT = { done: "DM sent", "already-pinged": "Already pinged recently", "dm-failed": "DM failed", merged: "Merged", "merge-rejected": "Not merged", "no-session": "No session found for this PR", queued: "Card queued: confirm it in the queue", prompted: "Prompt sent to the PR session", "session-started": "New session started for this PR", "session-queued": "New session card queued: pick the workspace on the card", changed: "Changed since the scan, nothing done", failed: "Failed" };
 		/** The key of one action of one PR (ticks and results): the id, the kind and, for a DM, the reviewer. */
-		const CHASE_KIND = { dm: "DM", merge: "Merge", "fix-conflicts": "Fix conflicts", "new-session": "New session" };
+		const CHASE_KIND = { dm: "DM", merge: "Merge", address: "Prompt session", "fix-conflicts": "Fix conflicts", "new-session": "New session" };
 		const chaseKey = (prId, kind, reviewer) => prId + "|" + kind + "|" + (reviewer || "");
 		/** Ticks or unticks an action of a row. An action the row does not offer is ignored. */
 		function tickPrChase(prId, kind, on, reviewer) {
@@ -1512,7 +1512,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const parts = [];
 			if (c.dm) parts.push("DM " + c.dm + (c.dm === 1 ? " reviewer" : " reviewers"));
 			if (c.merge) parts.push("merge " + c.merge + (c.merge === 1 ? " PR" : " PRs"));
-			if (c.fix) parts.push("ask " + c.fix + (c.fix === 1 ? " session" : " sessions") + " to fix conflicts");
+			if (c.fix) parts.push("prompt " + c.fix + (c.fix === 1 ? " session" : " sessions"));
 			if (c.create) parts.push("create " + c.create + (c.create === 1 ? " session" : " sessions") + " for PRs");
 			return parts.join(", ");
 		}

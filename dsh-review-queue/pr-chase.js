@@ -58,19 +58,46 @@ export function nextStep(r, cls = classify(r)) {
   }
 }
 
+/** What a PR still needs from a session, as short fixed phrases: conflicts, active threads, a reject vote, a failing blocking policy. Names come from ADO, so they pass safeName. */
+export function needsOf(r, cls = classify(r)) {
+  if (cls === 'Draft') return []
+  const out = []
+  if (r.mergeStatus === 'conflicts') out.push({ kind: 'conflicts' })
+  if (r.activeThreads > 0) out.push({ kind: 'threads', count: r.activeThreads })
+  const low = humans(r).filter((x) => x.vote < 0)
+  if (low.length) out.push({ kind: 'rejected', names: names(low) })
+  const other = blockers(r).filter((b) => !/comment/i.test(String(b)))
+  if (other.length) out.push({ kind: 'policy', names: other.map(safeName).join(', ') })
+  return out
+}
+
 /**
  * hasSession: whether a "PR <id>" session exists (true when unknown, so a failed session lookup never offers a duplicate).
- * Without one, a PR with conflicts, a reject vote or active threads offers 'new-session' (a todo card that starts a session for it).
+ * A PR that needs work (needsOf) offers 'address' (a prompt sent to its session) or, without a session, 'new-session' (a session started for it).
  */
 export function eligible(r, cls = classify(r), hasSession = true) {
   const out = []
   if (cls === 'HumanMissing') out.push(...missing(r).filter((x) => isEmail(x.email)).map((x) => ({ kind: 'dm', reviewer: x.email, label: 'DM ' + safeName(x.name) })))
   if (cls === 'ForceMergeCandidate' || cls === 'ApprovedMergeable') out.push({ kind: 'merge', label: 'Merge now' })
-  if (cls === 'HasConflicts' && hasSession) out.push({ kind: 'fix-conflicts', label: "Ask the PR's session to fix conflicts" })
-  if (!hasSession && cls !== 'Draft' && (cls === 'HasConflicts' || cls === 'Rejected' || r.activeThreads > 0)) out.push({ kind: 'new-session', label: 'Create a session to handle this PR' })
+  const needs = needsOf(r, cls)
+  if (needs.length) out.push(hasSession ? { kind: 'address', label: "Prompt the PR's session: " + needLabel(needs) } : { kind: 'new-session', label: 'New session: ' + needLabel(needs) })
   return out
 }
 
+const needLabel = (needs) => needs.map((n) => n.kind === 'conflicts' ? 'fix conflicts' : n.kind === 'threads' ? 'handle ' + n.count + ' thread' + (n.count === 1 ? '' : 's') : n.kind === 'rejected' ? 'address feedback' : 'satisfy policy').join(' + ')
+
+/** The prompt for one PR, one step per need. Only ids, repo, branch, counts and sanitised names go in: never thread text or the title. */
+export function promptText(r, { fresh = false } = {}) {
+  const needs = needsOf(r)
+  const steps = needs.map((n) => {
+    if (n.kind === 'conflicts') return 'The PR has merge conflicts with develop: find your worktree for this branch, fetch origin develop, merge it into the branch and resolve the conflicts keeping both sides\' intent (shared files such as trackers: keep every other ticket\'s rows and re-add yours; a binary xlsx: take develop\'s version and re-add your row).'
+    if (n.kind === 'threads') return 'It has ' + n.count + ' active review thread' + (n.count === 1 ? '' : 's') + ': use the ado-pr-implement skill to evaluate each one, fix it or counter-argue it, update the tests, reply and resolve the thread.'
+    if (n.kind === 'rejected') return n.names + ' asked for changes or rejected the PR: read their comments, address them, and reply in the threads.'
+    return 'A blocking policy is failing (' + n.names + '): find out what satisfies it and do it.'
+  })
+  const head = fresh ? 'PR ' + r.id + ': ' + needLabel(needs) + ' (repo ' + r.repo + ')\n\nFrom the PR chase tab of the review queue. ' : 'From the PR chase tab of the review queue. '
+  return head + 'Azure DevOps PR ' + r.id + ' (repo ' + r.repo + ', project Ingeniux, org ingeniuxdev), branch ' + r.sourceBranch + '. Please do this now:\n' + steps.map((s, i) => (i + 1) + '. ' + s).join('\n') + '\nThen run only the affected specs, push, confirm on ADO (mergeStatus succeeded, threads resolved), and report the new head and the reviewers\' votes. No git commit except via smart-commit. Do not merge the PR yourself.'
+}
 /** session: the "PR <id>" session found for the row, { sessionId, running }; hasSession false means the lookup worked and found none. */
 export function decorate(r, hasSession = true, session) {
   const cls = classify(r)
@@ -81,7 +108,7 @@ export function summaryLine({ dm = 0, merge = 0, fix = 0, create = 0 }) {
   const parts = []
   if (dm) parts.push('DM ' + dm + (dm === 1 ? ' reviewer' : ' reviewers'))
   if (merge) parts.push('merge ' + merge + (merge === 1 ? ' PR' : ' PRs'))
-  if (fix) parts.push('ask ' + fix + (fix === 1 ? ' session' : ' sessions') + ' to fix conflicts')
+  if (fix) parts.push('prompt ' + fix + (fix === 1 ? ' session' : ' sessions'))
   if (create) parts.push('create ' + create + (create === 1 ? ' session' : ' sessions') + ' for PRs')
   return parts.join(', ')
 }

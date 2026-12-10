@@ -77,19 +77,19 @@ test('Confirm with nothing ticked sends nothing', async () => {
 // ---- extra: results are keyed, not indexed; ADO text is text; failures keep the ticks; the buttons lock -----------------------------
 
 test('a result is shown on the right row when the server returns fewer results than actions (duplicates are skipped server-side)', async () => {
-  const rows = [row(1, [{ kind: 'merge' }]), row(2, [{ kind: 'dm', reviewer: 'a@b.com' }]), row(3, [{ kind: 'fix-conflicts' }])]
+  const rows = [row(1, [{ kind: 'merge' }]), row(2, [{ kind: 'dm', reviewer: 'a@b.com' }]), row(3, [{ kind: 'address' }])]
   const { T } = loadClient({ react: { createElement: el }, fetchImpl: async (u) => {
-    if (/pr-chase\/act/.test(u)) return okJson({ ok: true, results: [{ prId: 3, kind: 'fix-conflicts', result: 'queued' }] })
+    if (/pr-chase\/act/.test(u)) return okJson({ ok: true, results: [{ prId: 3, kind: 'address', result: 'prompted' }] })
     return okJson({ ok: true, scannedAt: 1, rows })
   } })
   T.set({ todoForm: { open: true, text: '', workspaceId: '', sparc: false, busy: false, error: undefined, mode: 'chase' } })
   await T.loadPrChase(); await tick()
-  T.tickPrChase(1, 'merge', true); T.tickPrChase(2, 'dm', true, 'a@b.com'); T.tickPrChase(3, 'fix-conflicts', true)
+  T.tickPrChase(1, 'merge', true); T.tickPrChase(2, 'dm', true, 'a@b.com'); T.tickPrChase(3, 'address', true)
   await T.runPrChase(); await tick()
-  assert.deepEqual(Object.keys(plain(T.state.prChase.results)), ['3|fix-conflicts|'])
+  assert.deepEqual(Object.keys(plain(T.state.prChase.results)), ['3|address|'])
   const lines = findAll(T.PrChaseDialog(), (n) => n.props?.className === 'rq-chase-result').map((n) => textOf(n))
   assert.equal(lines.length, 1)
-  assert.match(lines[0], /Fix card queued: confirm it in the queue/)
+  assert.match(lines[0], /Prompt sent to the PR session/)
 })
 test('a dm result is keyed by its reviewer', async () => {
   const { T } = loadClient({ fetchImpl: async (u) => {
@@ -132,15 +132,15 @@ test('a second scan while one runs sends nothing', async () => {
   const { T } = loadClient({ fetchImpl: async () => { n++; await gate.promise; return okJson({ ok: true, scannedAt: 1, rows: [] }) } })
   const a = T.loadPrChase(); const b = T.loadPrChase(); gate.resolve(); await Promise.all([a, b]); assert.equal(n, 1)
 })
-test('summary words: plural forms and the fix-conflicts phrase', async () => {
-  const rows = [row(1, [{ kind: 'dm', reviewer: 'a@b.com' }, { kind: 'dm', reviewer: 'c@d.com' }]), row(2, [{ kind: 'merge' }]), row(3, [{ kind: 'merge' }]), row(4, [{ kind: 'fix-conflicts' }])]
+test('summary words: plural forms and the prompt phrase', async () => {
+  const rows = [row(1, [{ kind: 'dm', reviewer: 'a@b.com' }, { kind: 'dm', reviewer: 'c@d.com' }]), row(2, [{ kind: 'merge' }]), row(3, [{ kind: 'merge' }]), row(4, [{ kind: 'address' }])]
   const { T } = loadClient({ fetchImpl: async () => okJson({ ok: true, scannedAt: 1, rows }) })
   await T.loadPrChase(); await tick()
   assert.equal(T.prChaseSummary(T.state), '')
-  T.tickPrChase(1, 'dm', true, 'a@b.com'); T.tickPrChase(1, 'dm', true, 'c@d.com'); T.tickPrChase(2, 'merge', true); T.tickPrChase(3, 'merge', true); T.tickPrChase(4, 'fix-conflicts', true)
-  assert.equal(T.prChaseSummary(T.state), 'DM 2 reviewers, merge 2 PRs, ask 1 session to fix conflicts')
+  T.tickPrChase(1, 'dm', true, 'a@b.com'); T.tickPrChase(1, 'dm', true, 'c@d.com'); T.tickPrChase(2, 'merge', true); T.tickPrChase(3, 'merge', true); T.tickPrChase(4, 'address', true)
+  assert.equal(T.prChaseSummary(T.state), 'DM 2 reviewers, merge 2 PRs, prompt 1 session')
   T.tickPrChase(2, 'merge', false)
-  assert.equal(T.prChaseSummary(T.state), 'DM 2 reviewers, merge 1 PR, ask 1 session to fix conflicts')
+  assert.equal(T.prChaseSummary(T.state), 'DM 2 reviewers, merge 1 PR, prompt 1 session')
 })
 
 // ---- render --------------------------------------------------------------------------------------------------------------------
