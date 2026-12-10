@@ -312,6 +312,110 @@ test('the error shows once: in the dialog while it is open, in the form panel on
   assert.equal(findAll(T.PrChasePanel(), (n) => n.props?.className === 'rq-err').length, 1)
 })
 
+// ---- the form pane shows how many PRs were found and a summary by class ---------------------------------------------------------------
+
+const summaryOf = (T) => named(T.PrChasePanel(), 'rq-chase-summary')
+
+test('after a scan the form pane says how many PRs were found and breaks them down by class', async () => {
+  const rows = [row(1, [], { class: 'HumanMissing' }), row(2, [], { class: 'HumanMissing' }), row(3, [], { class: 'ApprovedMergeable' }), row(4, [], { class: 'HasConflicts' }), row(5, [], { class: 'CiPending' })]
+  const { T } = setup(rows)
+  await T.loadPrChase(); await tick()
+  const found = named(T.PrChasePanel(), 'rq-chase-found'); assert.ok(found, 'a found line')
+  assert.match(textOf(found), /5 PRs found/)
+  const text = textOf(summaryOf(T))
+  assert.match(text, /2 waiting for a reviewer/)
+  assert.match(text, /1 ready to merge/)
+  assert.match(text, /1 with merge conflicts/)
+  assert.match(text, /1 waiting for CI/)
+})
+
+test('one PR reads "1 PR found"; the summary lists only classes that occur', async () => {
+  const { T } = setup([row(7, [], { class: 'Draft' })])
+  await T.loadPrChase(); await tick()
+  assert.match(textOf(named(T.PrChasePanel(), 'rq-chase-found')), /^1 PR found$/)
+  const text = textOf(summaryOf(T))
+  assert.match(text, /1 in draft/)
+  assert.doesNotMatch(text, /ready to merge|conflicts/)
+})
+
+test('an unknown or hostile class is counted as other and never shown raw', async () => {
+  const { T } = setup([row(1, [], { class: '<img src=x>' }), row(2, [], { class: undefined })])
+  await T.loadPrChase(); await tick()
+  const text = textOf(summaryOf(T))
+  assert.match(text, /2 other/)
+  assert.doesNotMatch(text, /img/)
+})
+
+test('the summary says how many PRs offer an action', async () => {
+  const { T } = setup([row(1, [{ kind: 'merge', label: 'Merge now' }], { class: 'ApprovedMergeable' }), row(2, [], { class: 'Draft' }), row(3, [{ kind: 'fix-conflicts' }], { class: 'HasConflicts' })])
+  await T.loadPrChase(); await tick()
+  assert.match(textOf(named(T.PrChasePanel(), 'rq-chase-found')), /3 PRs found, 2 with an action to take/)
+})
+
+test('no found line or summary before a scan, or when a scan found nothing', async () => {
+  const a = setup([row(1)])
+  assert.equal(named(a.T.PrChasePanel(), 'rq-chase-found'), undefined)
+  assert.equal(summaryOf(a.T), undefined)
+  const b = setup([])
+  await b.T.loadPrChase(); await tick()
+  assert.equal(named(b.T.PrChasePanel(), 'rq-chase-found'), undefined)
+  assert.equal(summaryOf(b.T), undefined)
+  assert.match(textOf(b.T.PrChasePanel()), /No active PRs of yours were found/)
+})
+
+test('the found line and summary stay visible while the dialog is open and follow a re-scan', async () => {
+  const { T } = setup(undefined, { scans: (n) => (n === 1 ? [row(1), row(2)] : [row(1)]) })
+  await T.loadPrChase(); await tick()
+  assert.equal(T.state.prChase.dialog, true)
+  assert.match(textOf(named(T.PrChasePanel(), 'rq-chase-found')), /2 PRs found/)
+  await T.loadPrChase(); await tick()
+  assert.match(textOf(named(T.PrChasePanel(), 'rq-chase-found')), /1 PR found/)
+})
+
+test('the summary is in a fixed order, merges both mergeable classes, and counts prototype keys as other', async () => {
+  const rows = [row(1, [], { class: 'Draft' }), row(2, [], { class: 'ForceMergeCandidate' }), row(3, [], { class: 'ApprovedMergeable' }), row(4, [], { class: 'constructor' }), row(5, [], { class: '__proto__' }), row(6, [], { class: 'HumanMissing' })]
+  const { T } = setup(rows)
+  await T.loadPrChase(); await tick()
+  assert.equal(textOf(summaryOf(T)), '1 waiting for a reviewer, 2 ready to merge, 1 in draft, 2 other')
+})
+
+test('drift guard: every class pr-chase.js can return has a label, so the summary always adds up to the PRs found', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const src = await readFile(new URL('../pr-chase.js', import.meta.url), 'utf8')
+  const classify = src.slice(src.indexOf('export function classify'), src.indexOf('export function statusText'))
+  const classes = [...new Set([...classify.matchAll(/return '([A-Za-z]+)'/g)].map((m) => m[1]))].filter((c) => c !== 'Other')
+  assert.ok(classes.length >= 8, 'found the classes of classify()')
+  const { T } = setup([])
+  for (const cls of classes) {
+    const c = T.chaseCounts([{ class: cls }])
+    assert.equal(c.parts.length, 1); assert.doesNotMatch(c.parts[0], /other/, cls + ' has no label in the client')
+  }
+  const rows = classes.map((cls) => ({ class: cls })).concat([{ class: 'Other' }, {}])
+  const total = T.chaseCounts(rows).parts.reduce((n, p) => n + Number.parseInt(p, 10), 0)
+  assert.equal(total, rows.length, 'no PR is dropped from the summary')
+})
+
+test('chaseCounts survives malformed rows: undefined, a non-array, null entries, a string in place of actions', () => {
+  const { T } = setup([])
+  assert.deepEqual(plain(T.chaseCounts(undefined)), { found: 0, withAction: 0, parts: [] })
+  assert.deepEqual(plain(T.chaseCounts('nope')), { found: 0, withAction: 0, parts: [] })
+  assert.deepEqual(plain(T.chaseCounts([])), { found: 0, withAction: 0, parts: [] })
+  const c = T.chaseCounts([null, { class: 'Draft', actions: 'merge' }, { class: 'Draft', actions: [{ kind: 'merge' }] }])
+  assert.equal(c.found, 3); assert.equal(c.withAction, 1)
+  assert.deepEqual(plain(c.parts), ['2 in draft', '1 other'])
+})
+
+test('a scan that returns a malformed rows value does not break the form pane', async () => {
+  const { T } = setup(undefined, { scans: () => [null, { class: 'Draft' }] })
+  await T.loadPrChase(); await tick()
+  assert.match(textOf(T.PrChasePanel()), /2 PRs found/)
+})
+
+test('css: the summary lines are styled', () => {
+  assert.match(source, /\.rq-chase-found\{/)
+  assert.match(source, /\.rq-chase-summary\{/)
+})
+
 // ---- layout: never taller than the screen, the body scrolls -----------------------------------------------------------------------
 
 const rule = (selector) => { const m = source.match(new RegExp('(?:^|[+"}\\s])' + selector.replace(/[.]/g, '\\.') + '\\{([^}]*)\\}')); return m ? m[1] : '' }

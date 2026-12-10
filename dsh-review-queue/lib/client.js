@@ -1549,6 +1549,22 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		}
 		/** True when the dialog has something to show: scanned rows, or the results of earlier actions (a re-scan may have left no rows). */
 		const chaseHasListing = (p) => (p.rows || []).length > 0 || Object.keys(p.results || {}).length > 0;
+		/** The words of each PR class in the summary of the form pane; a class not listed here (or missing) counts as "other", so server text is never shown raw. */
+		const CHASE_CLASS_GROUPS = [["waiting for a reviewer", ["HumanMissing"]], ["ready to merge", ["ApprovedMergeable", "ForceMergeCandidate"]], ["with merge conflicts", ["HasConflicts"]], ["asked for changes", ["Rejected"]], ["blocked by a policy", ["BlockedByOtherPolicy"]], ["waiting for CI", ["CiPending"]], ["waiting for auto-complete", ["WaitingAutoComplete"]], ["in draft", ["Draft"]], ["other", []]];
+		const CHASE_CLASS_LABEL = Object.fromEntries(CHASE_CLASS_GROUPS.flatMap(([label, classes]) => classes.map((c) => [c, label])));
+		const CHASE_CLASS_ORDER = CHASE_CLASS_GROUPS.map((g) => g[0]);
+		/** How many PRs the scan found, how many of them offer an action, and the count per class (fixed order, only classes that occur). */
+		function chaseCounts(rows) {
+			const by = {}; let withAction = 0;
+			const list = Array.isArray(rows) ? rows : [];
+			for (const r of list) {
+				const cls = r && r.class;
+				const label = typeof cls === "string" && Object.prototype.hasOwnProperty.call(CHASE_CLASS_LABEL, cls) ? CHASE_CLASS_LABEL[cls] : "other";
+				by[label] = (by[label] || 0) + 1;
+				if (r && Array.isArray(r.actions) && r.actions.length) withAction++;
+			}
+			return { found: list.length, withAction, parts: CHASE_CLASS_ORDER.filter((l) => by[l]).map((l) => by[l] + " " + l) };
+		}
 		/** Opens the PR chase listing dialog (only when there are rows or results to show). */
 		function showPrChaseDialog() { if (chaseHasListing(state.prChase)) set({ prChase: { ...state.prChase, dialog: true } }); }
 		/** Closes the listing dialog; the rows and the ticks stay. Does nothing while an action runs. */
@@ -1973,7 +1989,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			+ ".rq-tab[aria-selected=true]{color:var(--rq-fg);border-bottom-color:var(--rq-accent)!important}.rq-tab:focus-visible,.rq-segb:focus-visible,.rq-row-i:focus-visible,.rq-iconx:focus-visible{outline:2px solid var(--rq-accent);outline-offset:-2px}"
 			+ ".rq-tabs.sub{background:none;gap:0}.rq-tabs.sub .rq-tab{padding:8px 12px;font-weight:500;font-size:12.5px}.rq-tabs.sub .rq-tab[aria-selected=true]{color:var(--rq-accent)}"
 			+ ".rq-todoform .rq-tabs{padding:0;background:none}.rq-todoform .rq-tabs .rq-tab{padding:6px 12px}"
-			+ ".rq-chase{display:flex;flex-direction:column;gap:8px;min-width:0}.rq-chase-table{width:100%;border-collapse:collapse;font-size:12px}.rq-chase-table th,.rq-chase-table td{text-align:left;vertical-align:top;padding:5px 8px;border:1px solid var(--rq-border);overflow-wrap:anywhere}.rq-chase-table th{background:var(--rq-layer);color:var(--rq-mute);font-weight:600}.rq-chase-act{display:block}.rq-chase-result{color:var(--rq-mute);margin-top:3px}.rq-chase-results{overflow-wrap:anywhere}.rq-chase-orphan{margin-top:3px}"
+			+ ".rq-chase{display:flex;flex-direction:column;gap:8px;min-width:0}.rq-chase-table{width:100%;border-collapse:collapse;font-size:12px}.rq-chase-table th,.rq-chase-table td{text-align:left;vertical-align:top;padding:5px 8px;border:1px solid var(--rq-border);overflow-wrap:anywhere}.rq-chase-table th{background:var(--rq-layer);color:var(--rq-mute);font-weight:600}.rq-chase-act{display:block}.rq-chase-result{color:var(--rq-mute);margin-top:3px}.rq-chase-results{overflow-wrap:anywhere}.rq-chase-orphan{margin-top:3px}.rq-chase-found{font-weight:600}.rq-chase-summary{color:var(--rq-mute);font-size:12px}"
 			+ ".rq-n{min-width:18px;padding:0 6px;border-radius:9px;background:var(--rq-layer2);color:var(--rq-mute);font-size:11px;line-height:18px;text-align:center;font-weight:600}"
 			+ ".rq-tab[aria-selected=true] .rq-n{background:var(--rq-accent);color:#fff}.rq-n.hot{background:var(--rq-accent);color:#fff}.rq-n.warn{background:var(--rq-warn);color:#fff}"
 			+ ".rq-search{flex:1;min-width:160px;max-width:320px;width:auto;margin:5px 0 5px auto;padding:4px 10px}.rq-tabs.sub select{width:auto;margin:5px 0 5px 8px;padding:4px 8px}"
@@ -2701,12 +2717,15 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const rows = p.rows || [];
 			const lock = p.scanning || p.running;
 			const now = Date.now();
+			const counts = chaseCounts(rows);
 			return h("div", { className: "rq-chase" },
 				h("div", { className: "rq-row" },
 					h("button", { type: "button", className: "rq-btn", disabled: lock, onClick: () => loadPrChase() }, p.scanning ? "Scanning…" : p.rows ? "Scan again" : "Scan my PRs"),
 					chaseHasListing(p) && !p.dialog ? h("button", { type: "button", className: "rq-btn", "data-rq": "chase-show", disabled: lock, onClick: showPrChaseDialog }, "Show listing") : null,
 					typeof p.scannedAt === "number" ? h("span", { className: "rq-sub" }, "Scanned " + fmtAge(now - p.scannedAt)) : null),
 				p.error && !p.dialog ? h("div", { className: "rq-err" }, p.error) : null,
+				counts.found ? h("div", { className: "rq-chase-found" }, counts.found + (counts.found === 1 ? " PR found" : " PRs found") + (counts.withAction ? ", " + counts.withAction + " with an action to take" : "")) : null,
+				counts.found ? h("div", { className: "rq-chase-summary" }, counts.parts.join(", ")) : null,
 				p.rows && !rows.length ? h("div", { className: "rq-sub" }, "No active PRs of yours were found.") : null,
 				h("div", { className: "rq-row" },
 					h("span", { className: "rq-grow" }),
@@ -3093,7 +3112,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		Object.assign(exports.__test, { patchForm, openTodoForm, closeTodoForm, installDraftFlush, canTune, nextFormAfterTune, tuneTodo, undoTune, setTuneAnswer, applyTuneAnswers, skipTuneQuestions, revealSessionRow, setHostOpen: (fn) => { hostApi.openSession = fn; }, setHostSidebar: (fn) => { hostApi.sidebar = fn; }, openGitTab, viewChanges, canViewChanges, imageFilesOf, addImages, removeImage, clearImages, TodoForm, loadEfforts });
 		Object.assign(exports.__test, { hotkeyAction, installHotkey, act, errorText, openSession, resolvedOpenAction, isButtonClick, Panel, PhoneHost, loadPhonePanel, viewOf, setView, nextTabId, openDialog, closeDialog, overlayKey, setPhoneImporter: (fn) => { phoneImporter = fn; phonePanel = undefined; } });
 		Object.assign(exports.__test, { loadGitView });
-		Object.assign(exports.__test, { isChaseForm, loadPrChase, tickPrChase, prChaseBody, prChaseSummary, runPrChase, PrChasePanel, PrChaseDialog, showPrChaseDialog, closePrChaseDialog });
+		Object.assign(exports.__test, { isChaseForm, loadPrChase, tickPrChase, prChaseBody, prChaseSummary, runPrChase, PrChasePanel, PrChaseDialog, showPrChaseDialog, closePrChaseDialog, chaseCounts });
 		Object.assign(exports.__test, { Overlay, registerPanelView, openPanel, closePanel, togglePanel, togglePanelFull, panelShown, panelAvailable, PanelPane, Head });
 		Object.assign(exports.__test, { cardText, isCommitCard, changeLinks, loadChanges, ChangesRow, DiffPanelView, confirmLeavePanel, isPanelDirty: () => panelDirty });
 		return module.exports;
