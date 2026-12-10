@@ -42,6 +42,12 @@ test('scan: rows come back decorated; bad JSON and a failing script give scan-fa
   const crash = createPrChase({ run: async () => ({ code: 1, stdout: '' }), env: { AZURE_DEVOPS_EXT_PAT: 'x' }, scriptsDir: 'S', log() {} })
   assert.deepEqual(await crash.scan(), { ok: false, error: 'scan-failed' })
 })
+test('scan: PRs with an action to take come first; each group is newest id first', async () => {
+  const s = setup({ rows: [base(1), base(2, { isDraft: true }), base(3, { mergeStatus: 'conflicts' }), base(4, { isDraft: true }), base(5)] })
+  const r = await s.p.scan()
+  assert.deepEqual(r.rows.map((x) => x.id), [5, 3, 1, 4, 2])
+  assert.deepEqual(r.rows.map((x) => x.actions.length > 0), [true, true, true, false, false])
+})
 test('scan: single flight, one script run for two overlapping calls', async () => {
   const s = setup({ rows: [base(1)] })
   await Promise.all([s.p.scan(), s.p.scan()])

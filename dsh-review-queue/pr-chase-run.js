@@ -37,7 +37,8 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
     let rows
     try { rows = JSON.parse(res.stdout) } catch { return { ok: false, error: 'scan-failed' } }
     if (!Array.isArray(rows)) return { ok: false, error: 'scan-failed' }
-    const clean = rows.filter((r) => r && isPrId(r.id) && REPO.test(String(r.repo ?? ''))).map(decorate).sort((a, b) => b.id - a.id)
+    // Rows that offer an action come first; within each group the newest PR id first.
+    const clean = rows.filter((r) => r && isPrId(r.id) && REPO.test(String(r.repo ?? ''))).map(decorate).sort((a, b) => (b.actions.length > 0) - (a.actions.length > 0) || b.id - a.id)
     return { ok: true, scannedAt: now(), rows: clean }
   }
   // Whatever goes wrong inside (a malformed row, decorate, log) is a scan-failed: scan() and act() never reject.
