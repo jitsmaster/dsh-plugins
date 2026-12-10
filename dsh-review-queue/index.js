@@ -317,6 +317,7 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
     sessionsOf: () => queue.followUpSessions({ snippets: false }),
     addTodo: (text, o) => queue.addTodo(text, o),
     workspacesOf: () => listWorkspaces(registryOf) ?? [],
+    todoStateOf: (id) => { const i = store.get(id); return i ? { state: i.state, error: i.error } : undefined },
     // Confirm in the PR chase dialog is the user's approval, so the prompt goes straight to the PR's session (no second card).
     sendPrompt: async (sessionId, text, mode, requestId) => { const sc = controllerOf(); if (typeof sc?.prompt !== 'function') throw new Error('the session controller is not available'); await sc.prompt({ requestId, sessionId, mode, content: [{ type: 'text', text }] }, AbortSignal.timeout(30_000)) },
   })

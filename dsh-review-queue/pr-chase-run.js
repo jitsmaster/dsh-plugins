@@ -23,7 +23,7 @@ export function defaultRun(script, args, { env = process.env, timeoutMs = 90_000
   })
 }
 
-export function createPrChase({ run = defaultRun, env = process.env, scriptsDir, rcEnvFile, now = Date.now, log = () => {}, io, sessionsOf = async () => [], workspacesOf = () => [], sendPrompt = async () => { throw new Error('no controller') }, addTodo, stuckMinutes = 60, dmWindowMs = 4 * 3600_000, scanTimeoutMs = 90_000, mergeTimeoutMs = 150_000 }) {
+export function createPrChase({ run = defaultRun, env = process.env, scriptsDir, rcEnvFile, now = Date.now, log = () => {}, io, sessionsOf = async () => [], workspacesOf = () => [], todoStateOf, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 500, startWaitMs = 120_000, sendPrompt = async () => { throw new Error('no controller') }, addTodo, stuckMinutes = 60, dmWindowMs = 4 * 3600_000, scanTimeoutMs = 90_000, mergeTimeoutMs = 150_000 }) {
   const say = (kind, prId, result) => { try { log('pr-chase: ' + kind + ' PR ' + prId + ' -> ' + result) } catch { /* logging never breaks an action */ } }
   const script = (n) => join(scriptsDir, n)
   let flight
@@ -98,47 +98,84 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
     return { result: 'prompted', detail: target.running ? 'session is running, prompt steered in' : 'prompt queued in the session' }
   }
 
-  /** No session for the PR: starts one. The workspace is the one named like the repo, so the task starts at once; otherwise a card waits for the user to pick the workspace. */
-  async function newSession(row) {
+  /** No session for the PR: starts one. The workspace is the one named like the repo, so the task starts at once (and we wait here until it has really started or failed); otherwise a card waits for the user to pick the workspace. */
+  async function newSession(row, step) {
     if (!BRANCH.test(String(row.sourceBranch))) return { result: 'changed', detail: 'unusable branch name' }
     const ws = workspaceFor(row.repo)
     let res; try { res = await addTodo(promptText(row, { fresh: true }), ws ? { workspaceId: ws.id } : {}) } catch { return { result: 'failed' } }
     if (!res?.ok) return { result: 'failed', detail: String(res?.error ?? 'failed').slice(0, 60) }
-    return ws ? { result: 'session-started', detail: ws.title } : { result: 'session-queued', detail: 'no workspace is named ' + safeName(row.repo) + ', pick one on the card' }
+    if (!ws) return { result: 'session-queued', detail: 'no workspace is named ' + safeName(row.repo) + ', pick one on the card', todoId: res.id }
+    if (typeof todoStateOf !== 'function') return { result: 'session-started', detail: ws.title }
+    if (step) { step.result = 'starting'; step.detail = ws.title }
+    for (let i = 0; i < Math.ceil(startWaitMs / pollMs); i++) {
+      let st; try { st = todoStateOf(res.id) } catch { st = undefined }
+      if (!st || st.state === 'started') return { result: 'session-started', detail: ws.title }
+      if (st.state === 'failed') return { result: 'failed', detail: String(st.error ?? 'the session did not start').slice(0, 120) }
+      if (st.state !== 'starting') return { result: 'session-queued', detail: 'the card waits for you in the queue', todoId: res.id }
+      await sleep(pollMs)
+    }
+    return { result: 'starting-slow', detail: ws.title }
   }
-  async function act(actions) {
+
+  const dupKey = (a) => a.prId + '|' + a.kind + '|' + (a.kind === 'dm' ? a.reviewer : '')
+  const uniqueOf = (actions) => { const seen = new Set(); return actions.filter((a) => { const k = dupKey(a); if (seen.has(k)) return false; seen.add(k); return true }) } // a repeat of the same action is skipped silently
+  const WORDS = { dm: 'sending the DM', merge: 'merging', address: 'prompting the session', 'new-session': 'starting a session' }
+  const validate = (actions) => {
     if (!Array.isArray(actions) || !actions.length) return { ok: false, error: 'bad-input' }
     if (actions.length > MAX_ACTIONS) return { ok: false, error: 'too-many' }
     for (const a of actions) {
       if (!a || !KINDS.has(a.kind) || !isPrId(a.prId)) return { ok: false, error: 'bad-input' }
       if (a.kind === 'dm' && !isEmail(a.reviewer)) return { ok: false, error: 'bad-input' }
     }
-    if (acting) return { ok: false, error: 'busy' }
-    acting = true
-    try {
-      const fresh = await scan()
-      if (!fresh.ok) return fresh
-      const byId = new Map(fresh.rows.map((r) => [r.id, r]))
-      const results = []
-      const seen = new Set()
-      for (const a of actions) {
-        const dup = a.prId + '|' + a.kind + '|' + (a.kind === 'dm' ? a.reviewer : '')
-        if (seen.has(dup)) continue // a repeat of the same action is skipped silently
-        seen.add(dup)
-        const row = byId.get(a.prId)
-        const fits = row?.actions.find((x) => x.kind === a.kind && (a.kind !== 'dm' || x.reviewer === a.reviewer))
-        let out
-        if (!row || !fits) out = { result: 'changed', detail: row ? row.status : 'no longer an active PR of yours' }
-        else if (a.kind === 'dm') out = await sendDm(row, a.reviewer)
-        else if (a.kind === 'merge') out = await merge(row)
-        else if (a.kind === 'new-session') out = await newSession(row)
-        else out = await address(row)
-        say(a.kind, a.prId, out.result)
-        results.push({ prId: a.prId, kind: a.kind, ...(a.kind === 'dm' ? { reviewer: a.reviewer } : {}), ...out })
-      }
-      return { ok: true, results }
-    } finally { acting = false }
+    return undefined
   }
 
-  return { scan, act }
+  /** The re-validated run. With a job (start()), each step reports pending -> running -> done and the job carries a one-line message, so the dialog can show what is going on. */
+  async function execute(actions, j) {
+    if (j) j.message = 'Re-scanning your PRs before acting…'
+    const fresh = await scan()
+    if (!fresh.ok) return fresh
+    const byId = new Map(fresh.rows.map((r) => [r.id, r]))
+    const results = []
+    for (const [n, a] of uniqueOf(actions).entries()) {
+      const step = j?.steps[n]
+      if (step) { step.status = 'running'; j.message = 'PR ' + a.prId + ': ' + WORDS[a.kind] + ' (' + (n + 1) + ' of ' + j.steps.length + ')…' }
+      const row = byId.get(a.prId)
+      const fits = row?.actions.find((x) => x.kind === a.kind && (a.kind !== 'dm' || x.reviewer === a.reviewer))
+      let out
+      if (!row || !fits) out = { result: 'changed', detail: row ? row.status : 'no longer an active PR of yours' }
+      else if (a.kind === 'dm') out = await sendDm(row, a.reviewer)
+      else if (a.kind === 'merge') out = await merge(row)
+      else if (a.kind === 'new-session') out = await newSession(row, step)
+      else out = await address(row)
+      say(a.kind, a.prId, out.result)
+      if (step) { Object.assign(step, out, { status: 'done' }) }
+      results.push({ prId: a.prId, kind: a.kind, ...(a.kind === 'dm' ? { reviewer: a.reviewer } : {}), ...out })
+    }
+    return { ok: true, results }
+  }
+
+  async function act(actions) {
+    const bad = validate(actions); if (bad) return bad
+    if (acting) return { ok: false, error: 'busy' }
+    acting = true
+    try { return await execute(actions) } finally { acting = false }
+  }
+
+  let job
+  let jobSeq = 0
+  const snapshot = (j) => (j ? { id: j.id, state: j.state, message: j.message, ...(j.error ? { error: j.error } : {}), steps: j.steps.map((s) => ({ ...s })) } : undefined)
+  /** Starts the same run in the background and answers at once with the job: { ok, job } (the steps all pending). progress() reads it while it runs and after it ended (until the next start). */
+  function start(actions) {
+    const bad = validate(actions); if (bad) return bad
+    if (acting) return { ok: false, error: 'busy' }
+    acting = true
+    const j = { id: ++jobSeq, state: 'running', message: 'Starting…', steps: uniqueOf(actions).map((a) => ({ prId: a.prId, kind: a.kind, ...(a.kind === 'dm' ? { reviewer: a.reviewer } : {}), status: 'pending' })) }
+    job = j
+    execute(actions, j).then((r) => { if (!r.ok) j.error = r.error }, () => { j.error = 'failed' }).finally(() => { j.state = 'done'; j.message = j.error ? 'Stopped: ' + j.error : 'Done'; acting = false })
+    return { ok: true, job: snapshot(j) }
+  }
+  const progress = () => ({ ok: true, job: snapshot(job) })
+
+  return { scan, act, start, progress }
 }

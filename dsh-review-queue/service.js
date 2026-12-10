@@ -623,7 +623,7 @@ export function createReviewQueue({ store, capture, controllerOf, instanceId, re
     /** The candidates of a follow-up todo from this app: [{ sessionId, title, workspaceId?, workspaceTitle?, updatedAt?, running?, snippet? }], newest first; [] on any failure. */
     followUpSessions,
     /** The PR chase tab (pr-chase-run.js), present only when the feature is on: prChaseScan() -> { ok, scannedAt, rows } | { ok: false, error }; prChaseAct(actions) -> { ok, results } | { ok: false, error }. This app's own PAT and scripts, so never forwarded to the hub. */
-    ...(prChase ? { prChaseScan: () => prChase.scan(), prChaseAct: (actions) => prChase.act(actions) } : {}),
+    ...(prChase ? { prChaseScan: () => prChase.scan(), prChaseAct: (actions) => prChase.act(actions), prChaseStart: (actions) => prChase.start(actions), prChaseProgress: () => prChase.progress() } : {}),
     /** The "Tune prompt" button: the text rewritten with the prompt-tune rules, { ok, text } | { ok: false, error }. Adds nothing to the list; this app's own model, so never forwarded to the hub. */
     async tuneTodo(text) {
       const body = typeof text === 'string' ? text.trim() : ''

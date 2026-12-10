@@ -112,6 +112,8 @@ export function createRouter({ queue, dev, pushRoutes }) {
     '/v1/tip-survey': (b) => queue.tipSurvey(String(b.id), workspaceOf(b)),
     '/v1/pr-chase/scan': () => (queue.prChaseScan ? queue.prChaseScan() : UNAVAILABLE),
     '/v1/pr-chase/act': (b) => (queue.prChaseAct ? (Array.isArray(b.actions) ? queue.prChaseAct(b.actions.map((a) => ({ prId: a?.prId, kind: a?.kind, ...(a?.reviewer !== undefined ? { reviewer: a.reviewer } : {}) }))) : BAD) : UNAVAILABLE), // only { prId, kind, reviewer? } per action: pr-chase-run.js re-validates and decides from a fresh scan
+    '/v1/pr-chase/start': (b) => (queue.prChaseStart ? (Array.isArray(b.actions) ? queue.prChaseStart(b.actions.map((a) => ({ prId: a?.prId, kind: a?.kind, ...(a?.reviewer !== undefined ? { reviewer: a.reviewer } : {}) }))) : BAD) : UNAVAILABLE), 
+    '/v1/pr-chase/progress': () => (queue.prChaseProgress ? queue.prChaseProgress() : UNAVAILABLE),
     '/v1/stop': () => queue.stop(),
     '/v1/ui': (b) => queue.uiCommand(b.cmd),
     '/v1/reopen': (b) => queue.reopen(String(b.id)),

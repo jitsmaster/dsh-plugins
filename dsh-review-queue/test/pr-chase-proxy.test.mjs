@@ -9,13 +9,15 @@ test('in hub mode /v1/pr-chase/scan and /v1/pr-chase/act are answered by the loc
   const hub = await startFakeHub(t)
   hub.respond = () => [200, hubSnap('E:5', [])]
   const seen = []
-  const prChase = { scan: async () => { seen.push('scan'); return { ok: true, scannedAt: 1, rows: [] } }, act: async (a) => { seen.push(['act', a]); return { ok: true, results: [] } } }
+  const prChase = { scan: async () => { seen.push('scan'); return { ok: true, scannedAt: 1, rows: [] } }, act: async (a) => { seen.push(['act', a]); return { ok: true, results: [] } }, start: (a) => { seen.push(['start', a]); return { ok: true, job: { id: 1, state: 'running', message: '', steps: [] } } }, progress: () => { seen.push('progress'); return { ok: true, job: undefined } } }
   const queue = createReviewQueue({ store: createStore(), capture: {}, controllerOf: () => undefined, prChase })
   const p = await startProxy(t, { hub, queue })
   const scan = await p.post('/v1/pr-chase/scan', {})
   assert.equal(scan.status, 200); assert.equal(scan.json.ok, true)
   const act = await p.post('/v1/pr-chase/act', { actions: [{ prId: 3, kind: 'merge' }] })
   assert.equal(act.status, 200); assert.deepEqual(seen, ['scan', ['act', [{ prId: 3, kind: 'merge' }]]])
+  const st = await p.post('/v1/pr-chase/start', { actions: [{ prId: 3, kind: 'merge' }] }); const pg = await p.post('/v1/pr-chase/progress', {})
+  assert.equal(st.status, 200); assert.equal(pg.status, 200); assert.deepEqual(seen.slice(2), [['start', [{ prId: 3, kind: 'merge' }]], 'progress'])
   assert.deepEqual(hub.requests.filter((r) => r.url.includes('pr-chase')), [], 'the hub was not asked')
 })
 

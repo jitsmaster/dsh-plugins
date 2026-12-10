@@ -1487,7 +1487,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		/** The words of each error code of the two PR chase routes. */
 		const CHASE_ERRORS = { "no-pat": "Set AZURE_DEVOPS_EXT_PAT for the DSH server, then scan again.", "scan-failed": "The scan failed. Try again.", busy: "An action is still running.", unavailable: "PR chase is switched off or not available in this app.", "too-many": "Too many actions at once (30 at most).", "bad-input": "That request was not valid." };
 		/** The words of each per-action result of the act route. */
-		const CHASE_RESULT = { done: "DM sent", "already-pinged": "Already pinged recently", "dm-failed": "DM failed", merged: "Merged", "merge-rejected": "Not merged", "no-session": "No session found for this PR", queued: "Card queued: confirm it in the queue", prompted: "Prompt sent to the PR session", "session-started": "New session started for this PR", "session-queued": "New session card queued: pick the workspace on the card", changed: "Changed since the scan, nothing done", failed: "Failed" };
+		const CHASE_RESULT = { done: "DM sent", "already-pinged": "Already pinged recently", "dm-failed": "DM failed", merged: "Merged", "merge-rejected": "Not merged", "no-session": "No session found for this PR", queued: "Card queued: confirm it in the queue", prompted: "Prompt sent to the PR session", "session-started": "New session started for this PR", "session-queued": "New session card queued: pick the workspace on the card", "starting-slow": "The session is still starting; it will show up in the sidebar", changed: "Changed since the scan, nothing done", failed: "Failed" };
 		/** The key of one action of one PR (ticks and results): the id, the kind and, for a DM, the reviewer. */
 		const CHASE_KIND = { dm: "DM", merge: "Merge", address: "Prompt session", "fix-conflicts": "Fix conflicts", "new-session": "New session" };
 		const chaseKey = (prId, kind, reviewer) => prId + "|" + kind + "|" + (reviewer || "");
@@ -1538,23 +1538,46 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				else set({ prChase: { ...state.prChase, scanning: false, error: res.status === 404 ? OLD_SERVER : (CHASE_ERRORS[j && j.error] || "The scan failed. Try again.") } });
 			} catch (_e) { set({ prChase: { ...state.prChase, scanning: false, error: "The scan failed. Try again." } }); }
 		}
-		/** Confirm: sends the ticked actions once, files each result under its own key (the server may skip a duplicate, so never by position), clears the ticks and scans again (keeping the results). A failure keeps the ticks. Does nothing while a scan runs (Confirm is disabled then too), so the scan after the action is never skipped by the single-flight check of loadPrChase. */
+		/** Confirm: starts the ticked actions as one background job on the server and follows it (POST start, then GET-like POST progress every second): the dialog shows what the job is doing right now, may be closed meanwhile, and each ticked item turns from its checkbox into its own status. When the job ends the listing is scanned again (keeping the statuses). A failure to start keeps the ticks. Does nothing while a scan or a job runs. */
+		let chasePollMs = 1000;
+		const chaseSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+		const chasePost = async (path, body) => { const res = await fetch(API + path, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) }); const j = await res.json().catch(() => ({})); return { res, j }; };
+		/** Files the finished steps of a job under their keys and stores the job (the dialog reads both). */
+		function applyChaseJob(job) {
+			const results = { ...state.prChase.results };
+			for (const s of job.steps || []) if (s.status === "done") results[chaseKey(s.prId, s.kind, s.reviewer)] = { result: s.result, detail: s.detail };
+			set({ prChase: { ...state.prChase, job, results } });
+		}
 		async function runPrChase() {
 			const body = prChaseBody(state);
 			if (state.prChase.running || state.prChase.scanning || !body.actions.length) return;
-			set({ prChase: { ...state.prChase, running: true, error: undefined } });
+			set({ prChase: { ...state.prChase, running: true, error: undefined, job: undefined } });
 			try {
-				const res = await fetch(API + "/v1/pr-chase/act", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-				const j = await res.json().catch(() => ({}));
-				if (res.ok && j && j.ok) {
-					const results = { ...state.prChase.results };
-					for (const r of Array.isArray(j.results) ? j.results : []) results[chaseKey(r.prId, r.kind, r.reviewer)] = { result: r.result, detail: r.detail };
-					set({ prChase: { ...state.prChase, running: false, ticks: {}, results } });
-					await loadPrChase({ keepResults: true });
-				} else set({ prChase: { ...state.prChase, running: false, error: res.status === 404 ? OLD_SERVER : (CHASE_ERRORS[j && j.error] || "The action failed.") } });
+				const first = await chasePost("/v1/pr-chase/start", body);
+				if (!(first.res.ok && first.j && first.j.ok && first.j.job)) { set({ prChase: { ...state.prChase, running: false, error: first.res.status === 404 ? OLD_SERVER : (CHASE_ERRORS[first.j && first.j.error] || "The action failed.") } }); return; }
+				let job = first.j.job; let misses = 0;
+				applyChaseJob(job);
+				while (job.state === "running") {
+					await chaseSleep(chasePollMs);
+					try {
+						const r = await chasePost("/v1/pr-chase/progress");
+						if (r.res.ok && r.j && r.j.ok && r.j.job && r.j.job.id === job.id) { job = r.j.job; misses = 0; applyChaseJob(job); } else if (++misses > 8) throw new Error("lost");
+					} catch (_e) { if (++misses > 8) throw _e; }
+				}
+				set({ prChase: { ...state.prChase, running: false, ticks: {}, error: job.error ? (CHASE_ERRORS[job.error] || "The action stopped early.") : undefined } });
+				await loadPrChase({ keepResults: true });
 			} catch (_e) { set({ prChase: { ...state.prChase, running: false, error: "The connection dropped; the action may still be running. Scan again." } }); }
 		}
-		/** True when the dialog has something to show: scanned rows, or the results of earlier actions (a re-scan may have left no rows). */
+		/** The status of one action key: { text, retry } from the running job or an earlier result; undefined when it was never acted on. retry: a failed result leaves the checkbox usable. */
+		const CHASE_FAILED = new Set(["failed", "dm-failed", "merge-rejected", "changed", "no-session"]);
+		const chaseResultText = (r) => (CHASE_RESULT[r.result] || String(r.result || "")) + (r.detail ? " (" + String(r.detail) + ")" : "");
+		function chaseStatusOf(p, key) {
+			const step = p.job && (p.job.steps || []).find((s) => chaseKey(s.prId, s.kind, s.reviewer) === key);
+			if (step && step.status === "pending") return { text: "Waiting for its turn…", retry: false };
+			if (step && step.status === "running") return { text: step.result === "starting" ? "Starting the session" + (step.detail ? " in " + String(step.detail) : "") + "…" : "Working on it…", retry: false };
+			const r = p.results && p.results[key];
+			return r ? { text: chaseResultText(r), retry: CHASE_FAILED.has(r.result) } : undefined;
+		}		/** True when the dialog has something to show: scanned rows, or the results of earlier actions (a re-scan may have left no rows). */
 		const chaseHasListing = (p) => (p.rows || []).length > 0 || Object.keys(p.results || {}).length > 0;
 		/** The words of each PR class in the summary of the form pane; a class not listed here (or missing) counts as "other", so server text is never shown raw. */
 		const CHASE_CLASS_GROUPS = [["waiting for a reviewer", ["HumanMissing"]], ["ready to merge", ["ApprovedMergeable", "ForceMergeCandidate"]], ["with merge conflicts", ["HasConflicts"]], ["asked for changes", ["Rejected"]], ["blocked by a policy", ["BlockedByOtherPolicy"]], ["waiting for CI", ["CiPending"]], ["waiting for auto-complete", ["WaitingAutoComplete"]], ["in draft", ["Draft"]], ["other", []]];
@@ -1574,8 +1597,8 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		}
 		/** Opens the PR chase listing dialog (only when there are rows or results to show). */
 		function showPrChaseDialog() { if (chaseHasListing(state.prChase)) set({ prChase: { ...state.prChase, dialog: true } }); }
-		/** Closes the listing dialog; the rows and the ticks stay. Does nothing while an action runs. */
-		function closePrChaseDialog() { if (state.prChase.running) return; set({ prChase: { ...state.prChase, dialog: false } }); }
+		/** Closes the listing dialog; the rows and the ticks stay. Works while a job runs: the job goes on and the form pane shows its live message. */
+		function closePrChaseDialog() { set({ prChase: { ...state.prChase, dialog: false } }); }
 		// ---- Pasted images of the New session form (never part of the saved draft: the files live on the PC until the todo starts) ----
 		let imageEpoch = 0; // a new number whenever the images are cleared: an upload that was on its way then is dropped
 		const revokeUrl = (im) => { try { if (im && im.url) window.URL.revokeObjectURL(im.url); } catch (_e) { /* no object URLs here */ } };
@@ -2710,10 +2733,16 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 							h("td", null, String(r.status == null ? "" : r.status)),
 							h("td", null, String(r.next == null ? "" : r.next)),
 							h("td", null,
-								acts.length ? acts.map((a) => h("label", { key: chaseKey(r.id, a.kind, a.reviewer), className: "rq-chase-act" },
-									h("input", { type: "checkbox", checked: !!p.ticks[chaseKey(r.id, a.kind, a.reviewer)], disabled: lock, onChange: (e) => tickPrChase(r.id, a.kind, e.target.checked, a.reviewer) }),
-									" " + String(a.label || a.kind))) : h("span", { className: "rq-sub" }, "Nothing to do here"),
-								keyed.map((x) => h("div", { key: x.k, className: "rq-chase-result" }, (CHASE_RESULT[x.r.result] || String(x.r.result || "")) + (x.r.detail ? " (" + String(x.r.detail) + ")" : "")))));
+								acts.length ? acts.map((a) => {
+									const k = chaseKey(r.id, a.kind, a.reviewer);
+									const st = chaseStatusOf(p, k); // an action that was acted on shows its status instead of a usable checkbox (a failed one may be ticked again)
+									if (st && !st.retry) return h("div", { key: k, className: "rq-chase-act rq-chase-status", "data-rq": "chase-status", "data-status": st.text }, (CHASE_KIND[a.kind] || a.kind) + ": " + st.text);
+									return h("label", { key: k, className: "rq-chase-act" },
+										h("input", { type: "checkbox", checked: !!p.ticks[k], disabled: lock, onChange: (e) => tickPrChase(r.id, a.kind, e.target.checked, a.reviewer) }),
+										" " + String(a.label || a.kind),
+										st ? h("div", { className: "rq-chase-result" }, st.text) : null);
+								}) : h("span", { className: "rq-sub" }, "Nothing to do here"),
+								keyed.filter((x) => !acts.some((a) => chaseKey(r.id, a.kind, a.reviewer) === x.k)).map((x) => h("div", { key: x.k, className: "rq-chase-result" }, chaseResultText(x.r)))));
 					}))) : null,
 				gone.length ? h("div", { key: "gone", className: "rq-chase-results" }, h("div", { className: "rq-sub" }, "Results"), gone.map((x) => h("div", { key: x.k, className: "rq-chase-orphan" }, "#" + x.id + " " + (CHASE_KIND[x.kind] || x.kind) + (x.reviewer ? " " + x.reviewer : "") + ": " + (CHASE_RESULT[x.r.result] || String(x.r.result || "")) + (x.r.detail ? " (" + String(x.r.detail) + ")" : "")))) : null];
 		}
@@ -2728,8 +2757,9 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			return h("div", { className: "rq-chase" },
 				h("div", { className: "rq-row" },
 					h("button", { type: "button", className: "rq-btn", disabled: lock, onClick: () => loadPrChase() }, p.scanning ? "Scanning…" : p.rows ? "Scan again" : "Scan my PRs"),
-					chaseHasListing(p) && !p.dialog ? h("button", { type: "button", className: "rq-btn", "data-rq": "chase-show", disabled: lock, onClick: showPrChaseDialog }, "Show listing") : null,
+					chaseHasListing(p) && !p.dialog ? h("button", { type: "button", className: "rq-btn", "data-rq": "chase-show", onClick: showPrChaseDialog }, "Show listing") : null,
 					typeof p.scannedAt === "number" ? h("span", { className: "rq-sub" }, "Scanned " + fmtAge(now - p.scannedAt)) : null),
+				p.running && p.job && p.job.message && !p.dialog ? h("div", { className: "rq-sub", "data-rq": "chase-live-form", role: "status", "aria-live": "polite" }, p.job.message) : null,
 				p.error && !p.dialog ? h("div", { className: "rq-err" }, p.error) : null,
 				counts.found ? h("div", { className: "rq-chase-found" }, counts.found + (counts.found === 1 ? " PR found" : " PRs found") + (counts.withAction ? ", " + counts.withAction + " with an action to take" : "")) : null,
 				counts.found ? h("div", { className: "rq-chase-summary" }, counts.parts.join(", ")) : null,
@@ -2752,11 +2782,11 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 					h("div", { className: "rq-modal-h" }, "Your pull requests" + (rows.length ? " (" + rows.length + ")" : "") + (typeof p.scannedAt === "number" ? " · scanned " + fmtAge(Date.now() - p.scannedAt) : "")),
 					h("div", { className: "rq-modal-b" }, chaseListing(p, rows, lock)),
 					h("div", { className: "rq-modal-f" },
-						h("span", { className: "rq-sub" }, prChaseSummary(st)),
+						h("span", { className: "rq-sub", "data-rq": "chase-live", role: "status", "aria-live": "polite" }, p.running && p.job ? p.job.message : p.scanning ? "Scanning your PRs…" : p.job && p.job.state === "done" && !prChaseSummary(st) ? p.job.message : prChaseSummary(st)),
 						h("span", { className: "rq-grow" }),
 						h("button", { type: "button", className: "rq-btn", disabled: lock, onClick: () => loadPrChase() }, p.scanning ? "Scanning…" : "Scan again"),
 						h("button", { type: "button", className: "rq-btn pri", disabled: lock || !body.actions.length, onClick: runPrChase }, p.running ? "Working…" : "Confirm"),
-						h("button", { type: "button", className: "rq-btn", disabled: p.running, onClick: closePrChaseDialog }, "Close"))));
+						h("button", { type: "button", className: "rq-btn", onClick: closePrChaseDialog }, "Close"))));
 		}
 
 		/** The "+ New todo" form: New session (the task, the workspace - "Choose for me" asks before anything starts - and Use SPARC) or Follow up (the text and which existing session, in words). */

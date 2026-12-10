@@ -5,6 +5,7 @@ import { loadClient, okJson, tick, el, findAll, textOf, source } from './client-
 // After a scan the PR chase listing opens in its own modal dialog (PrChaseDialog), so a long table never pushes the buttons of the
 // "+ New todo" form out of sight. The dialog is as high as the screen at most and its body scrolls. The form tab keeps the Scan
 // button, the stamp and a "Show listing" button.
+const jobOf = (results) => ({ ok: true, job: { id: 1, state: 'done', message: 'Done', steps: results.map((r) => ({ ...r, status: 'done' })) } })
 const row = (id, actions = [], over = {}) => ({ id, repo: 'CTnP-QA', title: 'T' + id, class: 'ApprovedMergeable', status: 's', next: 'n', actions, ...over })
 const plain = (v) => JSON.parse(JSON.stringify(v))
 const buttons = (tree) => findAll(tree, (n) => n.type === 'button')
@@ -17,7 +18,7 @@ function setup(rows, { scans } = {}) {
   const c = loadClient({
     react: { createElement: el, useEffect() {}, useState: () => [0, () => {}] },
     fetchImpl: async (u) => {
-      if (/pr-chase\/act/.test(u)) return okJson({ ok: true, results: [{ prId: 1, kind: 'merge', result: 'merged', detail: 'abc1234' }] })
+      if (/pr-chase\/start/.test(u)) return okJson(jobOf([{ prId: 1, kind: 'merge', result: 'merged', detail: 'abc1234' }]))
       n++
       return okJson({ ok: true, scannedAt: Date.now(), rows: scans ? scans(n) : rows })
     },
@@ -108,16 +109,58 @@ test('Esc closes the dialog first, then the form', async () => {
   assert.equal(T.state.todoForm.open, false)
 })
 
-test('while an action runs, Close, the backdrop and Esc do nothing', async () => {
+test('while an action runs the dialog can still be closed (Close, backdrop, Esc), and Confirm and Scan again are locked', async () => {
   const { T } = setup([row(1, [{ kind: 'merge' }])])
   await T.loadPrChase(); await tick()
   T.set({ prChase: { ...T.state.prChase, running: true } })
-  assert.equal(button(named(T.PrChaseDialog(), 'rq-modal-f'), 'Close').props.disabled, true)
+  const foot = named(T.PrChaseDialog(), 'rq-modal-f')
+  assert.notEqual(button(foot, 'Close').props.disabled, true)
+  assert.equal(button(foot, 'Scan again').props.disabled, true)
+  assert.equal(button(foot, 'Working…').props.disabled, true)
   const back = T.PrChaseDialog(); back.props.onMouseDown({ target: back, currentTarget: back })
+  assert.equal(T.state.prChase.dialog, false, 'the backdrop closes it')
+  assert.equal(T.state.prChase.running, true, 'the job keeps running')
+  T.showPrChaseDialog()
+  assert.equal(T.state.prChase.dialog, true)
   esc(T)
-  assert.equal(T.state.prChase.dialog, true); assert.equal(T.state.todoForm.open, true)
+  assert.equal(T.state.prChase.dialog, false); assert.equal(T.state.todoForm.open, true)
 })
 
+test('with the dialog closed during a job the form pane shows the live message and "Show listing" stays usable', async () => {
+  const { T } = setup([row(1, [{ kind: 'merge' }])])
+  await T.loadPrChase(); await tick()
+  T.set({ prChase: { ...T.state.prChase, running: true, job: { id: 1, state: 'running', message: 'PR 1: merging (1 of 1)…', steps: [{ prId: 1, kind: 'merge', status: 'running' }] } } })
+  assert.equal(findAll(T.PrChasePanel(), (n) => n.props?.['data-rq'] === 'chase-live-form').length, 0, 'the dialog is open: its footer carries the message')
+  T.closePrChaseDialog()
+  const live = findAll(T.PrChasePanel(), (n) => n.props?.['data-rq'] === 'chase-live-form')[0]
+  assert.ok(live); assert.match(textOf(live), /PR 1: merging/)
+  const show = button(T.PrChasePanel(), 'Show listing'); assert.ok(show)
+  assert.notEqual(show.props.disabled, true)
+  show.props.onClick()
+  assert.equal(T.state.prChase.dialog, true)
+})
+
+test('the footer shows the live job message while running; ticked items turn into status text, others keep their checkbox', async () => {
+  const { T } = setup([row(1, [{ kind: 'merge' }]), row(2, [{ kind: 'merge' }])])
+  await T.loadPrChase(); await tick()
+  T.set({ prChase: { ...T.state.prChase, running: true, job: { id: 1, state: 'running', message: 'PR 1: merging (1 of 1)…', steps: [{ prId: 1, kind: 'merge', status: 'running' }] } } })
+  const live = findAll(T.PrChaseDialog(), (n) => n.props?.['data-rq'] === 'chase-live')[0]
+  assert.match(textOf(live), /PR 1: merging/)
+  const statuses = findAll(T.PrChaseDialog(), (n) => n.props?.['data-rq'] === 'chase-status')
+  assert.equal(statuses.length, 1); assert.match(textOf(statuses[0]), /Merge: Working on it/)
+  const boxes = findAll(T.PrChaseDialog(), (n) => n.type === 'input' && n.props.type === 'checkbox')
+  assert.equal(boxes.length, 1, 'only the untouched PR 2 keeps a checkbox')
+})
+
+test('a failed result turns back into a usable checkbox with the failure text; a finished one stays status text', async () => {
+  const { T } = setup([row(1, [{ kind: 'merge' }]), row(2, [{ kind: 'merge' }])])
+  await T.loadPrChase(); await tick()
+  T.set({ prChase: { ...T.state.prChase, results: { '1|merge|': { result: 'merge-rejected', detail: 'conflicts' }, '2|merge|': { result: 'merged', detail: 'abc' } } } })
+  const tree = T.PrChaseDialog()
+  assert.equal(findAll(tree, (n) => n.type === 'input' && n.props.type === 'checkbox').length, 1)
+  assert.equal(findAll(tree, (n) => n.props?.['data-rq'] === 'chase-status').length, 1)
+  assert.match(findAll(tree, (n) => n.props?.className === 'rq-chase-result').map(textOf).join(' '), /Not merged \(conflicts\)/)
+})
 test('Scan again inside the dialog re-scans and keeps the dialog; a scan with no PRs left closes it', async () => {
   const { T } = setup(undefined, { scans: (n) => (n === 1 ? [row(1)] : []) })
   await T.loadPrChase(); await tick()
@@ -452,7 +495,7 @@ test('openChaseSession ignores a row with no usable session id', async () => {
 
 test('the new-session action is ticked, sent as id and kind only, and summarised', async () => {
   const sent = []
-  const c = loadClient({ react: { createElement: el, useEffect() {}, useState: () => [0, () => {}] }, fetchImpl: async (u, o) => { if (/pr-chase\/act/.test(u)) { sent.push(JSON.parse(o.body)); return okJson({ ok: true, results: [{ prId: 4, kind: 'new-session', result: 'session-queued' }] }) } return okJson({ ok: true, scannedAt: 1, rows: [row(4, [{ kind: 'new-session', label: 'Create a session to handle this PR' }], { class: 'HasConflicts' })] }) } })
+  const c = loadClient({ react: { createElement: el, useEffect() {}, useState: () => [0, () => {}] }, fetchImpl: async (u, o) => { if (/pr-chase\/start/.test(u)) { sent.push(JSON.parse(o.body)); return okJson(jobOf([{ prId: 4, kind: 'new-session', result: 'session-queued' }])) } return okJson({ ok: true, scannedAt: 1, rows: [row(4, [{ kind: 'new-session', label: 'Create a session to handle this PR' }], { class: 'HasConflicts' })] }) } })
   const { T } = c
   T.set({ todoForm: { open: true, text: '', workspaceId: '', sparc: false, busy: false, error: undefined, mode: 'chase' } })
   await T.loadPrChase(); await tick()

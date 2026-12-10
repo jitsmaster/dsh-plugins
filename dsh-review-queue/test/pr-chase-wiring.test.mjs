@@ -119,3 +119,34 @@ test('new-session with no PR session: a repo-named workspace starts the session,
   const r = await queue.prChaseAct([{ prId: 7, kind: 'new-session' }])
   assert.equal(r.results[0].result, 'session-queued', JSON.stringify(r))
 })
+const finish = async (queue) => {
+  let job = queue.prChaseProgress().job
+  for (let i = 0; i < 300 && job.state === 'running'; i++) { await new Promise((r) => setTimeout(r, 10)); job = queue.prChaseProgress().job }
+  return job
+}
+test('prChaseStart answers at once with a running job (all steps pending); prChaseProgress follows it to done with the DM result', async (t) => {
+  const { queue } = setup(t)
+  assert.equal(typeof queue.prChaseStart, 'function'); assert.equal(typeof queue.prChaseProgress, 'function')
+  const act = { prId: 7, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }
+  const first = queue.prChaseStart([act])
+  assert.equal(first.ok, true); assert.equal(first.job.state, 'running')
+  assert.deepEqual(first.job.steps.map((s) => s.status), ['pending'])
+  assert.deepEqual(queue.prChaseStart([act]), { ok: false, error: 'busy' })
+  const job = await finish(queue)
+  assert.equal(job.state, 'done'); assert.equal(job.id, first.job.id)
+  assert.equal(job.steps[0].status, 'done'); assert.equal(job.steps[0].result, 'done')
+})
+
+test('prChaseStart new-session: todoStateOf comes from the real store, so a card that is not starting is reported as waiting', async (t) => {
+  const { queue } = setup(t, {}, { rows: [row({ mergeStatus: 'conflicts' })], titles: [] })
+  const first = queue.prChaseStart([{ prId: 7, kind: 'new-session' }])
+  assert.equal(first.ok, true)
+  const job = await finish(queue)
+  assert.equal(job.state, 'done'); assert.equal(job.steps[0].status, 'done')
+  assert.equal(job.steps[0].result, 'session-queued', JSON.stringify(job))
+})
+test('prChase: false leaves the queue without prChaseStart and prChaseProgress', (t) => {
+  const { queue } = setup(t, { prChase: false })
+  assert.equal(queue.prChaseStart, undefined); assert.equal(queue.prChaseProgress, undefined)
+})
+

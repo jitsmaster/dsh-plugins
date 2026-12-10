@@ -16,6 +16,8 @@ function make(connected, withChase) {
   if (withChase) {
     local.prChaseScan = (...a) => { calls.push(['prChaseScan', a]); return { ok: true, scannedAt: 1, rows: [] } }
     local.prChaseAct = (...a) => { calls.push(['prChaseAct', a]); return { ok: true, results: [] } }
+    local.prChaseStart = (...a) => { calls.push(['prChaseStart', a]); return { ok: true, job: { id: 1, state: 'running', message: '', steps: [] } } }
+    local.prChaseProgress = () => { calls.push(['prChaseProgress']); return { ok: true, job: undefined } }
   }
   const client = {
     state: connected ? 'connected' : 'stopped',
@@ -62,3 +64,10 @@ for (const connected of [true, false]) {
     assert.equal(out.error, 'unavailable')
   })
 }
+
+test('the hub-mode queue passes prChaseStart and prChaseProgress to the local service, and has them only when the local one does', () => {
+  const on = make(true, true).queue, off = make(true, false).queue
+  assert.equal(typeof on.prChaseStart, 'function'); assert.equal(typeof on.prChaseProgress, 'function')
+  assert.equal(off.prChaseStart, undefined); assert.equal(off.prChaseProgress, undefined)
+  assert.equal(on.prChaseStart([{ prId: 1, kind: 'merge' }]).ok, true); assert.equal(on.prChaseProgress().ok, true)
+})

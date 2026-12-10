@@ -163,6 +163,7 @@ export function createHubQueue({ local, client, speaker, controllerOf = () => un
     // The PR chase scan and actions use this app's own PAT and scripts: never asked of the hub. Present only when the local service has them (prChase: false leaves them out, so the router answers 'unavailable').
     ...(typeof local.prChaseScan === 'function' ? { prChaseScan: () => local.prChaseScan() } : {}),
     ...(typeof local.prChaseAct === 'function' ? { prChaseAct: (actions) => local.prChaseAct(actions) } : {}),
+    ...(typeof local.prChaseStart === 'function' ? { prChaseStart: (actions) => local.prChaseStart(actions), prChaseProgress: () => local.prChaseProgress() } : {}),
     queueOrder: () => local.queueOrder(), // this app's own display-order switch: never asked of the hub
     setQueueOrder: (value) => local.setQueueOrder(value), // this app's own display-order switch: never asked of the hub
   }

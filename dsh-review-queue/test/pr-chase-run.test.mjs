@@ -10,7 +10,7 @@ const rev = (name, vote, email) => ({ name, email: email ?? name.toLowerCase().r
 const SHA = 'a'.repeat(40)
 const base = (id, over = {}) => ({ id, repo: 'CTnP-QA', repoId: 'r', title: 't', sourceBranch: 'task/1-x', sourceCommit: SHA, mergeStatus: 'succeeded', autoComplete: false, isDraft: false, reviewers: [rev('Laska Fitzhugh', 10)], ciRounds: 1, newestBuild: null, buildPolicy: null, blockingFailing: [], activeThreads: 0, stuck: null, ...over })
 
-function setup({ rows = [], complete = {}, dmFail = false, sessions = [], workspaces = [], sendFails = false, now = () => 1_000_000, env = { AZURE_DEVOPS_EXT_PAT: 'secret-pat' }, completeRaw, onComplete, log = () => {} } = {}) {
+function setup({ rows = [], complete = {}, dmFail = false, sessions = [], workspaces = [], sendFails = false, todoStateOf, now = () => 1_000_000, env = { AZURE_DEVOPS_EXT_PAT: 'secret-pat' }, completeRaw, onComplete, log = () => {} } = {}) {
   const calls = []
   const state = {}
   const todos = []
@@ -27,7 +27,7 @@ function setup({ rows = [], complete = {}, dmFail = false, sessions = [], worksp
     if (script.endsWith('dm.ps1')) return dmFail ? { code: 1, stdout: '' } : { code: 0, stdout: '{"ok":true}' }
     throw new Error('unexpected ' + script)
   }
-  const p = createPrChase({ run, env, scriptsDir: 'S', rcEnvFile: 'E', now, log, io: { read: () => state.v, write: (v) => { state.v = v } }, sessionsOf: async () => sessions, workspacesOf: () => workspaces, sendPrompt: async (sessionId, text, mode, requestId) => { if (sendFails) throw new Error('x'); prompts.push({ sessionId, text, mode, requestId }) }, addTodo: async (text, o) => { todos.push({ text, o }); return { ok: true, id: 't1' } } })
+  const p = createPrChase({ run, env, scriptsDir: 'S', rcEnvFile: 'E', now, log, io: { read: () => state.v, write: (v) => { state.v = v } }, sessionsOf: async () => sessions, workspacesOf: () => workspaces, todoStateOf, sleep: async () => {}, pollMs: 1, startWaitMs: 5, sendPrompt: async (sessionId, text, mode, requestId) => { if (sendFails) throw new Error('x'); prompts.push({ sessionId, text, mode, requestId }) }, addTodo: async (text, o) => { todos.push({ text, o }); return { ok: true, id: 't1' } } })
   return { p, calls, todos, state, prompts }
 }
 
@@ -285,4 +285,40 @@ test('act: results echo reviewer for a dm only', async () => {
   const s = setup({ rows: [base(1), base(2, { reviewers: [rev('Laska Fitzhugh', 0)] })] })
   const r = await s.p.act([{ prId: 1, kind: 'merge', reviewer: 'bogus' }, { prId: 2, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }])
   assert.ok(!('reviewer' in r.results[0])); assert.equal(r.results[1].reviewer, 'laska.fitzhugh@ingeniux.com')
+})
+
+test('start: answers at once with every step pending, then progress shows running and done steps and the live message', async () => {
+  const gate = deferred()
+  const s = setup({ rows: [base(1), base(2)], onComplete: async (id) => { if (id === 1) await gate.promise } })
+  const first = s.p.start([{ prId: 1, kind: 'merge' }, { prId: 2, kind: 'merge' }, { prId: 1, kind: 'merge' }])
+  assert.equal(first.ok, true); assert.deepEqual(first.job.steps.map((x) => [x.prId, x.status]), [[1, 'pending'], [2, 'pending']], 'the repeat is dropped')
+  for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r))
+  const mid = s.p.progress().job
+  assert.equal(mid.state, 'running'); assert.equal(mid.steps[0].status, 'running'); assert.equal(mid.steps[1].status, 'pending')
+  assert.match(mid.message, /PR 1: merging \(1 of 2\)/)
+  assert.deepEqual(await s.p.start([{ prId: 1, kind: 'merge' }]), { ok: false, error: 'busy' }, 'one job at a time')
+  gate.resolve()
+  for (let i = 0; i < 50 && s.p.progress().job.state !== 'done'; i++) await new Promise((r) => setImmediate(r))
+  const end = s.p.progress().job
+  assert.equal(end.state, 'done'); assert.deepEqual(end.steps.map((x) => [x.status, x.result]), [['done', 'merged'], ['done', 'merged']]); assert.equal(end.message, 'Done')
+  assert.equal(s.p.start([{ prId: 1, kind: 'merge' }]).ok, true, 'free again after the job ended')
+})
+test('start validates like act and a scan failure ends the job with its error', async () => {
+  const s = setup({ rows: [], env: {} })
+  assert.deepEqual(s.p.start([]), { ok: false, error: 'bad-input' })
+  assert.deepEqual(s.p.start([{ prId: 1, kind: 'rm' }]), { ok: false, error: 'bad-input' })
+  assert.equal(s.p.start([{ prId: 1, kind: 'merge' }]).ok, true)
+  for (let i = 0; i < 30 && s.p.progress().job.state !== 'done'; i++) await new Promise((r) => setImmediate(r))
+  const j = s.p.progress().job; assert.equal(j.error, 'no-pat'); assert.match(j.message, /no-pat/)
+})
+test('progress before any job is { ok, job: undefined }', () => { assert.deepEqual(setup().p.progress(), { ok: true, job: undefined }) })
+test('new-session with a workspace waits until the session really started; a failed start is reported', async () => {
+  const ws = [{ id: 'w1', title: 'CTnP-QA', path: 'D:\\x' }]
+  let n = 0
+  const ok = setup({ rows: [base(5, { mergeStatus: 'conflicts' })], workspaces: ws, todoStateOf: () => ({ state: ++n < 3 ? 'starting' : 'started' }) })
+  assert.equal((await ok.p.act([{ prId: 5, kind: 'new-session' }])).results[0].result, 'session-started'); assert.ok(n >= 3, 'polled until started')
+  const bad = setup({ rows: [base(5, { mergeStatus: 'conflicts' })], workspaces: ws, todoStateOf: () => ({ state: 'failed', error: 'no controller' }) })
+  const r = (await bad.p.act([{ prId: 5, kind: 'new-session' }])).results[0]; assert.equal(r.result, 'failed'); assert.match(r.detail, /no controller/)
+  const slow = setup({ rows: [base(5, { mergeStatus: 'conflicts' })], workspaces: ws, todoStateOf: () => ({ state: 'starting' }) })
+  assert.equal((await slow.p.act([{ prId: 5, kind: 'new-session' }])).results[0].result, 'starting-slow')
 })

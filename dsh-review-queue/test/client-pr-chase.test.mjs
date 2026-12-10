@@ -4,6 +4,7 @@ import { loadClient, okJson, formOf, savedDraft, need, tick, el, findAll, textOf
 
 // The PR chase tab of the "+ New todo" form: the third tab, its scan, the table, the ticks and the confirm. The server (pr-chase.js and pr-chase-run.js at the plugin root)
 // decides what each row offers (row.actions); the client carries no eligibility rules and only shows them.
+const jobOf = (results) => ({ ok: true, job: { id: 1, state: 'done', message: 'Done', steps: results.map((r) => ({ ...r, status: 'done' })) } })
 const row = (id, actions = [], over = {}) => ({ id, repo: 'CTnP-QA', title: 'T' + id, class: 'ApprovedMergeable', status: 's', next: 'n', actions, ...over })
 const plain = (v) => JSON.parse(JSON.stringify(v))
 
@@ -53,7 +54,7 @@ test('a tick for an action the row does not offer is ignored', async () => {
 test('runPrChase sends once, shows per-row results, clears the ticks, and re-scans', async () => {
   const posts = []
   const { T } = loadClient({ fetchImpl: async (u, o) => {
-    if (o?.method === 'POST' && /pr-chase\/act/.test(u)) { posts.push(JSON.parse(o.body)); return okJson({ ok: true, results: [{ prId: 1, kind: 'merge', result: 'merged', detail: 'abc1234' }] }) }
+    if (o?.method === 'POST' && /pr-chase\/start/.test(u)) { posts.push(JSON.parse(o.body)); return okJson(jobOf([{ prId: 1, kind: 'merge', result: 'merged', detail: 'abc1234' }])) }
     return okJson({ ok: true, scannedAt: 1, rows: [row(1, [{ kind: 'merge' }])] })
   } })
   await T.loadPrChase(); await tick(); T.tickPrChase(1, 'merge', true)
@@ -64,13 +65,13 @@ test('runPrChase sends once, shows per-row results, clears the ticks, and re-sca
 })
 test('a second Confirm while one runs sends nothing', async () => {
   let n = 0; let release; const gate = new Promise((r) => { release = r })
-  const { T } = loadClient({ fetchImpl: async (u, o) => { if (/pr-chase\/act/.test(u)) { n++; await gate; return okJson({ ok: true, results: [] }) } return okJson({ ok: true, scannedAt: 1, rows: [row(1, [{ kind: 'merge' }])] }) } })
+  const { T } = loadClient({ fetchImpl: async (u, o) => { if (/pr-chase\/start/.test(u)) { n++; await gate; return okJson(jobOf([])) } return okJson({ ok: true, scannedAt: 1, rows: [row(1, [{ kind: 'merge' }])] }) } })
   await T.loadPrChase(); await tick(); T.tickPrChase(1, 'merge', true)
   const a = T.runPrChase(); const b = T.runPrChase(); release(); await Promise.all([a, b]); assert.equal(n, 1)
 })
 test('Confirm with nothing ticked sends nothing', async () => {
   let n = 0
-  const { T } = loadClient({ fetchImpl: async (u) => { if (/pr-chase\/act/.test(u)) n++; return okJson({ ok: true, scannedAt: 1, rows: [row(1)] }) } })
+  const { T } = loadClient({ fetchImpl: async (u) => { if (/pr-chase\/start/.test(u)) n++; return okJson({ ok: true, scannedAt: 1, rows: [row(1)] }) } })
   await T.loadPrChase(); await tick(); await T.runPrChase(); assert.equal(n, 0)
 })
 
@@ -79,7 +80,7 @@ test('Confirm with nothing ticked sends nothing', async () => {
 test('a result is shown on the right row when the server returns fewer results than actions (duplicates are skipped server-side)', async () => {
   const rows = [row(1, [{ kind: 'merge' }]), row(2, [{ kind: 'dm', reviewer: 'a@b.com' }]), row(3, [{ kind: 'address' }])]
   const { T } = loadClient({ react: { createElement: el }, fetchImpl: async (u) => {
-    if (/pr-chase\/act/.test(u)) return okJson({ ok: true, results: [{ prId: 3, kind: 'address', result: 'prompted' }] })
+    if (/pr-chase\/start/.test(u)) return okJson(jobOf([{ prId: 3, kind: 'address', result: 'prompted' }]))
     return okJson({ ok: true, scannedAt: 1, rows })
   } })
   T.set({ todoForm: { open: true, text: '', workspaceId: '', sparc: false, busy: false, error: undefined, mode: 'chase' } })
@@ -87,13 +88,13 @@ test('a result is shown on the right row when the server returns fewer results t
   T.tickPrChase(1, 'merge', true); T.tickPrChase(2, 'dm', true, 'a@b.com'); T.tickPrChase(3, 'address', true)
   await T.runPrChase(); await tick()
   assert.deepEqual(Object.keys(plain(T.state.prChase.results)), ['3|address|'])
-  const lines = findAll(T.PrChaseDialog(), (n) => n.props?.className === 'rq-chase-result').map((n) => textOf(n))
+  const lines = findAll(T.PrChaseDialog(), (n) => n.props?.['data-rq'] === 'chase-status').map((n) => textOf(n))
   assert.equal(lines.length, 1)
   assert.match(lines[0], /Prompt sent to the PR session/)
 })
 test('a dm result is keyed by its reviewer', async () => {
   const { T } = loadClient({ fetchImpl: async (u) => {
-    if (/pr-chase\/act/.test(u)) return okJson({ ok: true, results: [{ prId: 2, kind: 'dm', reviewer: 'a@b.com', result: 'done' }, { prId: 2, kind: 'dm', reviewer: 'c@d.com', result: 'already-pinged' }] })
+    if (/pr-chase\/start/.test(u)) return okJson(jobOf([{ prId: 2, kind: 'dm', reviewer: 'a@b.com', result: 'done' }, { prId: 2, kind: 'dm', reviewer: 'c@d.com', result: 'already-pinged' }]))
     return okJson({ ok: true, scannedAt: 1, rows: [row(2, [{ kind: 'dm', reviewer: 'a@b.com' }, { kind: 'dm', reviewer: 'c@d.com' }])] })
   } })
   await T.loadPrChase(); await tick(); T.tickPrChase(2, 'dm', true, 'a@b.com'); T.tickPrChase(2, 'dm', true, 'c@d.com')
@@ -103,7 +104,7 @@ test('a dm result is keyed by its reviewer', async () => {
 })
 test('after runPrChase fails with busy the ticks are kept and the error text is shown', async () => {
   const { T } = loadClient({ react: { createElement: el }, fetchImpl: async (u) => {
-    if (/pr-chase\/act/.test(u)) return okJson({ ok: false, error: 'busy' }, 409)
+    if (/pr-chase\/start/.test(u)) return okJson({ ok: false, error: 'busy' }, 409)
     return okJson({ ok: true, scannedAt: 1, rows: [row(1, [{ kind: 'merge' }])] })
   } })
   await T.loadPrChase(); await tick(); T.tickPrChase(1, 'merge', true)
@@ -148,7 +149,7 @@ test('summary words: plural forms and the prompt phrase', async () => {
 function render(rows, { scannedAt = Date.now() } = {}) {
   const c = loadClient({
     react: { createElement: el, useEffect() {}, useState: () => [0, () => {}] },
-    fetchImpl: async (u) => (/pr-chase\/act/.test(u) ? okJson({ ok: true, results: [] }) : okJson({ ok: true, scannedAt, rows })),
+    fetchImpl: async (u) => (/pr-chase\/start/.test(u) ? okJson(jobOf([])) : okJson({ ok: true, scannedAt, rows })),
   })
   c.T.set({ todoForm: { open: true, text: '', workspaceId: '', sparc: false, busy: false, error: undefined, mode: 'chase' } })
   return c
@@ -252,7 +253,7 @@ test('render: the scan stamp and the error line show', async () => {
 test('render: a merged PR whose row is gone after the re-scan stays visible in a Results list with its result and detail', async () => {
   let scans = 0
   const c = loadClient({ react: { createElement: el, useEffect() {}, useState: () => [0, () => {}] }, fetchImpl: async (u) => {
-    if (/pr-chase\/act/.test(u)) return okJson({ ok: true, results: [{ prId: 41, kind: 'merge', result: 'merged', detail: 'abc1234def56' }] })
+    if (/pr-chase\/start/.test(u)) return okJson(jobOf([{ prId: 41, kind: 'merge', result: 'merged', detail: 'abc1234def56' }]))
     scans++
     return okJson({ ok: true, scannedAt: 1, rows: scans === 1 ? [row(41, [{ kind: 'merge', label: 'Merge now' }])] : [] })
   } })
@@ -296,8 +297,8 @@ test('render: Confirm and every action checkbox are disabled while a scan or an 
   assert.deepEqual(state(), { confirm: true, boxes: [true] })
 })
 test('a manual scan clears the old results and ticks; the re-scan after an action keeps the results', async () => {
-  const { T } = loadClient({ react: { createElement: el, useEffect() {}, useState: () => [0, () => {}] }, fetchImpl: async (u) => (/pr-chase\/act/.test(u)
-    ? okJson({ ok: true, results: [{ prId: 1, kind: 'merge', result: 'merged', detail: 'abc' }] })
+  const { T } = loadClient({ react: { createElement: el, useEffect() {}, useState: () => [0, () => {}] }, fetchImpl: async (u) => (/pr-chase\/start/.test(u)
+    ? okJson(jobOf([{ prId: 1, kind: 'merge', result: 'merged', detail: 'abc' }]))
     : okJson({ ok: true, scannedAt: 1, rows: [row(1, [{ kind: 'merge' }])] })) })
   T.set({ todoForm: { open: true, text: '', workspaceId: '', sparc: false, busy: false, error: undefined, mode: 'chase' } })
   await T.loadPrChase(); await tick(); T.tickPrChase(1, 'merge', true)
@@ -317,18 +318,18 @@ test('a failed manual scan keeps the old results', async () => {
 })
 test('runPrChase does nothing while a scan is in flight, so the post-action re-scan can never be skipped', async () => {
   let posts = 0
-  const { T } = loadClient({ fetchImpl: async (u) => { if (/pr-chase\/act/.test(u)) posts++; return okJson({ ok: true, scannedAt: 1, rows: [row(1, [{ kind: 'merge' }])] }) } })
+  const { T } = loadClient({ fetchImpl: async (u) => { if (/pr-chase\/start/.test(u)) posts++; return okJson({ ok: true, scannedAt: 1, rows: [row(1, [{ kind: 'merge' }])] }) } })
   await T.loadPrChase(); await tick(); T.tickPrChase(1, 'merge', true)
   T.set({ prChase: { ...T.state.prChase, scanning: true } })
   await T.runPrChase(); assert.equal(posts, 0)
 })
 test('a dropped connection on the action says it may still be running; a non-ok answer keeps "The action failed."', async () => {
   const rows = [row(1, [{ kind: 'merge' }])]
-  const down = loadClient({ fetchImpl: async (u) => { if (/pr-chase\/act/.test(u)) throw new Error('down'); return okJson({ ok: true, scannedAt: 1, rows }) } })
+  const down = loadClient({ fetchImpl: async (u) => { if (/pr-chase\/start/.test(u)) throw new Error('down'); return okJson({ ok: true, scannedAt: 1, rows }) } })
   await down.T.loadPrChase(); await tick(); down.T.tickPrChase(1, 'merge', true); await down.T.runPrChase()
   assert.equal(down.T.state.prChase.error, 'The connection dropped; the action may still be running. Scan again.')
   assert.equal(down.T.state.prChase.running, false); assert.deepEqual(plain(down.T.state.prChase.ticks), { '1|merge|': true })
-  const bad = loadClient({ fetchImpl: async (u) => { if (/pr-chase\/act/.test(u)) return okJson({ ok: false, error: 'weird' }, 500); return okJson({ ok: true, scannedAt: 1, rows }) } })
+  const bad = loadClient({ fetchImpl: async (u) => { if (/pr-chase\/start/.test(u)) return okJson({ ok: false, error: 'weird' }, 500); return okJson({ ok: true, scannedAt: 1, rows }) } })
   await bad.T.loadPrChase(); await tick(); bad.T.tickPrChase(1, 'merge', true); await bad.T.runPrChase()
   assert.equal(bad.T.state.prChase.error, 'The action failed.')
 })

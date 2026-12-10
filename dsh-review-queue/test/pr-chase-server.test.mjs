@@ -8,6 +8,8 @@ let server, base, answer, got
 const fake = {
   prChaseScan: async () => answer ?? { ok: true, scannedAt: 1, rows: [] },
   prChaseAct: async (a) => { got = a; return answer ?? { ok: true, results: [] } },
+  prChaseStart: async (a) => { got = a; return answer ?? { ok: true, job: { id: 1, state: 'running', message: 'Starting…', steps: [] } } },
+  prChaseProgress: async () => answer ?? { ok: true, job: undefined },
 }
 const start = async (queue) => {
   const serve = createRouter({ queue })
@@ -66,4 +68,20 @@ test('without the feature (no queue methods) both routes answer 409 unavailable'
     const res = await post(path, body, b.url)
     assert.equal(res.status, 409); assert.deepEqual(await res.json(), { ok: false, error: 'unavailable' })
   }
+})
+test('POST /v1/pr-chase/start passes only { prId, kind, reviewer? } per action; no array is 400; /progress answers the job', async () => {
+  answer = undefined; got = undefined
+  const res = await post('/v1/pr-chase/start', { actions: [{ prId: 5, kind: 'dm', reviewer: 'a@b.com', extra: 'x' }], text: 'x' })
+  assert.equal(res.status, 200); assert.equal((await res.json()).job.id, 1)
+  assert.deepEqual(got, [{ prId: 5, kind: 'dm', reviewer: 'a@b.com' }])
+  got = undefined
+  assert.equal((await post('/v1/pr-chase/start', { actions: 'x' })).status, 400); assert.equal(got, undefined)
+  const prog = await post('/v1/pr-chase/progress', {})
+  assert.equal(prog.status, 200); assert.equal((await prog.json()).ok, true)
+})
+test('start and progress answer unavailable when the queue has no PR chase', async () => {
+  const b = await start({})
+  try {
+    for (const path of ['/v1/pr-chase/start', '/v1/pr-chase/progress']) { const r = await post(path, { actions: [] }, b.url); assert.equal(r.status, 409); assert.equal((await r.json()).error, 'unavailable') }
+  } finally { await stop(b.s) }
 })
