@@ -193,7 +193,7 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
   const WORDS = { dm: 'sending the DM', merge: 'merging', address: 'prompting the session', 'new-session': 'starting a session' }
   const LABELS = { dm: 'DM', merge: 'merge', address: 'prompt', 'new-session': 'new session' }
   const MAX_EVENTS = 60
-  const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 160)
+  const oneLine = (s) => String(s ?? '').replace(/[^\s@]*@[^\s@]*/g, '…').replace(/\s+/g, ' ').trim().slice(0, 160) // any token with an @ is cut out: no address reaches the log or the live message, whatever the source text
   /** Appends a line to the job's log (oldest dropped past MAX_EVENTS). */
   function addEvent(j, text) { j.events.push({ at: now(), text: oneLine(text) }); while (j.events.length > MAX_EVENTS) j.events.shift() }
   /** What the step is doing now: a DM names the reviewer's first name when it is a plain name (never the address). */
@@ -234,7 +234,7 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
       const { windowKey, ...out } = raw
       if (row && fits && TAKEN.has(out.result)) markTaken(row, a, windowKey)
       say(a.kind, a.prId, out.result)
-      if (step) { Object.assign(step, out, { status: 'done', endedAt: now() }); addEvent(j, 'PR ' + a.prId + ' ' + LABELS[a.kind] + ': ' + out.result + (out.detail && a.kind !== 'dm' ? ' ' + out.detail : '')) }
+      if (step) { Object.assign(step, out, { status: 'done', endedAt: now() }); addEvent(j, 'PR ' + a.prId + ' ' + LABELS[a.kind] + ': ' + out.result + (out.detail && a.kind !== 'dm' ? ' ' + out.detail : '')); j.message = 'PR ' + a.prId + ' ' + LABELS[a.kind] + ': ' + out.result }
       results.push({ prId: a.prId, kind: a.kind, ...(a.kind === 'dm' ? { reviewer: a.reviewer } : {}), ...out })
     }
     return { ok: true, results }
@@ -249,7 +249,7 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
 
   let job
   let jobSeq = 0
-  const snapshot = (j) => (j ? { id: j.id, state: j.state, message: j.message, startedAt: j.startedAt, now: now(), events: j.events.map((e) => ({ ...e })), ...(j.error ? { error: j.error } : {}), steps: j.steps.map((s) => ({ ...s })) } : undefined)
+  const snapshot = (j) => (j ? { id: j.id, state: j.state, message: oneLine(j.message), startedAt: j.startedAt, now: now(), events: j.events.map((e) => ({ ...e })), ...(j.error ? { error: j.error } : {}), steps: j.steps.map((s) => ({ ...s })) } : undefined)
   /** Starts the same run in the background and answers at once with the job: { ok, job } (the steps all pending). progress() reads it while it runs and after it ended (until the next start). */
   function start(actions) {
     const bad = validate(actions); if (bad) return bad

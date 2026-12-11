@@ -625,3 +625,28 @@ test('the job is polled at least twice a second, and the banner styles exist', (
   assert.ok(Number(source.match(/let chasePollMs = (\d+)/)[1]) <= 500)
   assert.match(source, /\.rq-chase-banner\{/); assert.match(source, /@keyframes rq-chase-spin/); assert.match(source, /prefers-reduced-motion/)
 })
+
+test('banner: a job that stopped with an error gets the error style, not the finished one; the progress bar has a name', async () => {
+  const { T } = setup([row(1, [{ kind: 'merge' }])])
+  await T.loadPrChase(); await tick()
+  T.set({ prChase: { ...T.state.prChase, running: false, job: liveJob({ state: 'done', error: 'no-pat', message: 'Stopped: no-pat' }) } })
+  const b = banners(T.PrChaseDialog())[0]
+  assert.match(b.props.className, /\berr\b/); assert.doesNotMatch(b.props.className, /\bend\b/)
+  assert.ok(findAll(b, (n) => n.props?.['data-rq'] === 'chase-bar')[0].props['aria-label'])
+  assert.match(source, /\.rq-chase-banner\.err\{/)
+})
+
+test('banner: inside the dialog the footer is the one live region; the form pane banner is the live one when the dialog is closed', async () => {
+  const { T } = setup([row(1, [{ kind: 'merge' }])])
+  await T.loadPrChase(); await tick()
+  T.set({ prChase: { ...T.state.prChase, running: true, job: liveJob() } })
+  const live = (tree) => findAll(tree, (n) => n.props?.role === 'status')
+  assert.equal(live(T.PrChaseDialog()).length, 1)
+  T.closePrChaseDialog()
+  assert.equal(live(T.PrChasePanel()).length, 1)
+})
+
+test('the connection-lost tolerance is time based (about 8 s), not a count that shrinks with a faster poll', () => {
+  assert.match(source, /const chaseMaxMisses = Math\.ceil\(8000 \/ chasePollMs\)/)
+  assert.ok(!/\+\+misses > 8\b/.test(source))
+})

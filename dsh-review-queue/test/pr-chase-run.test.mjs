@@ -597,3 +597,13 @@ test('job status: the event log is capped so a long job cannot grow it without b
   assert.ok(job.events.length <= 60 && job.events.length >= 30, String(job.events.length))
   assert.equal(job.events.at(-1).text, 'Done')
 })
+
+test('job status: an address inside any detail (merge error, workspace title, odd reviewer name) never reaches the log or the live message', async () => {
+  const s = setup({ rows: [base(1), base(2, { reviewers: [rev('x@evil.com', 0)] })], complete: { 1: { id: 1, status: 'active', mergeCommit: '', mergeStatus: 'conflicts', error: 'rejected', detail: 'user bob@corp.com has no rights' } } })
+  s.p.start([{ prId: 1, kind: 'merge' }, { prId: 2, kind: 'dm', reviewer: 'x@evil.com' }]); const job = await waitDone(s)
+  assert.match(job.events.map((e) => e.text).join(' | '), /PR 1 merge: merge-rejected/)
+  assert.ok(!/@/.test(JSON.stringify(job.events) + job.message), JSON.stringify(job.events))
+  const w = setup({ rows: [base(5, { mergeStatus: 'conflicts' })], workspaces: [{ id: 'w1', title: 'me@x.com', path: 'D:\\CTnP-QA' }], todoStateOf: () => ({ state: 'started' }) })
+  w.p.start([{ prId: 5, kind: 'new-session' }]); const wj = await waitDone(w)
+  assert.ok(!/@/.test(JSON.stringify(wj.events)), JSON.stringify(wj.events))
+})
