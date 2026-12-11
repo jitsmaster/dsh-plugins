@@ -167,7 +167,7 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
   }
 
   /** No session for the PR: starts one. The workspace is the one named like the repo, so the task starts at once (and we wait here until it has really started or failed); otherwise a card waits for the user to pick the workspace. */
-  async function newSession(row, step) {
+  async function newSession(row, step, j) {
     if (!BRANCH.test(String(row.sourceBranch))) return { result: 'changed', detail: 'unusable branch name' }
     const ws = workspaceFor(row.repo)
     let res; try { res = await addTodo(promptText(row, { fresh: true }), ws ? { workspaceId: ws.id } : {}) } catch { return { result: 'failed' } }
@@ -175,7 +175,10 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
     if (!ws) return { result: 'session-queued', detail: 'no workspace is named ' + safeName(row.repo) + ', pick one on the card', todoId: res.id }
     if (typeof todoStateOf !== 'function') return { result: 'session-started', detail: ws.title }
     if (step) { step.result = 'starting'; step.detail = ws.title }
+    const waitText = 'PR ' + row.id + ': waiting for the session to start in ' + safeName(ws.title)
+    if (j) addEvent(j, waitText)
     for (let i = 0; i < Math.ceil(startWaitMs / pollMs); i++) {
+      if (j) j.message = waitText + ' (' + Math.max(0, Math.round((now() - (step?.startedAt ?? now())) / 1000)) + ' s)'
       let st; try { st = todoStateOf(res.id) } catch { st = undefined }
       if (!st || st.state === 'started') return { result: 'session-started', detail: ws.title }
       if (st.state === 'failed') return { result: 'failed', detail: String(st.error ?? 'the session did not start').slice(0, 120) }
@@ -188,6 +191,17 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
   const dupKey = (a) => markKey(a.prId, a.kind, a.reviewer)
   const uniqueOf = (actions) => { const seen = new Set(); return actions.filter((a) => { const k = dupKey(a); if (seen.has(k)) return false; seen.add(k); return true }) } // a repeat of the same action is skipped silently
   const WORDS = { dm: 'sending the DM', merge: 'merging', address: 'prompting the session', 'new-session': 'starting a session' }
+  const LABELS = { dm: 'DM', merge: 'merge', address: 'prompt', 'new-session': 'new session' }
+  const MAX_EVENTS = 60
+  const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 160)
+  /** Appends a line to the job's log (oldest dropped past MAX_EVENTS). */
+  function addEvent(j, text) { j.events.push({ at: now(), text: oneLine(text) }); while (j.events.length > MAX_EVENTS) j.events.shift() }
+  /** What the step is doing now: a DM names the reviewer's first name when it is a plain name (never the address). */
+  const doingText = (a, row) => {
+    let who = ''
+    if (a.kind === 'dm') { const tok = safeName(row?.reviewers?.find((x) => x.email === a.reviewer)?.name ?? '').split(' ')[0]; who = ' to ' + (GREETING_NAME.test(tok) ? tok : 'the reviewer') }
+    return 'PR ' + a.prId + ': ' + WORDS[a.kind] + who
+  }
   const validate = (actions) => {
     if (!Array.isArray(actions) || !actions.length) return { ok: false, error: 'bad-input' }
     if (actions.length > MAX_ACTIONS) return { ok: false, error: 'too-many' }
@@ -200,27 +214,27 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
 
   /** The re-validated run. With a job (start()), each step reports pending -> running -> done and the job carries a one-line message, so the dialog can show what is going on. */
   async function execute(actions, j) {
-    if (j) j.message = 'Re-scanning your PRs before acting…'
+    if (j) { j.message = 'Re-scanning your PRs before acting…'; addEvent(j, 'Re-scanning your PRs before acting') }
     const fresh = await scan()
     if (!fresh.ok) return fresh
     const byId = new Map(fresh.rows.map((r) => [r.id, r]))
     const results = []
     for (const [n, a] of uniqueOf(actions).entries()) {
-      const step = j?.steps[n]
-      if (step) { step.status = 'running'; j.message = 'PR ' + a.prId + ': ' + WORDS[a.kind] + ' (' + (n + 1) + ' of ' + j.steps.length + ')…' }
       const row = byId.get(a.prId)
+      const step = j?.steps[n]
+      if (step) { step.status = 'running'; step.startedAt = now(); const doing = doingText(a, row) + ' (' + (n + 1) + ' of ' + j.steps.length + ')'; j.message = doing + '…'; addEvent(j, doing) }
       const fits = row?.actions.find((x) => x.kind === a.kind && (a.kind !== 'dm' || x.reviewer === a.reviewer))
       let raw
       if (!row || !fits) raw = { result: 'changed', detail: row ? row.status : 'no longer an active PR of yours' }
       else if (fits.actioned) raw = { result: 'already-actioned' }
       else if (a.kind === 'dm') raw = await sendDm(row, a.reviewer)
       else if (a.kind === 'merge') raw = await merge(row)
-      else if (a.kind === 'new-session') raw = await newSession(row, step)
+      else if (a.kind === 'new-session') raw = await newSession(row, step, j)
       else raw = await address(row)
       const { windowKey, ...out } = raw
       if (row && fits && TAKEN.has(out.result)) markTaken(row, a, windowKey)
       say(a.kind, a.prId, out.result)
-      if (step) { Object.assign(step, out, { status: 'done' }) }
+      if (step) { Object.assign(step, out, { status: 'done', endedAt: now() }); addEvent(j, 'PR ' + a.prId + ' ' + LABELS[a.kind] + ': ' + out.result + (out.detail && a.kind !== 'dm' ? ' ' + out.detail : '')) }
       results.push({ prId: a.prId, kind: a.kind, ...(a.kind === 'dm' ? { reviewer: a.reviewer } : {}), ...out })
     }
     return { ok: true, results }
@@ -235,15 +249,15 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
 
   let job
   let jobSeq = 0
-  const snapshot = (j) => (j ? { id: j.id, state: j.state, message: j.message, ...(j.error ? { error: j.error } : {}), steps: j.steps.map((s) => ({ ...s })) } : undefined)
+  const snapshot = (j) => (j ? { id: j.id, state: j.state, message: j.message, startedAt: j.startedAt, now: now(), events: j.events.map((e) => ({ ...e })), ...(j.error ? { error: j.error } : {}), steps: j.steps.map((s) => ({ ...s })) } : undefined)
   /** Starts the same run in the background and answers at once with the job: { ok, job } (the steps all pending). progress() reads it while it runs and after it ended (until the next start). */
   function start(actions) {
     const bad = validate(actions); if (bad) return bad
     if (acting) return { ok: false, error: 'busy' }
     acting = true
-    const j = { id: ++jobSeq, state: 'running', message: 'Starting…', steps: uniqueOf(actions).map((a) => ({ prId: a.prId, kind: a.kind, ...(a.kind === 'dm' ? { reviewer: a.reviewer } : {}), status: 'pending' })) }
+    const j = { id: ++jobSeq, state: 'running', message: 'Starting…', startedAt: now(), events: [], steps: uniqueOf(actions).map((a) => ({ prId: a.prId, kind: a.kind, ...(a.kind === 'dm' ? { reviewer: a.reviewer } : {}), status: 'pending' })) }
     job = j
-    execute(actions, j).then((r) => { if (!r.ok) j.error = r.error }, () => { j.error = 'failed' }).finally(() => { j.state = 'done'; j.message = j.error ? 'Stopped: ' + j.error : 'Done'; acting = false })
+    execute(actions, j).then((r) => { if (!r.ok) j.error = r.error }, () => { j.error = 'failed' }).finally(() => { j.state = 'done'; j.message = j.error ? 'Stopped: ' + j.error : 'Done'; addEvent(j, j.message); acting = false })
     return { ok: true, job: snapshot(j) }
   }
   const progress = () => ({ ok: true, job: snapshot(job) })

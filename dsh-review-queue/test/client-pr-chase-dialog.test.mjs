@@ -563,3 +563,65 @@ test('the actioned flag arrives with each rescan, so it survives "Scan again" an
   await T.loadPrChase(); await tick()
   assert.equal(findAll(T.PrChaseDialog(), (n) => n.type === 'input' && n.props.type === 'checkbox')[0].props.disabled, false)
 })
+
+// ---- prominent job status: a banner with the live message, progress, elapsed time and the event log; polled often ----
+const liveJob = (over = {}) => ({ id: 1, state: 'running', message: 'PR 2: merging (2 of 3)…', startedAt: 1_000_000, now: 1_012_000, events: [{ at: 1_000_000, text: 'Re-scanning your PRs before acting' }, { at: 1_003_000, text: 'PR 1: sending the DM to Laska (1 of 3)' }, { at: 1_008_000, text: 'PR 1 DM: done' }, { at: 1_009_000, text: 'PR 2: merging (2 of 3)' }], steps: [{ prId: 1, kind: 'merge', status: 'done', result: 'merged' }, { prId: 2, kind: 'merge', status: 'running' }, { prId: 3, kind: 'merge', status: 'pending' }], ...over })
+const banners = (tree) => findAll(tree, (n) => n.props?.['data-rq'] === 'chase-banner')
+
+test('banner: while a job runs the dialog shows a banner outside the scrolling body with message, progress, elapsed time and the log', async () => {
+  const { T } = setup([row(1, [{ kind: 'merge' }])])
+  await T.loadPrChase(); await tick()
+  T.set({ prChase: { ...T.state.prChase, running: true, job: liveJob() } })
+  const tree = T.PrChaseDialog()
+  const b = banners(tree); assert.equal(b.length, 1)
+  assert.equal(banners(named(tree, 'rq-modal-b')).length, 0, 'not inside the body that scrolls away')
+  const text = textOf(b[0])
+  assert.match(text, /PR 2: merging \(2 of 3\)/); assert.match(text, /1 of 3 done/); assert.match(text, /12 s/)
+  assert.match(text, /Re-scanning your PRs before acting/); assert.match(text, /PR 1 DM: done/)
+  assert.match(text, /\+3 s/, 'event offsets from the job start')
+  assert.equal(findAll(b[0], (n) => n.props?.['data-rq'] === 'chase-bar')[0].props['aria-valuenow'], 33)
+  assert.equal(findAll(b[0], (n) => /\brq-chase-spin\b/.test(n.props?.className || '')).length, 1, 'a spinner while running')
+})
+
+test('banner: a minute and more reads as minutes; a missing or odd clock shows no time, never NaN', async () => {
+  const { T } = setup([row(1, [{ kind: 'merge' }])])
+  await T.loadPrChase(); await tick()
+  T.set({ prChase: { ...T.state.prChase, running: true, job: liveJob({ now: 1_000_000 + 65_000 }) } })
+  assert.match(textOf(banners(T.PrChaseDialog())[0]), /1 min 5 s/)
+  for (const over of [{ now: undefined }, { startedAt: 'x' }, { now: 5 }, { events: undefined }, { steps: undefined }]) {
+    T.set({ prChase: { ...T.state.prChase, running: true, job: liveJob(over) } })
+    const text = textOf(banners(T.PrChaseDialog())[0]); assert.ok(!/NaN|undefined|Invalid/.test(text), JSON.stringify(over) + ' ' + text)
+  }
+})
+
+test('banner: only the newest events are listed, ADO text stays text, and a finished job keeps its log without the spinner', async () => {
+  const { T } = setup([row(1, [{ kind: 'merge' }])])
+  await T.loadPrChase(); await tick()
+  const events = Array.from({ length: 30 }, (_, i) => ({ at: 1_000_000 + i * 1000, text: i === 29 ? '<img src=x onerror=1>' : 'event ' + i }))
+  T.set({ prChase: { ...T.state.prChase, running: false, job: liveJob({ state: 'done', message: 'Done', events }) } })
+  const b = banners(T.PrChaseDialog())[0]
+  const items = findAll(b, (n) => n.props?.['data-rq'] === 'chase-event')
+  assert.ok(items.length <= 8 && items.length >= 5, String(items.length)); assert.match(textOf(items.at(-1)), /<img src=x onerror=1>/)
+  assert.equal(findAll(b, (n) => n.type === 'img').length, 0)
+  assert.doesNotMatch(textOf(b), /event 0\b/)
+  assert.equal(findAll(b, (n) => /\brq-chase-spin\b/.test(n.props?.className || '')).length, 0)
+  assert.match(b.props.className, /\bend\b/)
+})
+
+test('banner: with the dialog closed the form pane carries it; with no job there is none; a manual scan clears the old one', async () => {
+  const { T } = setup([row(1, [{ kind: 'merge' }])])
+  await T.loadPrChase(); await tick()
+  assert.equal(banners(T.PrChaseDialog()).length, 0)
+  T.set({ prChase: { ...T.state.prChase, running: true, job: liveJob() } })
+  assert.equal(banners(T.PrChasePanel()).length, 0, 'the open dialog already has it')
+  T.closePrChaseDialog()
+  assert.equal(banners(T.PrChasePanel()).length, 1)
+  T.set({ prChase: { ...T.state.prChase, running: false, job: liveJob({ state: 'done', message: 'Done' }) } })
+  await T.loadPrChase(); await tick()
+  assert.equal(T.state.prChase.job, undefined, 'a manual scan drops the finished job')
+})
+
+test('the job is polled at least twice a second, and the banner styles exist', () => {
+  assert.ok(Number(source.match(/let chasePollMs = (\d+)/)[1]) <= 500)
+  assert.match(source, /\.rq-chase-banner\{/); assert.match(source, /@keyframes rq-chase-spin/); assert.match(source, /prefers-reduced-motion/)
+})

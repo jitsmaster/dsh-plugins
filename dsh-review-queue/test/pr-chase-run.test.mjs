@@ -551,3 +551,49 @@ test('actioned: a background job (start) marks a taken action, and a later job s
   assert.equal(job.steps[0].result, 'already-actioned')
   assert.equal(s.calls.filter((c) => c.script === 'dm.ps1').length, 1)
 })
+
+// ---- detailed job status: start time, step time range, a log of what happened, live waiting lines ----
+const waitDone = async (s) => { for (let i = 0; i < 300 && s.p.progress().job.state !== 'done'; i++) await new Promise((r) => setImmediate(r)); return s.p.progress().job }
+
+test('job status: the job has startedAt and the server clock, each step a time range, and an ordered event log', async () => {
+  const s = setup({ rows: [dmRow(), base(2)] })
+  const first = s.p.start([dmAct, { prId: 2, kind: 'merge' }])
+  assert.equal(first.job.startedAt, 1_000_000); assert.equal(first.job.now, 1_000_000); assert.ok(Array.isArray(first.job.events))
+  const job = await waitDone(s)
+  assert.ok(job.steps.every((x) => x.startedAt === 1_000_000 && x.endedAt === 1_000_000), JSON.stringify(job.steps))
+  const texts = job.events.map((e) => e.text)
+  assert.match(texts[0], /Re-scanning your PRs/)
+  const at = (re) => texts.findIndex((x) => re.test(x))
+  assert.ok(at(/PR 1: sending the DM to Laska \(1 of 2\)/) > 0, texts.join(' | '))
+  assert.ok(at(/PR 1 DM: done/) > at(/PR 1: sending the DM/))
+  assert.ok(at(/PR 2: merging.*\(2 of 2\)/) > at(/PR 1 DM: done/))
+  assert.ok(at(/PR 2 merge: merged abc1234/) > at(/PR 2: merging/), texts.join(' | '))
+  assert.equal(texts.at(-1), 'Done')
+  assert.ok(job.events.every((e) => e.at === 1_000_000))
+})
+
+test('job status: events never carry an email address, and a hostile reviewer name is cleaned', async () => {
+  const s = setup({ rows: [base(1, { reviewers: [rev('Laska Fitzhugh', 0)] })] })
+  s.p.start([dmAct]); const job = await waitDone(s)
+  assert.ok(job.events.length > 1)
+  assert.ok(!JSON.stringify(job.events).includes('@') && !JSON.stringify(job.message).includes('@'), 'no address in the log or the live message')
+})
+
+test('job status: a new session that is starting reports a waiting line with the seconds waited on every poll', async () => {
+  let t = 1_000_000; let n = 0; let s; const seen = []
+  s = setup({ rows: [base(5, { mergeStatus: 'conflicts' })], workspaces: [{ id: 'w1', title: 'CTnP-QA', path: 'D:\\x' }], now: () => t, todoStateOf: () => { t += 2000; seen.push(s.p.progress().job.message); return { state: ++n < 3 ? 'starting' : 'started' } } })
+  s.p.start([{ prId: 5, kind: 'new-session' }]); const job = await waitDone(s)
+  assert.match(seen[0], /PR 5: waiting for the session to start in CTnP-QA \(0 s\)/); assert.match(seen[2], /\(4 s\)/)
+  assert.equal(job.steps[0].result, 'session-started')
+  assert.equal(job.events.filter((e) => /waiting for the session/.test(e.text)).length, 1, 'one event line, the seconds live in the message only')
+  assert.equal(job.steps[0].endedAt - job.steps[0].startedAt, 6000)
+})
+
+test('job status: the event log is capped so a long job cannot grow it without bound', async () => {
+  const rows = Array.from({ length: 30 }, (_, i) => base(i + 1, { reviewers: [rev('Laska Fitzhugh', 0)] }))
+  const s = setup({ rows })
+  s.p.start(rows.map((r) => ({ prId: r.id, kind: 'dm', reviewer: LASKA })))
+  const job = await waitDone(s)
+  assert.ok(job.events.length <= 60 && job.events.length >= 30, String(job.events.length))
+  assert.equal(job.events.at(-1).text, 'Done')
+})

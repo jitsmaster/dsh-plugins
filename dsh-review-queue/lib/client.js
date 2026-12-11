@@ -1535,13 +1535,13 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				if (res.ok && j && j.ok) {
 					// The dialog belongs to the open PR chase form: a scan that returns after the form was closed or left for another tab only stores its rows.
 					const formShown = !!state.todoForm.open && isChaseForm(state.todoForm);
-					set({ prChase: { ...state.prChase, scanning: false, rows: j.rows, scannedAt: j.scannedAt, ticks: {}, results: keepResults ? state.prChase.results : {}, dialog: formShown && (keepResults || (wasOpen && !state.prChase.dialog) ? !!state.prChase.dialog : (Array.isArray(j.rows) && j.rows.length > 0)) } });
+					set({ prChase: { ...state.prChase, scanning: false, rows: j.rows, scannedAt: j.scannedAt, ticks: {}, results: keepResults ? state.prChase.results : {}, job: keepResults ? state.prChase.job : undefined, dialog: formShown && (keepResults || (wasOpen && !state.prChase.dialog) ? !!state.prChase.dialog : (Array.isArray(j.rows) && j.rows.length > 0)) } });
 				}
 				else set({ prChase: { ...state.prChase, scanning: false, error: res.status === 404 ? OLD_SERVER : (CHASE_ERRORS[j && j.error] || "The scan failed. Try again.") } });
 			} catch (_e) { set({ prChase: { ...state.prChase, scanning: false, error: "The scan failed. Try again." } }); }
 		}
 		/** Confirm: starts the ticked actions as one background job on the server and follows it (POST start, then GET-like POST progress every second): the dialog shows what the job is doing right now, may be closed meanwhile, and each ticked item turns from its checkbox into its own status. When the job ends the listing is scanned again (keeping the statuses). A failure to start keeps the ticks. Does nothing while a scan or a job runs. */
-		let chasePollMs = 1000;
+		let chasePollMs = 400;
 		const chaseSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 		const chasePost = async (path, body) => { const res = await fetch(API + path, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) }); const j = await res.json().catch(() => ({})); return { res, j }; };
 		/** Files the finished steps of a job under their keys and stores the job (the dialog reads both). */
@@ -2021,7 +2021,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			+ ".rq-tab[aria-selected=true]{color:var(--rq-fg);border-bottom-color:var(--rq-accent)!important}.rq-tab:focus-visible,.rq-segb:focus-visible,.rq-row-i:focus-visible,.rq-iconx:focus-visible{outline:2px solid var(--rq-accent);outline-offset:-2px}"
 			+ ".rq-tabs.sub{background:none;gap:0}.rq-tabs.sub .rq-tab{padding:8px 12px;font-weight:500;font-size:12.5px}.rq-tabs.sub .rq-tab[aria-selected=true]{color:var(--rq-accent)}"
 			+ ".rq-todoform .rq-tabs{padding:0;background:none}.rq-todoform .rq-tabs .rq-tab{padding:6px 12px}"
-			+ ".rq-chase{display:flex;flex-direction:column;gap:8px;min-width:0}.rq-chase-table{width:100%;border-collapse:collapse;font-size:12px}.rq-chase-table th,.rq-chase-table td{text-align:left;vertical-align:top;padding:5px 8px;border:1px solid var(--rq-border);overflow-wrap:anywhere}.rq-chase-table th{background:var(--rq-layer);color:var(--rq-mute);font-weight:600}.rq-chase-act{display:block}.rq-chase-result{color:var(--rq-mute);margin-top:3px}.rq-chase-results{overflow-wrap:anywhere}.rq-chase-orphan{margin-top:3px}.rq-chase-found{font-weight:600}.rq-chase-summary{color:var(--rq-mute);font-size:12px}"
+			+ ".rq-chase{display:flex;flex-direction:column;gap:8px;min-width:0}.rq-chase-table{width:100%;border-collapse:collapse;font-size:12px}.rq-chase-table th,.rq-chase-table td{text-align:left;vertical-align:top;padding:5px 8px;border:1px solid var(--rq-border);overflow-wrap:anywhere}.rq-chase-table th{background:var(--rq-layer);color:var(--rq-mute);font-weight:600}.rq-chase-act{display:block}.rq-chase-result{color:var(--rq-mute);margin-top:3px}.rq-chase-results{overflow-wrap:anywhere}.rq-chase-orphan{margin-top:3px}.rq-chase-found{font-weight:600}.rq-chase-summary{color:var(--rq-mute);font-size:12px}.rq-chase-banner{flex:none;display:flex;flex-direction:column;gap:6px;padding:10px 16px;border-top:2px solid var(--rq-accent);border-bottom:1px solid var(--rq-border);background:color-mix(in srgb,var(--rq-accent) 14%,var(--rq-base))}.rq-chase-banner.end{border-top-color:var(--rq-ok);background:color-mix(in srgb,var(--rq-ok) 10%,var(--rq-base))}.rq-chase-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.rq-chase-msg{font-weight:600;font-size:14px;min-width:0;overflow-wrap:anywhere}.rq-chase-meta{margin-left:auto;color:var(--rq-mute);font-size:12px;font-variant-numeric:tabular-nums}.rq-chase-spin{flex:none;width:14px;height:14px;border:2px solid var(--rq-border);border-top-color:var(--rq-accent);border-radius:50%;animation:rq-chase-spin .8s linear infinite}@keyframes rq-chase-spin{to{transform:rotate(360deg)}}.rq-chase-barwrap{height:6px;border-radius:3px;background:var(--rq-layer2);overflow:hidden}.rq-chase-bar{height:100%;background:var(--rq-accent);transition:width .3s}.rq-chase-log{display:flex;flex-direction:column;gap:1px;font-size:12px;color:var(--rq-mute);font-family:ui-monospace,Consolas,monospace;max-height:9.5em;overflow:auto}.rq-chase-event:last-child{color:var(--rq-fg)}@media (prefers-reduced-motion:reduce){.rq-chase-spin{animation:none}}"
 			+ ".rq-n{min-width:18px;padding:0 6px;border-radius:9px;background:var(--rq-layer2);color:var(--rq-mute);font-size:11px;line-height:18px;text-align:center;font-weight:600}"
 			+ ".rq-tab[aria-selected=true] .rq-n{background:var(--rq-accent);color:#fff}.rq-n.hot{background:var(--rq-accent);color:#fff}.rq-n.warn{background:var(--rq-warn);color:#fff}"
 			+ ".rq-search{flex:1;min-width:160px;max-width:320px;width:auto;margin:5px 0 5px auto;padding:4px 10px}.rq-tabs.sub select{width:auto;margin:5px 0 5px 8px;padding:4px 8px}"
@@ -2748,6 +2748,27 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 					}))) : null,
 				gone.length ? h("div", { key: "gone", className: "rq-chase-results" }, h("div", { className: "rq-sub" }, "Results"), gone.map((x) => h("div", { key: x.k, className: "rq-chase-orphan" }, "#" + x.id + " " + (CHASE_KIND[x.kind] || x.kind) + (x.reviewer ? " " + x.reviewer : "") + ": " + (CHASE_RESULT[x.r.result] || String(x.r.result || "")) + (x.r.detail ? " (" + String(x.r.detail) + ")" : "")))) : null];
 		}
+		/** "12 s" or "1 min 5 s" from milliseconds; empty for anything that is not a finite, non-negative number (no NaN on screen). */
+		const chaseSecs = (ms) => { if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return ""; const s = Math.round(ms / 1000); return s < 60 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60) + " s"; };
+		/** The job status block: spinner and the live message, steps done and elapsed time (the server's clock, so no drift), a progress bar and the newest events with their offset from the start. Shown in the dialog below the scrolling body, or in the form pane when the dialog is closed (liveAttr names the message for that case). All text is a React text child. */
+		function chaseBanner(p, liveAttr) {
+			const job = p.job; if (!job) return null;
+			const running = job.state === "running";
+			const steps = Array.isArray(job.steps) ? job.steps : [];
+			const done = steps.filter((s) => s && s.status === "done").length;
+			const pct = steps.length ? Math.round(done * 100 / steps.length) : 0;
+			const started = typeof job.startedAt === "number" ? job.startedAt : NaN;
+			const elapsed = typeof job.now === "number" ? chaseSecs(job.now - started) : "";
+			const meta = [steps.length ? done + " of " + steps.length + " done" : "", elapsed].filter(Boolean).join(" · ");
+			const events = (Array.isArray(job.events) ? job.events : []).slice(-8);
+			return h("div", { className: "rq-chase-banner" + (running ? "" : " end"), "data-rq": "chase-banner" },
+				h("div", { className: "rq-chase-head" },
+					running ? h("span", { className: "rq-chase-spin", "aria-hidden": "true" }) : null,
+					h("span", { className: "rq-chase-msg", "data-rq": liveAttr, role: "status", "aria-live": "polite" }, String(job.message == null ? "" : job.message)),
+					meta ? h("span", { className: "rq-chase-meta" }, meta) : null),
+				steps.length ? h("div", { className: "rq-chase-barwrap" }, h("div", { className: "rq-chase-bar", "data-rq": "chase-bar", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": pct, style: { width: pct + "%" } })) : null,
+				events.length ? h("div", { className: "rq-chase-log" }, events.map((e, i) => { const t = chaseSecs((e && typeof e.at === "number" ? e.at : NaN) - started); return h("div", { key: i, className: "rq-chase-event", "data-rq": "chase-event" }, (t ? "+" + t + " " : "") + String(e && e.text != null ? e.text : "")); })) : null);
+		}
 		/** The PR chase tab of the form: Scan my PRs, the scan stamp, the error, and Show listing once the dialog is closed. The listing itself lives in PrChaseDialog, so a long table never pushes the form's buttons out of sight. */
 		function PrChasePanel() {
 			const st = useStore();
@@ -2761,7 +2782,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 					h("button", { type: "button", className: "rq-btn", disabled: lock, onClick: () => loadPrChase() }, p.scanning ? "Scanning…" : p.rows ? "Scan again" : "Scan my PRs"),
 					chaseHasListing(p) && !p.dialog ? h("button", { type: "button", className: "rq-btn", "data-rq": "chase-show", onClick: showPrChaseDialog }, "Show listing") : null,
 					typeof p.scannedAt === "number" ? h("span", { className: "rq-sub" }, "Scanned " + fmtAge(now - p.scannedAt)) : null),
-				p.running && p.job && p.job.message && !p.dialog ? h("div", { className: "rq-sub", "data-rq": "chase-live-form", role: "status", "aria-live": "polite" }, p.job.message) : null,
+				p.job && !p.dialog ? chaseBanner(p, "chase-live-form") : null,
 				p.error && !p.dialog ? h("div", { className: "rq-err" }, p.error) : null,
 				counts.found ? h("div", { className: "rq-chase-found" }, counts.found + (counts.found === 1 ? " PR found" : " PRs found") + (counts.withAction ? ", " + counts.withAction + " with an action to take" : "")) : null,
 				counts.found ? h("div", { className: "rq-chase-summary" }, counts.parts.join(", ")) : null,
@@ -2783,6 +2804,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 					h(DialogFocus, { selector: "[data-rq=\"chase-dialog\"] [role=\"dialog\"]", inertRest: true, fallback: "[data-rq=\"chase-show\"]" }),
 					h("div", { className: "rq-modal-h" }, "Your pull requests" + (rows.length ? " (" + rows.length + ")" : "") + (typeof p.scannedAt === "number" ? " · scanned " + fmtAge(Date.now() - p.scannedAt) : "")),
 					h("div", { className: "rq-modal-b" }, chaseListing(p, rows, lock)),
+					p.job ? chaseBanner(p) : null,
 					h("div", { className: "rq-modal-f" },
 						h("span", { className: "rq-sub", "data-rq": "chase-live", role: "status", "aria-live": "polite" }, p.running && p.job ? p.job.message : p.scanning ? "Scanning your PRs…" : p.job && p.job.state === "done" && !prChaseSummary(st) ? p.job.message : prChaseSummary(st)),
 						h("span", { className: "rq-grow" }),
