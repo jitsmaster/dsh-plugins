@@ -2284,6 +2284,8 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const [again, setAgain] = useState(false);
 			const notNow = h("button", { key: "later", className: "rq-btn", disabled: busy, title: "Do not sign in now; this card stays out of the list until the limit comes back", onClick: () => act("/v1/paused-dismiss", { id: item.id }, item.id, { advance: true }) }, "Not now");
 			const cancel = h("button", { key: "cancel", className: "rq-btn", title: "Stop the sign-in and restore the previous login", onClick: () => act("/v1/limit-signin-cancel", {}, item.id) }, "Cancel");
+			// One click, no sign-in: for when the limit has reset (or the account was changed elsewhere) and the stopped sessions only need a prompt.
+			const resumeNow = h("button", { key: "resume", className: "rq-btn", disabled: busy || n === 0, title: "Prompt each session the limit stopped to continue where it stopped, without signing in again", onClick: () => act("/v1/limit-resume", {}, item.id) }, "Resume all (" + n + ")");
 			const note = p.note ? h("div", { className: state === "failed" ? "rq-err" : "rq-sub", "data-limit-note": item.id }, p.note) : null;
 			const signIn = async () => {
 				const e = String(email || "").trim();
@@ -2303,6 +2305,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				h("div", { className: "rq-row" },
 					h("input", { className: "rq-input", type: "email", value: email, placeholder: "Email of the account to sign in with", "aria-label": "Email of the account to sign in with", disabled: busy, onChange: (e) => setEmail(e.target.value), onKeyDown: (e) => { if (e.key === "Enter") signIn(); } }),
 					h("button", { className: "rq-btn pri", disabled: busy, title: "Sign this computer in to Claude with that account", onClick: signIn }, "Sign in"),
+					resumeNow,
 					notNow));
 			if (state === "opening" || state === "verifying") return h(React.Fragment, null, note || h("div", { className: "rq-sub" }, state === "opening" ? "Opening the sign-in page…" : "Checking the new login…"), h("div", { className: "rq-row" }, cancel));
 			if (state === "awaiting-code") return h(React.Fragment, null,
@@ -2319,7 +2322,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 					notNow));
 			if (state === "failed" && !again) return h(React.Fragment, null,
 				note || h("div", { className: "rq-err" }, "The sign-in failed."),
-				h("div", { className: "rq-row" }, h("button", { className: "rq-btn pri", disabled: busy, onClick: () => setAgain(true) }, "Try again"), notNow));
+				h("div", { className: "rq-row" }, h("button", { className: "rq-btn pri", disabled: busy, onClick: () => setAgain(true) }, "Try again"), resumeNow, notNow));
 			return emailForm;
 		}
 

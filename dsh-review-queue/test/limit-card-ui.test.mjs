@@ -30,15 +30,21 @@ function mount(item, { fetchImpl } = {}) {
   return { ...c, calls, render, buttons, button, inputs, setCalls, labels: (tree) => buttons(tree).map(textOf), expand }
 }
 
-test('limit card UI: idle and awaiting-email ask for an email with Sign in and Not now', () => {
+test('limit card UI: idle and awaiting-email ask for an email with Sign in, a one-click Resume all (N) and Not now', () => {
   for (const state of ['idle', 'awaiting-email']) {
     const m = mount(pin(state))
     const tree = m.render()
     assert.match(textOf(tree), /Claude session limit reached\. 3 sessions stopped\. Sign in with a different account\?/)
     assert.equal(m.inputs(tree).length, 1)
-    assert.deepEqual(m.labels(tree), ['Sign in', 'Not now'])
+    assert.deepEqual(m.labels(tree), ['Sign in', 'Resume all (3)', 'Not now'])
     assert.equal(m.inputs(tree)[0].props.value, '')
   }
+})
+
+test('limit card UI: Resume all (N) on the idle card posts limit-resume at once, with no email and no sign-in', async () => {
+  const m = mount(pin('idle'))
+  await m.button(m.render(), 'Resume all (3)').props.onClick()
+  assert.deepEqual(m.calls, [['/v1/limit-resume', {}]])
 })
 
 test('limit card UI: Sign in posts the typed email to limit-signin-start; Not now posts paused-dismiss', async () => {
@@ -110,12 +116,12 @@ test('limit card UI: failed shows the reason; Try again returns to the email fie
   const m = mount(pin('failed', note))
   let tree = m.render()
   assert.ok(textOf(tree).includes(note))
-  assert.deepEqual(m.labels(tree), ['Try again', 'Not now'])
+  assert.deepEqual(m.labels(tree), ['Try again', 'Resume all (3)', 'Not now'])
   assert.equal(m.inputs(tree).length, 0)
   m.button(tree, 'Try again').props.onClick()
   tree = m.render()
   assert.equal(m.inputs(tree).length, 1)
-  assert.deepEqual(m.labels(tree), ['Sign in', 'Not now'])
+  assert.deepEqual(m.labels(tree), ['Sign in', 'Resume all (3)', 'Not now'])
   await m.button(tree, 'Not now').props.onClick()
   assert.deepEqual(m.calls, [['/v1/paused-dismiss', { id: 'p1' }]])
 })
