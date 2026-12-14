@@ -252,19 +252,21 @@ test('a signal aborted after the user pressed Apply cancels before anything is w
 test('config.inject: false installs no injection, and neither does a ctx without `on`', () => {
   const events = []
   load(goodServices(), { inject: false }, { on: (e) => events.push(e) })
-  assert.deepEqual(events, [])
+  const preSteps = () => events.filter((e) => e === 'agent/pre-step').length
+  assert.equal(preSteps(), 1, 'only the idle scheduler listens when injection is off')
   load(goodServices(), {}, { on: (e) => events.push(e) })
-  assert.deepEqual(events, ['agent/pre-step'])
+  assert.equal(preSteps(), 3, 'injection adds one more agent/pre-step listener')
   assert.doesNotThrow(() => load(goodServices()), 'no `on` on the ctx: nothing to install, nothing thrown')
 })
 
 test('injectMaxChars reaches the injection', async () => {
-  let handler
+  const handlers = []
   const store = createStore(tempDir())
   const index = Array.from({ length: 50 }, (_, i) => `- [Topic ${i}](t${i}.md): something`).join('\n')
   store.writeIndex(index)
   store.writeState({ indexSha: sha256(index) })
-  apply({ commands: { register() {} }, get: () => undefined, on: (e, fn) => { handler = fn } }, { store, injectMaxChars: 80 })
+  apply({ commands: { register() {} }, get: () => undefined, on: (e, fn) => { if (e === 'agent/pre-step') handlers.push(fn) } }, { store, injectMaxChars: 80 })
+  const handler = handlers[0] // the injection is installed first, the idle scheduler after it
   const r = await handler({ agent: { id: 'top', session: { header: { id: 'top' } } } }, async () => ({ kind: 'enter', messages: [] }))
   assert.match(r.messages[0].content[0].text, /index cut: read the file for the rest/)
   assert.doesNotMatch(r.messages[0].content[0].text, /Topic 40/)
@@ -313,4 +315,73 @@ test('a topic file edited while the card was open is skipped through the full ha
   assert.match(r.text, /Skipped 1: testing\.md \(the file changed after the proposal was made\)/)
   assert.equal(readFileSync(join(dir, 'testing.md'), 'utf8'), 'Edited by the user.\n')
   assert.equal(store.readState().lastDreamAt, undefined)
+})
+
+// ---- /dream auto and the idle scheduler ----
+function loadAuto(services, config = {}) {
+  const defs = []
+  const handlers = {}
+  const timers = []
+  let clock = 1_000_000
+  const dir = tempDir()
+  const store = createStore(dir)
+  apply({ commands: { register: (d) => defs.push(d) }, on: (n, fn) => { (handlers[n] ??= []).push(fn) }, get: (n) => services[n] },
+    { store, now: () => NOW, schedulerOptions: { now: () => clock, setTimer: (fn, ms) => { const h = { fn, ms, cleared: false }; timers.push(h); return h }, clearTimer: (h) => { if (h) h.cleared = true } }, autoMinSessions: 1, ...config })
+  return { def: defs[0], handlers, timers, store, dir, advance: (ms) => { clock += ms }, live: () => timers.filter((h) => !h.cleared) }
+}
+
+test('/dream auto on|off|status switches the setting, saves it and shows it', async () => {
+  const a = loadAuto(goodServices())
+  assert.match((await a.def.handler(invocation({ rawInput: 'auto status' }))).text, /Automatic dreaming is off/)
+  assert.match((await a.def.handler(invocation({ rawInput: 'auto on' }))).text, /Automatic dreaming is on/)
+  assert.equal(a.store.readState().autoDream, true)
+  assert.equal(a.live().length, 1, 'switching on arms the idle timer')
+  assert.match((await a.def.handler(invocation({ rawInput: 'AUTO' }))).text, /is on/)
+  assert.match((await a.def.handler(invocation({ rawInput: 'auto off' }))).text, /is off/)
+  assert.equal(a.store.readState().autoDream, false)
+})
+
+test('"auto" inside longer steering text is still steering, not the command', async () => {
+  const services = goodServices()
+  const a = loadAuto(services)
+  const r = await a.def.handler(invocation({ rawInput: 'auto focus on testing' }))
+  assert.match(services.llm.calls[0].messages[0].content[0].text, /auto focus on testing/)
+  assert.equal(a.store.readState().autoDream, undefined)
+  assert.equal(r.kind, 'success')
+})
+
+test('idle for the set time starts an automatic dream that offers the card in the background', async () => {
+  const rq = queueWith('reject')
+  const a = loadAuto({ ...goodServices(), reviewQueue: rq })
+  await a.def.handler(invocation({ rawInput: 'auto on' }))
+  a.advance(60_000)
+  assert.equal(await a.live().at(-1).fn(), 'ran')
+  await new Promise((r) => setImmediate(r))
+  assert.equal(rq.offered.length, 1)
+  assert.deepEqual(rq.offered[0].changes, [{ op: 'add', file: 'testing.md', title: 'T' }])
+  assert.ok(!existsSync(join(a.dir, 'testing.md')), 'an automatic dream only proposes')
+})
+
+test('automatic dreaming is off by default: activity arms no timer and nothing runs', async () => {
+  const rq = queueWith('apply')
+  const a = loadAuto({ ...goodServices(), reviewQueue: rq })
+  await a.handlers['agent/pre-step'][0]({ agent: { id: 's' } }, async () => undefined)
+  assert.equal(a.live().length, 0)
+  assert.equal(rq.offered.length, 0)
+})
+
+test('the setting config.autoDream: true turns it on without the command, state off wins', async () => {
+  const a = loadAuto(goodServices(), { autoDream: true })
+  assert.match((await a.def.handler(invocation({ rawInput: 'auto status' }))).text, /is on/)
+  await a.def.handler(invocation({ rawInput: 'auto off' }))
+  assert.match((await a.def.handler(invocation({ rawInput: 'auto status' }))).text, /is off/)
+})
+
+test('an automatic dream below the session gate is skipped without a model call', async () => {
+  const services = goodServices()
+  const a = loadAuto(services, { autoMinSessions: 5 })
+  await a.def.handler(invocation({ rawInput: 'auto on' }))
+  a.advance(60_000)
+  assert.equal(await a.live().at(-1).fn(), 'ran')
+  assert.equal(services.llm.calls.length, 0)
 })

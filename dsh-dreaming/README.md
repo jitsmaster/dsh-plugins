@@ -2,7 +2,7 @@
 
 Agent "dreaming" for DeepSeek Harness: an offline pass that reads your recent sessions and **proposes** a cleaner, evidence-backed memory store. The design and research are in `docs/dsh-dreaming-plan.md` at the repo root.
 
-**Phase 2: `/dream` proposes, you approve, then it applies.** It reads, redacts, asks a model for changes and writes a markdown report. Nothing is written to the memory store until you press **Apply** on the Dreaming card. A nightly schedule comes in a later phase.
+**Phase 2: `/dream` proposes, you approve, then it applies.** It reads, redacts, asks a model for changes and writes a markdown report. Nothing is written to the memory store until you press **Apply** on the Dreaming card. Idle dreaming (below) can start a dream by itself, but it still only proposes.
 
 ## Use
 
@@ -24,6 +24,15 @@ At the first step of every top-level session, `MEMORY.md` is appended as a messa
 
 The index is injected only if its SHA-256 matches the hash recorded in `state.json` when an approved dream wrote it. A hand-edited `MEMORY.md`, or one `/dream` did not write (including one that existed before this version), is not injected until the next approved dream records a new hash.
 
+## Idle dreaming ("dolphin mode")
+
+`/dream auto on` lets DSH dream in its spare time; `/dream auto off` stops it; `/dream auto status` shows the setting (saved in `state.json`, off by default).
+
+- **Starts** after `idleSeconds` (default 60) with no model call in flight and no session activity in any DSH session. A session waiting for your answer is not busy.
+- **Pauses** when a session becomes busy again: the dream's model call is aborted at once. An aborted try does not count against the cooldown, so the next idle window starts a fresh one. (A model call cannot be resumed, only restarted.)
+- **Gates:** an automatic dream is skipped, with no model call, unless at least `autoMinSessions` (5) new sessions and `autoMinHours` (24) hours have passed since the last proposal (applied or rejected). After a finished or skipped try it waits an hour before checking again, after a failure 30 minutes.
+- **Only proposes.** The Dreaming card appears as usual and nothing is written until you press Apply. While a card waits, no second automatic dream starts. The automatic dream is not tied to a session, so no session is excluded from reading.
+- A call whose end is never reported stops counting as busy after 10 minutes, so a lost event cannot block dreaming forever.
 ## What it reads
 
 - Recent top-level sessions only (since the last applied dream, else `lookbackDays` back; after a Reject the next `/dream` reads the same sessions again). Sub-agent, side and child sessions are skipped: their "user" messages are prompts written by another agent, not your preferences.
@@ -49,6 +58,10 @@ The index is injected only if its SHA-256 matches the hash recorded in `state.js
 | `timeoutMs` | 180000 | Time limit for the model call |
 | `maxTokens` | 8000 | Output token limit for the model call |
 | `applyLockWaitMs` | 10000 | How long Apply waits for the dream lock if another dream holds it |
+| `autoDream` | false | Idle dreaming on at start (`/dream auto on\|off` overrides and is saved) |
+| `idleSeconds` | 60 | Idle time before an automatic dream starts |
+| `autoMinSessions` | 5 | New sessions needed for an automatic dream |
+| `autoMinHours` | 24 | Hours since the last proposal needed for an automatic dream |
 
 ## Install
 

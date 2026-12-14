@@ -189,3 +189,45 @@ test('a failure on the very first change moves nothing: lastDreamAt stays unset 
   const run = JSON.parse(readFileSync(join(dir, 'runs', 'dream-19700101-000000-applied.json'), 'utf8'))
   assert.equal(run.failed.file, 'one.md')
 })
+
+// ---- gates for an automatic dream (options.gates) ----
+test('gates: too few sessions skips the dream before any model call or report', async () => {
+  const dir = tempDir()
+  const llm = fakeLlm({ answer })
+  const store = createStore(dir)
+  const r = await runDream({ query: fakeQuery(sessions()), llm, store, lock: createLock(dir), now: () => NOW, gates: { minHours: 24, minSessions: 5 } })
+  assert.equal(r.ok, true)
+  assert.equal(r.gated, true)
+  assert.match(r.text, /Automatic dream skipped: only 1 session/)
+  assert.equal(llm.calls.length, 0)
+  assert.ok(!existsSync(join(dir, 'reports')))
+  assert.equal(store.readState().lastDryRunAt, undefined, 'a skipped dream records nothing')
+})
+
+test('gates: a dream proposed less than minHours ago (applied or not) skips the next automatic one', async () => {
+  const dir = tempDir()
+  const store = createStore(dir)
+  store.writeState({ lastDryRunAt: NOW - 3_600_000 })
+  const llm = fakeLlm({ answer })
+  const r = await runDream({ query: fakeQuery(sessions()), llm, store, lock: createLock(dir), now: () => NOW, gates: { minHours: 24, minSessions: 1 } })
+  assert.equal(r.gated, true)
+  assert.match(r.text, /only 1\.0 h since the last dream/)
+  assert.equal(llm.calls.length, 0)
+})
+
+test('gates: enough sessions and time lets the dream run as usual', async () => {
+  const dir = tempDir()
+  const store = createStore(dir)
+  store.writeState({ lastDryRunAt: NOW - 48 * 3_600_000 })
+  const r = await runDream({ query: fakeQuery(sessions()), llm: fakeLlm({ answer }), store, lock: createLock(dir), now: () => NOW, gates: { minHours: 24, minSessions: 1 } })
+  assert.equal(r.gated, undefined)
+  assert.equal(r.proposal.changes.length, 1)
+})
+
+test('without gates a manual dream is never skipped', async () => {
+  const dir = tempDir()
+  const store = createStore(dir)
+  store.writeState({ lastDryRunAt: NOW - 1000 })
+  const r = await runDream({ query: fakeQuery(sessions()), llm: fakeLlm({ answer }), store, lock: createLock(dir), now: () => NOW })
+  assert.equal(r.proposal.changes.length, 1)
+})

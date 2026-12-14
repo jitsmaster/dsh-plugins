@@ -1,6 +1,6 @@
 # dsh-dreaming: implementation plan
 
-Status: Phases 1 and 2 implemented on branch `feat/dreaming` (manual `/dream`, Dreaming card in `dsh-review-queue` with a question-card fallback, apply with backups and provenance, memory injection). Phases 3-5 not started. Date: 2026-12-14.
+Status: Phases 1 and 2 implemented on branch `feat/dreaming` (manual `/dream`, Dreaming card in `dsh-review-queue` with a question-card fallback, apply with backups and provenance, memory injection). Idle-triggered automatic dreaming (`/dream auto`, gated, abort on activity) is built as the first part of Phase 3; a fixed-time schedule and Phases 4-5 are not. Date: 2026-12-14.
 Package: new `dsh-dreaming/` in this repo, sibling of `dsh-review-queue` and `dsh-session-link`.
 
 ## 1. Decisions already made

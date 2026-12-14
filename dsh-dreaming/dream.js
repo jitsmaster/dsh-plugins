@@ -13,7 +13,7 @@ const DAY = 86_400_000
  * `proposal` (runId, startedAt, changes, existing) is what applyDream needs after approval.
  * @returns {Promise<{ ok: boolean, text: string, reportPath?: string, proposal?: { runId: string, startedAt: number, changes: object[], existing: object[], sessions: string[] } }>}
  */
-export async function runDream({ query, llm, store, lock, config = {}, instructions = '', excludeIds = [], now = Date.now, signal }) {
+export async function runDream({ query, llm, store, lock, config = {}, instructions = '', excludeIds = [], now = Date.now, signal, gates }) {
   const handle = lock.tryAcquire()
   if (!handle) return { ok: false, text: 'Another dream is already running (lock held). Try again later.' }
   try {
@@ -29,7 +29,11 @@ export async function runDream({ query, llm, store, lock, config = {}, instructi
       store.writeState({ lastDryRunAt: startedAt })
       return { ok: true, text: `Dream: no usable sessions since ${new Date(since).toISOString()} (skipped: ${skippedText}). Nothing to propose.` }
     }
-    const gate = checkGates({ lastDreamAt: state.lastDreamAt, sessionsSince: gathered.sessions.length, now: startedAt })
+    // An automatic dream passes `gates` and is skipped when they fail; the time gate counts the last proposal too (applied or not), so a rejected dream is not repeated every idle minute.
+    // A manual dream passes none: the verdict is only reported.
+    const lastAt = gates ? Math.max(...[state.lastDreamAt, state.lastDryRunAt].filter((v) => typeof v === 'number'), -Infinity) : state.lastDreamAt
+    const gate = checkGates({ lastDreamAt: Number.isFinite(lastAt) ? lastAt : undefined, sessionsSince: gathered.sessions.length, now: startedAt, ...(gates ?? {}) })
+    if (gates && !gate.ok) return { ok: true, gated: true, text: `Automatic dream skipped: ${gate.reason}.` }
     const existing = store.listFiles()
     const result = await propose({ llm, sessions: gathered.sessions, existing, instructions, model: config.model, timeoutMs: config.timeoutMs, maxTokens: config.maxTokens, signal })
     const name = reportName(startedAt)
