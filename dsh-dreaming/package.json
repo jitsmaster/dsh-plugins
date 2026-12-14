@@ -1,7 +1,7 @@
 {
   "name": "dsh-dreaming",
   "version": "0.1.0",
-  "description": "Agent dreaming for DeepSeek Harness: an offline pass that reads past sessions and proposes a cleaner, evidence-backed memory store. Phase 1: manual dry run that writes a report and applies nothing.",
+  "description": "Agent dreaming for DeepSeek Harness: an offline pass that reads past sessions and proposes a cleaner, evidence-backed memory store. Manual /dream writes a report, asks for approval on a card and applies changes only after Apply.",
   "type": "module",
   "main": "index.js",
   "exports": { ".": "./index.js", "./package.json": "./package.json" },

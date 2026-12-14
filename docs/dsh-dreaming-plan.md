@@ -10,7 +10,7 @@ Package: new `dsh-dreaming/` in this repo, sibling of `dsh-review-queue` and `ds
 | Plugin location | New package `dsh-dreaming` in `D:\dev\ai\dsh-plugins` |
 | How a dream changes memory | Propose, then approve. Nothing is applied until the user approves. |
 | Memory store | New `~/.dsh/dreaming/` store: its own `MEMORY.md` index plus topic files |
-| Approval card | `userQuestions.ask` card (Apply / Reject). The full diff lives in a linked report file. |
+| Approval card | Dreaming card in the review queue (Apply / Reject), falling back to a `userQuestions.ask` card. The full diff lives in a linked report file. |
 | First release scope | Phases 0-2 (manual dream with approval). Phase 0 spike is done. No nightly schedule yet. |
 
 ## 2. Concept
@@ -70,7 +70,7 @@ Local precedent: `~/.claude/memory/MEMORY.md` is populated only by hand or `/dre
 | Read sessions | Confirmed | `ctx.get('sessionQuery')`: `filterSessions`, `readSurface`, `readSession`, `filterEvents`, `searchEvents` (`D:\DSH\docs\subsystems\session-query.md`). `filterEvents` returns semantic text only (no reasoning blocks). Logs are zstd; do not read files directly. |
 | Inject memory into a session | Confirmed | `ctx.on('agent/pre-step', ...)` appends a message to the first step; `dsh-hooks-tts/action-items.js` does this. |
 | Register `/dream` | Documented, untested | `ctx.commands.register({ name, description, input, handler })`, handler returns `{kind:'success'|'error', text}`. No plugin here uses it yet; trial it first in Phase 1. |
-| Approval card | No generic proposal card; workaround found | `ctx.get('userQuestions').ask({agent, questions:[{id, header, question, options}]})`, as in `dsh-session-link/renamer.js`. Approval = selected option. |
+| Approval card | No generic proposal card at spike time; later added a Dreaming card type to the review queue, `userQuestions` kept as fallback | `ctx.get('userQuestions').ask({agent, questions:[{id, header, question, options}]})`, as in `dsh-session-link/renamer.js`. Approval = selected option. |
 | LLM calls | Confirmed | `ctx.get('llm').prepareCall({provider, model, maxTokens})`; model picker pattern in `dsh-review-queue/summary.js`. |
 | Scheduling (later) | Confirmed | `ctx.get('schedule')` create/list/edit; `daily`, `cron`, `every` timings; `dsh-hooks-tts/pr-schedule.js` is the pattern. |
 | Packaging | Confirmed | Copy `package.json` and `cordis.patch.yml` from `dsh-session-link`; export `name`, `inject`, `apply(ctx, config)`. |
@@ -111,7 +111,7 @@ Open risks from the spike:
 **Phase 2: Approve and apply.**
 - After the report, post a Dreaming card in the review queue (Apply / Reject) with a short summary, the change list and the report path; fall back to a `userQuestions` card when the queue cannot show it.
 - On Apply: back up, write files and index, record provenance per entry, log the run.
-- Memory index injected into new sessions at the first step (global and per-workspace scopes).
+- Memory index injected into new sessions at the first step (one global index; the per-workspace scope is not built).
 
 **Phase 3: Automatic (after v1).** Daily Automation task checks the gates (24 h, 5 sessions, lock), runs the dream with a stronger model than the default, posts the proposal card. Stays manual if the Schedule service is absent.
 

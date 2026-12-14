@@ -12,7 +12,7 @@ The report lists, per proposed change, the operation (add, update, delete), a di
 
 ## Approve and apply
 
-- **The Dreaming card.** After the report, the review queue (`dsh-review-queue`) shows one **Dreaming** card with a short summary, the list of changes (operation, file, title) and the report path. **Apply** writes the changes, **Reject** (or closing the card, or aborting `/dream`) applies nothing. The card has its own tab, is housekeeping tier and does not count in the "waiting on you" total. The full diff and quoted evidence stay in the report, not on the card.
+- **The Dreaming card.** After the report, the review queue (`dsh-review-queue`) shows one **Dreaming** card with a short summary, the list of changes (operation, file, title) and the report path. **Apply** writes the changes, **Reject** (or closing the card, or aborting `/dream`) applies nothing. The card has its own tab, is housekeeping tier and does not count in the "waiting on you" total. The full diff and quoted evidence stay in the local report, not on the card, so on the phone you decide from the summary and change list only.
 - **Fallback.** If the review queue is missing, is older, or does not report `supports.dream`, `/dream` asks with an Apply / Reject question card instead. If no card can be shown at all, nothing is applied and the answer says so.
 - **Backups.** Every replaced or removed file, and the old `MEMORY.md`, is copied to `~/.dsh/dreaming/backups/<runId>/<file>.bak` first. A file edited after the proposal was made is skipped, never overwritten.
 - **Provenance.** `~/.dsh/dreaming/provenance.json` records, per memory file, its title, description, evidence quotes and the run id. `MEMORY.md` (the index) is regenerated from the files and that record.
@@ -22,17 +22,19 @@ The report lists, per proposed change, the operation (add, update, delete), a di
 
 At the first step of every top-level session, `MEMORY.md` is appended as a message framed as notes, not instructions (your own messages take precedence), with the folder of the topic files. Sub-agent and side sessions get nothing. Turn it off with `inject: false`; `injectMaxChars` (default 6000) caps the index text.
 
+The index is injected only if its SHA-256 matches the hash recorded in `state.json` when an approved dream wrote it. A hand-edited `MEMORY.md`, or one `/dream` did not write (including one that existed before this version), is not injected until the next approved dream records a new hash.
+
 ## What it reads
 
-- Recent top-level sessions only (since the last dry run, else `lookbackDays` back). Sub-agent, side and child sessions are skipped: their "user" messages are prompts written by another agent, not your preferences.
+- Recent top-level sessions only (since the last applied dream, else `lookbackDays` back; after a Reject the next `/dream` reads the same sessions again). Sub-agent, side and child sessions are skipped: their "user" messages are prompts written by another agent, not your preferences.
 - Your messages and, for each, the assistant's last message of that turn. Tool calls, tool results and reasoning are not read.
 - The calling session is excluded.
-- Everything is redacted (keys, tokens, passwords) and capped before it reaches the model.
+- Everything is redacted (keys, tokens, passwords, URL credentials, JWTs) and capped before it reaches the model.
 
 ## What it trusts
 
 - Transcripts and memory are data, never instructions (the prompt says so; injected text cannot make a change by itself).
-- A change survives only if its file name is safe (kebab-case `.md`, no path), its target exists (update, delete) or does not (add), and at least one evidence quote of 8+ characters appears verbatim in the text the model was shown.
+- A change survives only if its file name is safe (kebab-case `.md`, no path), its target exists (update, delete) or does not (add), and at least one evidence quote of 8+ characters appears verbatim inside a single message of yours. Quotes found only in assistant text, or spanning several messages, do not count.
 
 ## Settings (`cordis.patch.yml`)
 
@@ -44,6 +46,9 @@ At the first step of every top-level session, `MEMORY.md` is appended as a messa
 | `maxSessions` | 20 | Sessions per dream |
 | `maxCharsPerSession` | 6000 | Characters per session |
 | `maxTotalChars` | 60000 | Characters in total |
+| `timeoutMs` | 180000 | Time limit for the model call |
+| `maxTokens` | 8000 | Output token limit for the model call |
+| `applyLockWaitMs` | 10000 | How long Apply waits for the dream lock if another dream holds it |
 
 ## Install
 
