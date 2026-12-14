@@ -1,6 +1,6 @@
 /** The dream report: a markdown file with every proposed change as a diff, its quoted evidence and what was dropped. Phase 1 applies nothing; the report is the product. */
 
-export const reportName = (now) => `dream-${new Date(now).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, '').replace('T', '-')}.md`
+export const reportName = (now) => `dream-${new Date(now).toISOString().replace(/[-:]/g, '').replace(/\.(\d+)Z$/, '-$1').replace('T', '-')}.md`
 
 /** A line diff (LCS): ' ' unchanged, '-' removed, '+' added. Large inputs fall back to all-removed then all-added. */
 export function lineDiff(oldText, newText) {

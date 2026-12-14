@@ -8,8 +8,11 @@ test('lineDiff marks added, removed and unchanged lines', () => {
   assert.equal(lineDiff('a\nb', ''), '- a\n- b')
 })
 
-test('reportName is a sortable, file-safe timestamp', () => {
-  assert.equal(reportName(Date.UTC(2026, 11, 14, 9, 8, 7, 123)), 'dream-20261214-090807.md')
+test('reportName is a sortable, file-safe timestamp with milliseconds', () => {
+  assert.equal(reportName(Date.UTC(2026, 11, 14, 9, 8, 7, 123)), 'dream-20261214-090807-123.md')
+  assert.equal(reportName(Date.UTC(2026, 11, 14, 9, 8, 7, 5)), 'dream-20261214-090807-005.md')
+  assert.notEqual(reportName(1000), reportName(1001))
+  assert.match(reportName(1000).replace(/\.md$/, ''), /^dream-[0-9-]+$/)
 })
 
 const base = () => ({

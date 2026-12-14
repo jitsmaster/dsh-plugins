@@ -60,6 +60,33 @@ test('events older than `since`, excluded ids, empty and unreadable sessions are
   assert.equal(r.skipped.empty, 1)
 })
 
+test('feedback loop: plugin-sourced events and injected memory messages are never gathered', async () => {
+  const q = fakeQuery([{ header: top('a'), events: [
+    user('I prefer tabs'),
+    { ...user('injected by a plugin'), source: { kind: 'plugin:dsh-dreaming' } },
+    { ...assistant('plugin assistant text'), source: { kind: 'plugin:other' } },
+    user('Memory from earlier sessions, kept by /dream and approved by the user. - always use pnpm'),
+    user('  Memory from earlier sessions, kept by /dream and approved by the user. padded'),
+    { ...user('typed by me'), source: { kind: 'user' } },
+    assistant('final'),
+  ] }])
+  const s = (await gatherSessions({ query: q })).sessions[0]
+  assert.deepEqual(s.turns.map((t) => t.text), ['I prefer tabs', 'typed by me', 'final'])
+  assert.doesNotMatch(s.text, /plugin|Memory from earlier/)
+  const only = fakeQuery([{ header: top('b'), events: [{ ...user('x'), source: { kind: 'plugin:p' } }] }])
+  const r = await gatherSessions({ query: only })
+  assert.equal(r.sessions.length, 0)
+  assert.equal(r.skipped.empty, 1)
+})
+
+test('the session cwd is redacted before it reaches the model', async () => {
+  const q = fakeQuery([{ header: top('a', { cwd: 'D:\\p\\password=hunter2' }), events: [user('hello there')] }])
+  const s = (await gatherSessions({ query: q })).sessions[0]
+  assert.doesNotMatch(s.cwd, /hunter2/)
+  assert.doesNotMatch(renderSession(s), /hunter2/)
+  assert.match(s.cwd, /^D:/)
+})
+
 test('maxSessions and the total character budget stop the scan', async () => {
   const mk = (id) => ({ header: top(id), events: [user('word '.repeat(20))] }) // words, not one long run: a 32+ character opaque token is redacted to 10 characters
   const q = fakeQuery([mk('1'), mk('2'), mk('3')])

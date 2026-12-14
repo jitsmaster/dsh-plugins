@@ -5,6 +5,7 @@ import { SAFE_FILE } from './store.js'
 export { SAFE_FILE }
 export const MIN_QUOTE = 8
 export const MAX_FILE_CHARS = 4000
+export const MAX_REASON_CHARS = 200
 const OPS = new Set(['add', 'update', 'delete'])
 const PREFER = [/sonnet/i, /opus/i]
 
@@ -54,8 +55,8 @@ const oneLine = (s, n) => norm(s).slice(0, n)
 
 /**
  * Keeps only the changes the code can stand behind. A change is dropped when its op or file name is unsafe, its target does not exist (update, delete) or
- * already exists (add), it repeats an earlier change's file, its content is missing or too long, or none of its evidence quotes appears verbatim in the
- * session text the model was shown. Only verified quotes are kept, with the role of the turn they came from.
+ * already exists (add), it repeats an earlier change's file, its content is missing or too long, or none of its evidence quotes appears verbatim inside a
+ * single USER turn the model was shown (assistant, unknown-role and turn-spanning quotes do not count). Only those verified user quotes are kept.
  * @returns {{ accepted: object[], dropped: { reason: string, change: any }[] }}
  */
 export function validateChanges({ changes, sessions, existing = [] }) {
@@ -64,7 +65,8 @@ export function validateChanges({ changes, sessions, existing = [] }) {
   const seen = new Set()
   const accepted = []
   const dropped = []
-  const drop = (reason, change) => dropped.push({ reason, change })
+  // Reasons can embed model text (a file name, an op): redact first so a cut cannot leave half a secret, then cap.
+  const drop = (reason, change) => dropped.push({ reason: oneLine(redact(reason), MAX_REASON_CHARS), change })
   for (const c of changes) {
     if (!c || typeof c !== 'object' || Array.isArray(c)) { drop('not an object', c); continue }
     if (!OPS.has(c.op)) { drop(`unknown op ${JSON.stringify(c.op)}`, c); continue }
@@ -78,15 +80,16 @@ export function validateChanges({ changes, sessions, existing = [] }) {
       content = redact(c.content).trim()
       if (content.length > MAX_FILE_CHARS) { drop(`content longer than ${MAX_FILE_CHARS} characters`, c); continue }
     }
+    // Evidence binds to the user: a quote counts only when it sits inside ONE user-role turn (not an assistant or unknown turn, not spanning turns).
     const evidence = []
     for (const e of Array.isArray(c.evidence) ? c.evidence : []) {
       const quote = typeof e?.quote === 'string' ? norm(e.quote) : ''
       const session = byId.get(e?.sessionId)
-      if (quote.length < MIN_QUOTE || !session || !norm(session.text).includes(quote)) continue
-      const turn = session.turns?.find((t) => norm(t.text).includes(quote))
-      evidence.push({ sessionId: session.id, quote, role: turn?.role ?? 'unknown' })
+      if (quote.length < MIN_QUOTE || !session) continue
+      const turn = Array.isArray(session.turns) ? session.turns.find((t) => t?.role === 'user' && typeof t.text === 'string' && norm(t.text).includes(quote)) : undefined
+      if (turn) evidence.push({ sessionId: session.id, quote, role: 'user' })
     }
-    if (!evidence.length) { drop('no evidence quote found verbatim in the sessions', c); continue }
+    if (!evidence.length) { drop('no evidence quoted from a user message', c); continue }
     seen.add(c.file)
     accepted.push({
       op: c.op,

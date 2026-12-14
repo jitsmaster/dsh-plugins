@@ -46,7 +46,8 @@ export function apply(ctx, config = {}) {
         if (verdict === 'unavailable') verdict = await askApproval({ questions: get('userQuestions'), agent, proposal: r.proposal, reportPath: r.reportPath, signal: invocation.signal })
         if (verdict === 'unavailable') return { kind: 'success', text: `${r.text}\nNo approval card could be shown, so nothing was applied. Read the report and run /dream again once cards work.` }
         if (verdict === 'reject') return { kind: 'success', text: `${r.text}\nRejected: nothing was applied.` }
-        const a = applyDream({ store, lock, proposal: r.proposal, now: config.now })
+        if (invocation.signal?.aborted) return { kind: 'success', text: `${r.text}\nThe command was cancelled, so nothing was applied. Run /dream again to get a new card.` }
+        const a = await applyDream({ store, lock, proposal: r.proposal, now: config.now, config })
         return { kind: a.ok ? 'success' : 'error', text: a.text }
       } catch (error) {
         return { kind: 'error', text: `Dream failed: ${String(error?.message ?? error).slice(0, 300)}` }

@@ -7,6 +7,11 @@ const ASSISTANT_MAX = 1200
 const oneBlock = (t) => String(t ?? '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim()
 const clip = (t, n) => (t.length > n ? t.slice(0, n) + '…' : t)
 
+const MEMORY_PREFIX = 'Memory from earlier sessions, kept by /dream'
+
+/** Text a plugin put into the session (not the user): anything with a `plugin:` source, and the memory note /dream itself injects (so it never feeds back in as evidence). */
+const isInjected = (d) => (typeof d.source?.kind === 'string' && d.source.kind.startsWith('plugin:')) || (d.type === 'user/message' && d.text.trimStart().startsWith(MEMORY_PREFIX))
+
 /** A sub-agent or side session is written by another agent, not by the user: its first "user" message is a prompt the assistant wrote. Never evidence. */
 export const isDelegated = (h) => h?.origin === 'subagent' || h?.origin === 'side' || (h?.parentSession !== undefined && h?.parentSession !== null)
 
@@ -29,7 +34,7 @@ export async function gatherSessions({ query, since = 0, maxSessions = 20, maxCh
     if (exclude.has(header.id)) { skipped.excluded++; continue }
     let docs
     try { docs = await query.filterEvents(header.id, [{ kind: 'type', values: KEEP_TYPES }]) } catch { skipped.unreadable++; continue }
-    docs = (Array.isArray(docs) ? docs : []).filter((d) => typeof d?.text === 'string' && d.text.trim() && (typeof d.time !== 'number' || d.time >= since))
+    docs = (Array.isArray(docs) ? docs : []).filter((d) => typeof d?.text === 'string' && d.text.trim() && (typeof d.time !== 'number' || d.time >= since) && !isInjected(d))
     if (!docs.length) { skipped.empty++; continue }
 
     const turns = []
@@ -52,7 +57,7 @@ export async function gatherSessions({ query, since = 0, maxSessions = 20, maxCh
     sessions.push({
       id: header.id,
       title: clip(oneBlock(title), 120),
-      cwd: typeof header.cwd === 'string' ? header.cwd : '',
+      cwd: typeof header.cwd === 'string' ? redact(header.cwd) : '',
       startedAt: header.createdAt,
       turns: kept,
       text: kept.map((t) => t.text).join('\n'),

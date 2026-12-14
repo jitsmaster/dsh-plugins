@@ -2,6 +2,7 @@ import { gatherSessions } from './gather.js'
 import { checkGates } from './gates.js'
 import { propose } from './propose.js'
 import { renderReport, reportName } from './report.js'
+import { join } from 'node:path'
 import { applyChanges } from './apply.js'
 
 const DAY = 86_400_000
@@ -48,20 +49,43 @@ export async function runDream({ query, llm, store, lock, config = {}, instructi
   }
 }
 
+const LOCK_WAIT_MS = 10_000
+const LOCK_POLL_MS = 200
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** tryAcquire, retried every LOCK_POLL_MS for up to waitMs (the user may press Apply while the dream that proposed it is still releasing the lock). */
+async function acquireWithWait(lock, waitMs, sleep) {
+  let waited = 0
+  for (;;) {
+    const handle = lock.tryAcquire()
+    if (handle) return handle
+    if (waited >= waitMs) return null
+    await sleep(LOCK_POLL_MS)
+    waited += LOCK_POLL_MS
+  }
+}
+
 /**
- * Step 2, only after the user approved: takes the lock again and applies the proposal. lastDreamAt moves to the START of the dream, so sessions that began while
- * the card was open are read by the next dream. Files edited since the proposal are skipped, never overwritten.
- * @returns {{ ok: boolean, text: string, applied?: object[], skipped?: object[] }}
+ * Step 2, only after the user approved: takes the lock again (waiting a bounded time, config.applyLockWaitMs, default 10 s) and applies the proposal.
+ * lastDreamAt moves to the START of the dream, so sessions that began while the card was open are read by the next dream; it moves only if something applied.
+ * Files edited since the proposal are skipped, never overwritten. A failure partway keeps what was applied, is recorded in the run file and returns ok:false.
+ * @returns {Promise<{ ok: boolean, text: string, applied?: object[], skipped?: object[], failed?: { file: string, message: string }, notAttempted?: string[] }>}
  */
-export function applyDream({ store, lock, proposal, now = Date.now }) {
-  const handle = lock.tryAcquire()
+export async function applyDream({ store, lock, proposal, now = Date.now, config = {}, sleep = defaultSleep }) {
+  const waitMs = Number.isFinite(config.applyLockWaitMs) && config.applyLockWaitMs >= 0 ? config.applyLockWaitMs : LOCK_WAIT_MS
+  const handle = await acquireWithWait(lock, waitMs, sleep)
   if (!handle) return { ok: false, text: 'Another dream holds the lock; nothing was applied. Run /dream again.' }
   try {
-    const { applied, skipped } = applyChanges({ store, changes: proposal.changes, existing: proposal.existing, runId: proposal.runId, now })
+    const { applied, skipped, failed, notAttempted } = applyChanges({ store, changes: proposal.changes, existing: proposal.existing, runId: proposal.runId, now })
     if (applied.length) store.writeState({ lastDreamAt: proposal.startedAt })
-    store.writeRun(`${proposal.runId}-applied.json`, { appliedAt: now(), applied, skipped, sessions: proposal.sessions })
+    store.writeRun(`${proposal.runId}-applied.json`, { appliedAt: now(), applied, skipped, failed, notAttempted, sessions: proposal.sessions })
+    const backups = join(store.dir, 'backups', proposal.runId)
     const skippedText = skipped.length ? ` Skipped ${skipped.length}: ${skipped.map((s) => `${s.file} (${s.reason})`).join('; ')}.` : ''
-    return { ok: true, applied, skipped, text: `Applied ${applied.length} of ${proposal.changes.length} change(s). Backups: ${store.dir}\\backups\\${proposal.runId}.${skippedText}` }
+    if (failed) {
+      const rest = notAttempted.length ? ` Not attempted: ${notAttempted.join(', ')}.` : ''
+      return { ok: false, applied, skipped, failed, notAttempted, text: `Applied ${applied.length} of ${proposal.changes.length} change(s) before a failure on ${failed.file}: ${failed.message}.${rest}${skippedText} What was applied is kept and listed in the index. Backups: ${backups}` }
+    }
+    return { ok: true, applied, skipped, notAttempted, text: `Applied ${applied.length} of ${proposal.changes.length} change(s). Backups: ${backups}.${skippedText}` }
   } finally {
     handle.release()
   }

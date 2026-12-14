@@ -1,18 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { apply } from '../index.js'
-import { createStore } from '../store.js'
+import { createStore, sha256 } from '../store.js'
 import { fakeQuery, fakeLlm, tempDir, user } from './fakes.mjs'
 
 const NOW = 10_000_000
 const answer = JSON.stringify({ changes: [{ op: 'add', file: 'testing.md', title: 'T', description: 'd', content: 'Run tests.', reason: 'r', evidence: [{ sessionId: 'a', quote: 'always run the tests' }] }] })
 
-function load(services, config = {}) {
+function load(services, config = {}, ctxExtra = {}) {
   const defs = []
   const dir = tempDir()
-  apply({ commands: { register: (d) => defs.push(d) }, get: (n) => services[n] }, { store: createStore(dir), now: () => NOW, ...config })
+  apply({ commands: { register: (d) => defs.push(d) }, get: (n) => services[n], ...ctxExtra }, { store: createStore(dir), now: () => NOW, ...config })
   return { def: defs[0], defs, dir }
 }
 const invocation = (over = {}) => ({ agent: { id: 'me', session: { header: { id: 'me' } } }, rawInput: '', signal: new AbortController().signal, ...over })
@@ -109,11 +109,13 @@ test('an error inside the dream becomes an error result, not a throw', async () 
 test('a second dream while one runs is refused', async () => {
   const services = goodServices()
   let release
+  let reach
   const gate = new Promise((res) => { release = res })
-  const slow = { ...services.llm, prepareCall: async (s) => { await gate; return services.llm.prepareCall(s) } }
+  const reached = new Promise((res) => { reach = res })
+  const slow = { ...services.llm, prepareCall: async (s) => { reach(); await gate; return services.llm.prepareCall(s) } }
   const { def } = load({ ...services, llm: slow })
   const first = def.handler(invocation())
-  await new Promise((r) => setTimeout(r, 20))
+  await reached
   const second = await def.handler(invocation())
   assert.equal(second.kind, 'error')
   assert.match(second.text, /already running/)
@@ -169,10 +171,12 @@ test('queue card: a card closed another way applies nothing and says so', async 
 
 test('queue card: the invocation signal is handed to dreamDecision, an abort applies nothing', async () => {
   const ac = new AbortController()
-  const rq = queueWith((opts) => new Promise((res) => opts.signal.addEventListener('abort', () => res('gone'), { once: true })))
+  let reach
+  const reached = new Promise((res) => { reach = res })
+  const rq = queueWith((opts) => new Promise((res) => { reach(); opts.signal.addEventListener('abort', () => res('gone'), { once: true }) }))
   const { def, dir } = load({ ...goodServices(), reviewQueue: rq })
   const pending = def.handler(invocation({ signal: ac.signal }))
-  await new Promise((r) => setTimeout(r, 30))
+  await reached
   assert.equal(rq.waited[0].opts.signal, ac.signal)
   ac.abort()
   const r = await pending
@@ -231,4 +235,82 @@ test('queue card: more than 20 changes still offers (the queue caps the list), s
   await load({ ...goodServices(), reviewQueue: rq, llm: fakeLlm({ answer: many }) }).def.handler(invocation())
   assert.ok(rq.offered[0].summary.length <= 300)
   assert.ok(rq.offered[0].changes.length >= 1)
+})
+
+test('a signal aborted after the user pressed Apply cancels before anything is written', async () => {
+  const ac = new AbortController()
+  const rq = queueWith(() => { ac.abort(); return 'apply' })
+  const { def, dir } = load({ ...goodServices(), reviewQueue: rq })
+  const r = await def.handler(invocation({ signal: ac.signal }))
+  assert.equal(r.kind, 'success')
+  assert.match(r.text, /cancelled/)
+  assert.match(r.text, /nothing was applied/)
+  assert.ok(!existsSync(join(dir, 'testing.md')))
+  assert.equal(createStore(dir).readState().lastDreamAt, undefined)
+})
+
+test('config.inject: false installs no injection, and neither does a ctx without `on`', () => {
+  const events = []
+  load(goodServices(), { inject: false }, { on: (e) => events.push(e) })
+  assert.deepEqual(events, [])
+  load(goodServices(), {}, { on: (e) => events.push(e) })
+  assert.deepEqual(events, ['agent/pre-step'])
+  assert.doesNotThrow(() => load(goodServices()), 'no `on` on the ctx: nothing to install, nothing thrown')
+})
+
+test('injectMaxChars reaches the injection', async () => {
+  let handler
+  const store = createStore(tempDir())
+  const index = Array.from({ length: 50 }, (_, i) => `- [Topic ${i}](t${i}.md): something`).join('\n')
+  store.writeIndex(index)
+  store.writeState({ indexSha: sha256(index) })
+  apply({ commands: { register() {} }, get: () => undefined, on: (e, fn) => { handler = fn } }, { store, injectMaxChars: 80 })
+  const r = await handler({ agent: { id: 'top', session: { header: { id: 'top' } } } }, async () => ({ kind: 'enter', messages: [] }))
+  assert.match(r.messages[0].content[0].text, /index cut: read the file for the rest/)
+  assert.doesNotMatch(r.messages[0].content[0].text, /Topic 40/)
+})
+
+test('excludeIds also holds back the session header id when it differs from the agent id', async () => {
+  const services = {
+    sessionQuery: fakeQuery([
+      { header: { id: 'a', createdAt: 1 }, events: [user('Please always run the tests first.', NOW - 1000)] },
+      { header: { id: 'hdr', createdAt: 1 }, events: [user('header session secret text', NOW - 10)] },
+      { header: { id: 'agentid', createdAt: 1 }, events: [user('agent id session secret text', NOW - 10)] },
+    ]),
+    llm: fakeLlm({ answer }),
+  }
+  await load(services).def.handler(invocation({ agent: { id: 'agentid', session: { header: { id: 'hdr' } } } }))
+  const prompt = services.llm.calls[0].messages[0].content[0].text
+  assert.doesNotMatch(prompt, /header session secret text/)
+  assert.doesNotMatch(prompt, /agent id session secret text/)
+  assert.match(prompt, /always run the tests first/)
+})
+
+test('an apply that fails partway comes back as an error result and keeps what was applied', async () => {
+  const dir = tempDir()
+  const real = createStore(dir)
+  const many = JSON.stringify({ changes: ['one', 'two'].map((n) => ({ op: 'add', file: `${n}.md`, title: n, description: 'd', content: 'x', reason: 'r', evidence: [{ sessionId: 'a', quote: 'always run the tests' }] })) })
+  let writes = 0
+  const store = { ...real, writeTopic(file, content) { if (++writes === 2) throw new Error('disk full'); return real.writeTopic(file, content) } }
+  const { def } = load({ ...goodServices(), llm: fakeLlm({ answer: many }), reviewQueue: queueWith('apply') }, { store })
+  const r = await def.handler(invocation())
+  assert.equal(r.kind, 'error')
+  assert.match(r.text, /Applied 1 of 2 change\(s\) before a failure/)
+  assert.ok(existsSync(join(dir, 'one.md')))
+  assert.ok(!existsSync(join(dir, 'two.md')))
+})
+
+test('a topic file edited while the card was open is skipped through the full handler', async () => {
+  const update = JSON.stringify({ changes: [{ op: 'update', file: 'testing.md', title: 'T', description: 'd', content: 'New text.', reason: 'r', evidence: [{ sessionId: 'a', quote: 'always run the tests' }] }] })
+  const dir = tempDir()
+  const store = createStore(dir)
+  store.writeTopic('testing.md', 'Old text.\n')
+  const rq = queueWith(() => { writeFileSync(join(dir, 'testing.md'), 'Edited by the user.\n'); return 'apply' })
+  const { def } = load({ ...goodServices(), llm: fakeLlm({ answer: update }), reviewQueue: rq }, { store })
+  const r = await def.handler(invocation())
+  assert.equal(r.kind, 'success')
+  assert.match(r.text, /Applied 0 of 1/)
+  assert.match(r.text, /Skipped 1: testing\.md \(the file changed after the proposal was made\)/)
+  assert.equal(readFileSync(join(dir, 'testing.md'), 'utf8'), 'Edited by the user.\n')
+  assert.equal(store.readState().lastDreamAt, undefined)
 })

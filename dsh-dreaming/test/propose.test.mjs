@@ -94,6 +94,60 @@ test('propose sends the transcripts as data and returns only verified changes', 
   assert.match(text, /Steering instructions from the user: be brief/)
 })
 
+const mixed = {
+  id: 's2', title: 't',
+  text: 'please prefer pnpm everywhere\nassistant says: we should always squash merge\nnote the quote spans here\nand continues into the next turn\nmystery turn text only here',
+  turns: [
+    { role: 'user', text: 'please prefer pnpm everywhere' },
+    { role: 'assistant', text: 'assistant says: we should always squash merge' },
+    { role: 'user', text: 'note the quote spans here' },
+    { role: 'assistant', text: 'and continues into the next turn' },
+    { role: 'unknown', text: 'mystery turn text only here' },
+  ],
+}
+const ev = (quote, sessionId = 's2') => [{ sessionId, quote }]
+const NO_USER = /no evidence quoted from a user message/
+
+test('evidence must come from a USER turn: assistant-only, unknown-role and spanning quotes are dropped', () => {
+  const existing = [{ file: 'testing.md', content: 'old' }]
+  for (const op of ['add', 'update', 'delete']) {
+    const base = { op, file: op === 'add' ? 'new-one.md' : 'testing.md', ...(op === 'delete' ? { content: '' } : {}) }
+    for (const quote of ['we should always squash merge', 'mystery turn text only', 'spans here\nand continues into', 'squash merge\nnote the quote']) {
+      const r = validateChanges({ changes: [good({ ...base, evidence: ev(quote) })], sessions: [mixed], existing })
+      assert.equal(r.accepted.length, 0, `${op}: ${quote}`)
+      assert.match(r.dropped[0].reason, NO_USER)
+    }
+    const ok = validateChanges({ changes: [good({ ...base, evidence: [...ev('we should always squash merge'), ...ev('please prefer pnpm')] })], sessions: [mixed], existing })
+    assert.equal(ok.accepted.length, 1, op)
+    assert.deepEqual(ok.accepted[0].evidence.map((e) => e.role), ['user'])
+  }
+})
+
+test('a quote present in both an assistant and a user turn counts as user evidence; a session without turns gives none', () => {
+  const both = { id: 's3', text: 'the agent said use yarn here\nuse yarn here', turns: [{ role: 'assistant', text: 'the agent said use yarn here' }, { role: 'user', text: 'use yarn here' }] }
+  assert.equal(validateChanges({ changes: [good({ evidence: ev('use yarn here', 's3') })], sessions: [both] }).accepted[0].evidence[0].role, 'user')
+  const bare = { id: 's4', text: 'use yarn here please' }
+  assert.match(validateChanges({ changes: [good({ evidence: ev('use yarn here', 's4') })], sessions: [bare] }).dropped[0].reason, NO_USER)
+})
+
+test('dropped reasons are redacted and capped at 200 characters', () => {
+  const long = 'x'.repeat(500)
+  const r = validateChanges({ changes: [good({ file: long }), good({ op: 'password=hunter2 ' + long }), good({ file: 'password=hunter2' })], sessions: [session] })
+  assert.equal(r.dropped.length, 3)
+  for (const d of r.dropped) assert.ok(d.reason.length <= 200, String(d.reason.length))
+  assert.ok(r.dropped.every((d) => !/hunter2/.test(d.reason)))
+})
+
+test('validateChanges treats secrets in change text consistently: redacted in content, title, description and reason', () => {
+  const r = validateChanges({ changes: [good({
+    content: 'call curl -u admin:s3cretpw https://u:pw0rd@host.example/x and --password hunter2 token is abc123',
+    title: 'password is hunter2', description: 'use --token tok123', reason: 'eyJhbGciOi.eyJzdWIiOi.sigpart123',
+  })], sessions: [session] })
+  const out = JSON.stringify(r.accepted[0])
+  for (const s of ['s3cretpw', 'pw0rd', 'hunter2', 'abc123', 'tok123', 'sigpart123']) assert.ok(!out.includes(s), s)
+  assert.match(r.accepted[0].content, /host\.example/)
+})
+
 test('propose reports a non-JSON answer as dropped and throws without an llm', async () => {
   const r = await propose({ llm: fakeLlm({ answer: 'sorry, no' }), sessions: [session] })
   assert.equal(r.changes.length, 0)

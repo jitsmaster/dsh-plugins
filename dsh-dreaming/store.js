@@ -1,9 +1,13 @@
+import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-/** A memory topic file: kebab-case, `.md`, no separators. MEMORY.md (the index) is deliberately not one: only the store writes it. */
-export const SAFE_FILE = /^[a-z0-9]+(?:-[a-z0-9]+)*\.md$/
+/** Hex SHA-256 of a string; used to tell whether MEMORY.md is still the one the store wrote. */
+export const sha256 = (text) => createHash('sha256').update(String(text ?? '')).digest('hex')
+
+/** A memory topic file: kebab-case, `.md`, no separators, not a Windows reserved device name (con, nul, com1...). MEMORY.md (the index) is deliberately not one: only the store writes it. */
+export const SAFE_FILE = /^(?!(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\.md$)[a-z0-9]+(?:-[a-z0-9]+)*\.md$/
 const SAFE_OUT = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:md|json|bak)$/
 const SAFE_RUN = /^dream-[0-9-]+$/
 

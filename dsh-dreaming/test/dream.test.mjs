@@ -82,40 +82,110 @@ const proposalFor = (over = {}) => ({
   ...over,
 })
 
-test('applyDream with the lock held applies nothing and says so', () => {
+const noSleep = async () => {}
+
+test('applyDream with the lock held applies nothing and says so after the bounded wait', async () => {
   const dir = tempDir()
   const lock = createLock(dir)
   const held = lock.tryAcquire()
   const store = createStore(dir)
-  const r = applyDream({ store, lock, proposal: proposalFor(), now: () => NOW + 5 })
+  const slept = []
+  const r = await applyDream({ store, lock, proposal: proposalFor(), now: () => NOW + 5, sleep: async (ms) => { slept.push(ms) } })
   assert.equal(r.ok, false)
   assert.match(r.text, /holds the lock; nothing was applied/)
   assert.ok(!existsSync(join(dir, 'testing.md')))
+  assert.equal(slept.length, 50, 'default wait is 10000 ms in 200 ms polls')
+  assert.ok(slept.every((ms) => ms === 200))
   held.release()
 })
 
-test('applyDream sets lastDreamAt to the dream start, not the apply time, writes an applied run and releases the lock', () => {
+test('applyDream waits for a lock that is released while it polls, then applies', async () => {
+  const dir = tempDir()
+  const real = createLock(dir)
+  const held = real.tryAcquire()
+  let polls = 0
+  const store = createStore(dir)
+  const r = await applyDream({ store, lock: real, proposal: proposalFor(), now: () => NOW, sleep: async () => { if (++polls === 3) held.release() } })
+  assert.equal(r.ok, true)
+  assert.equal(polls, 3)
+  assert.equal(readFileSync(join(dir, 'testing.md'), 'utf8'), 'Run tests.\n')
+})
+
+test('config.applyLockWaitMs bounds the wait', async () => {
+  const dir = tempDir()
+  const lock = createLock(dir)
+  const held = lock.tryAcquire()
+  let polls = 0
+  const r = await applyDream({ store: createStore(dir), lock, proposal: proposalFor(), config: { applyLockWaitMs: 600 }, sleep: async () => { polls++ } })
+  assert.equal(r.ok, false)
+  assert.equal(polls, 3)
+  const none = await applyDream({ store: createStore(dir), lock, proposal: proposalFor(), config: { applyLockWaitMs: 0 }, sleep: async () => { throw new Error('must not sleep') } })
+  assert.equal(none.ok, false)
+  held.release()
+})
+
+test('applyDream sets lastDreamAt to the dream start, not the apply time, writes an applied run and releases the lock', async () => {
   const dir = tempDir()
   const lock = createLock(dir)
   const store = createStore(dir)
-  const r = applyDream({ store, lock, proposal: proposalFor(), now: () => NOW + 60_000 })
+  const r = await applyDream({ store, lock, proposal: proposalFor(), now: () => NOW + 60_000, sleep: noSleep })
   assert.equal(r.ok, true)
   assert.match(r.text, /Applied 1 of 1 change\(s\)/)
+  assert.ok(r.text.includes(join(dir, 'backups', 'dream-19700101-000000')), 'the backups path is built with path.join')
   assert.equal(store.readState().lastDreamAt, NOW)
   assert.equal(readFileSync(join(dir, 'testing.md'), 'utf8'), 'Run tests.\n')
   const run = JSON.parse(readFileSync(join(dir, 'runs', 'dream-19700101-000000-applied.json'), 'utf8'))
   assert.equal(run.appliedAt, NOW + 60_000)
+  assert.equal(run.failed, undefined)
   assert.ok(lock.tryAcquire(), 'the lock was released')
 })
 
-test('applyDream with nothing applied leaves lastDreamAt unset and reports the skips', () => {
+test('applyDream with nothing applied leaves lastDreamAt unset and reports the skips', async () => {
   const dir = tempDir()
   const store = createStore(dir)
   store.writeTopic('testing.md', 'appeared\n')
-  const r = applyDream({ store, lock: createLock(dir), proposal: proposalFor(), now: () => NOW })
+  const r = await applyDream({ store, lock: createLock(dir), proposal: proposalFor(), now: () => NOW, sleep: noSleep })
   assert.equal(r.ok, true)
   assert.match(r.text, /Applied 0 of 1/)
   assert.match(r.text, /Skipped 1: testing\.md/)
   assert.equal(store.readState().lastDreamAt, undefined)
   assert.equal(readFileSync(join(dir, 'testing.md'), 'utf8'), 'appeared\n')
+})
+
+const twoChanges = () => proposalFor({
+  changes: ['one.md', 'two.md', 'three.md'].map((file) => ({ op: 'add', file, title: file, description: 'd', content: 'x', evidence: [{ sessionId: 'a', role: 'user', quote: 'q' }] })),
+})
+
+test('a failure partway: ok:false, the applied count and backups path in the text, the run record with failed, lastDreamAt moved, lock released', async () => {
+  const dir = tempDir()
+  const real = createStore(dir)
+  let writes = 0
+  const store = { ...real, writeTopic(file, content) { if (++writes === 2) throw new Error('disk full'); return real.writeTopic(file, content) } }
+  const lock = createLock(dir)
+  const r = await applyDream({ store, lock, proposal: twoChanges(), now: () => NOW + 1, sleep: noSleep })
+  assert.equal(r.ok, false)
+  assert.match(r.text, /Applied 1 of 3 change\(s\) before a failure/)
+  assert.match(r.text, /two\.md/)
+  assert.match(r.text, /disk full/)
+  assert.ok(r.text.includes(join(dir, 'backups', 'dream-19700101-000000')))
+  assert.deepEqual(r.applied, [{ op: 'add', file: 'one.md' }])
+  assert.equal(real.readState().lastDreamAt, NOW)
+  const run = JSON.parse(readFileSync(join(dir, 'runs', 'dream-19700101-000000-applied.json'), 'utf8'))
+  assert.equal(run.failed.file, 'two.md')
+  assert.match(run.failed.message, /disk full/)
+  assert.deepEqual(run.notAttempted, ['three.md'])
+  assert.deepEqual(run.applied, [{ op: 'add', file: 'one.md' }])
+  assert.ok(lock.tryAcquire(), 'the lock was released')
+})
+
+test('a failure on the very first change moves nothing: lastDreamAt stays unset but the run record is written', async () => {
+  const dir = tempDir()
+  const real = createStore(dir)
+  const store = { ...real, writeTopic() { throw new Error('read-only') } }
+  const r = await applyDream({ store, lock: createLock(dir), proposal: twoChanges(), now: () => NOW, sleep: noSleep })
+  assert.equal(r.ok, false)
+  assert.match(r.text, /Applied 0 of 3/)
+  assert.equal(real.readState().lastDreamAt, undefined)
+  const run = JSON.parse(readFileSync(join(dir, 'runs', 'dream-19700101-000000-applied.json'), 'utf8'))
+  assert.equal(run.failed.file, 'one.md')
 })

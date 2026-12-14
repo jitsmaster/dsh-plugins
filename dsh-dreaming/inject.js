@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isDelegated } from './gather.js'
+import { sha256 } from './store.js'
 
 const SOURCE = { kind: 'plugin:dreaming' }
 
@@ -20,6 +21,15 @@ export function buildMemoryMessage({ index, dir, maxChars = 6000 }) {
   ].join('\n')
 }
 
+/** The index text, but only while it is byte-for-byte what the store last wrote (state.indexSha): a MEMORY.md edited or planted by anything else is not injected. */
+function trustedIndex(store) {
+  try {
+    const index = store.readIndex()
+    const recorded = store.readState?.().indexSha
+    return typeof recorded === 'string' && index && sha256(index) === recorded ? index : undefined
+  } catch { return undefined }
+}
+
 /** Appends the memory index to a top-level session's first step. Same mechanism as dsh-hooks-tts/action-items.js. Sub-agent and side sessions get nothing. */
 export function installMemoryInjection(ctx, { store, maxChars = 6000, make = makeMessage } = {}) {
   const seen = new Set()
@@ -28,7 +38,8 @@ export function installMemoryInjection(ctx, { store, maxChars = 6000, make = mak
     if (downstream?.kind !== 'enter' || !agent?.id || seen.has(agent.id)) return downstream
     seen.add(agent.id)
     if (isDelegated(agent.session?.header)) return downstream
-    const text = buildMemoryMessage({ index: store.readIndex(), dir: store.dir, maxChars })
+    const index = trustedIndex(store)
+    const text = index && buildMemoryMessage({ index, dir: store.dir, maxChars })
     return text ? { ...downstream, messages: [...downstream.messages, make(text)] } : downstream
   })
 }
