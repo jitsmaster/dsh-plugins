@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { readText, writeAtomic } from './atomic-file.js'
 import { QUEUE_VERSION } from './hub-store.js'
 
-const ENDED = new Set(['question', 'permission'])
+const ENDED = new Set(['question', 'permission', 'dream'])
 const usable = (i) => i && typeof i.id === 'string' && typeof i.type === 'string'
 
 /** One private legacy file copied into the hub folder, once (an existing hub copy is kept). */

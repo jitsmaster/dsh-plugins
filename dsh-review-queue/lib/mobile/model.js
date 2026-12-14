@@ -75,7 +75,8 @@ function buildListModel(core, snap, filter) {
   const found = core.filterItems(open, { type: 'all', query: f.query })
   const byType = {}
   for (const it of found) byType[it.type] = (byType[it.type] || 0) + 1
-  const typeCount = (type) => (type === 'all' ? found.length : byType[type] || 0)
+  // A type the All list leaves out (the dreaming proposals) is counted from its own filter, as the desktop tabs do.
+  const typeCount = (type) => (type === 'all' ? found.length : type === 'dream' ? core.filterItems(open, { type: 'dream', query: f.query }).length : byType[type] || 0)
   // The same for Resolved: the search and the type once, then who resolved it.
   const resolvedFound = core.filterItems(resolved, { type: resolvedType, query: f.query })
   const resolvedCounts = core.resolvedCounts(resolved, { type: resolvedType, query: f.query }) // the one counting rule, shared with the desktop

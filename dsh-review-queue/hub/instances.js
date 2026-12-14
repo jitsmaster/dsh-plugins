@@ -20,8 +20,8 @@ export const ORPHAN_KEEP_MS = 24 * 3600 * 1000
 const ID = /^[A-Za-z0-9]{4,32}$/
 /** The largest pid process.kill accepts (a signed 32-bit integer); a pid outside 1..MAX_PID is not stored. */
 const MAX_PID = 0x7fffffff
-const ENDED = new Set(['question', 'permission'])
-/** Only work that outlives its process can change hands: a question or permission died with the app that held its promise. */
+const ENDED = new Set(['question', 'permission', 'dream'])
+/** Only work that outlives its process can change hands: a question, permission or dream card died with the app that held its promise (the waiting /dream). */
 const ADOPTABLE = new Set(['completed', 'pr-merged', 'archive', 'todo', 'onhold', 'pr-status'])
 /** `decision` is written only by the app's own triage runner (local store). The owner sync carries it as a trusted op (hub-store validates its shape); every other path (agent ops) still cannot set it. */
 const BLOCKED = [...HUB_FIELDS, '__proto__']

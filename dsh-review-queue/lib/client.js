@@ -214,6 +214,8 @@ window.__ModuleLoader__.load({
 				case "resumed": return "Resumed";
 				case "dismissed": return "Dismissed";
 				case "recovered": return "No longer cut off (it continued or ended)";
+				case "dream-applied": return "Memory changes applied";
+				case "dream-rejected": return "Memory changes rejected";
 				case "held": return "Put on hold";
 				case "released": return "Taken off hold";
 				case "continued": return r.by === "ticket" ? "Continued: the ticket changed" + (r.changes && r.changes.length ? " (" + r.changes.join("; ") + ")" : "") : "Continued from hold";
@@ -343,7 +345,12 @@ window.__ModuleLoader__.load({
 			return { files, more: all.length - files.length, total: all.length };
 		}
 		/** Heading of a card: the task title, else the session title. */
-		const cardTitle = (item) => (isLimitSigninItem(item) ? "Session limit reached" : plainAction(item && (item.title || (isFollowUp(item) ? followUpTitle(item) : item.sessionTitle))) || "Untitled");
+		/** The heading of a dream card: how many memory changes it proposes (the chip already says Dreaming). */
+		function dreamTitle(item) {
+			const n = item.payload && Array.isArray(item.payload.changes) ? item.payload.changes.length : 0;
+			return n ? n + " memory change" + (n === 1 ? "" : "s") + " proposed" : "Memory changes proposed";
+		}
+		const cardTitle = (item) => (isLimitSigninItem(item) ? "Session limit reached" : item && item.type === "dream" ? dreamTitle(item) : plainAction(item && (item.title || (isFollowUp(item) ? followUpTitle(item) : item.sessionTitle))) || "Untitled");
 
 		/** Id of the item to open once `id` leaves the list: the highest-priority other item (lowest tier number; ties go to the earlier one in the list; no tier ranks last). `exclude` (ids, optional) are other cards the same action resolves too. Undefined when nothing else is open. */
 		function nextByPriority(items, id, exclude) {
@@ -395,6 +402,8 @@ window.__ModuleLoader__.load({
 			return () => target.removeEventListener("keydown", onKey);
 		}
 
+		/** Whether an item belongs to the Waiting list (type All): the held queue and the dreaming proposals have their own views. Shared with the phone, which uses it for its empty state too. */
+		const isWaitingListItem = (it) => !!it && it.type !== "onhold" && it.type !== "dream";
 		/** Filter by type ("all" or an item type) and by text: every word must appear in the title, session, workspace, summary or question. */
 		function filterItems(items, f) {
 			const type = (f && f.type) || "all";
@@ -402,7 +411,7 @@ window.__ModuleLoader__.load({
 			const words = ((f && f.query) || "").toLowerCase().split(/\s+/).filter(Boolean);
 			return (items || []).filter((it) => {
 				if (type !== "all" && it.type !== type) return false;
-				if (type === "all" && (it.type === "onhold" || it.type === "dream")) return false; // dreaming proposals have their own tab, never part of the waiting list // the held queue is its own view ("onhold"), never part of the waiting list
+				if (type === "all" && !isWaitingListItem(it)) return false; // the held queue ("onhold") and the dreaming proposals ("dream") are their own views, never part of the waiting list
 				if (resolvedBy !== "all" && it.status === "resolved" && isAiHandled(it) !== (resolvedBy === "ai")) return false;
 				if (!words.length) return true;
 				const p = it.payload || {};
@@ -751,6 +760,7 @@ function imageFilesOf(data) {
 						if (isLimitSigninItem(item)) return row("limit-signin", "Session limit reached", "user", true);
 						return row("paused", "Paused by a restart", "session", false);
 				case "onhold": return row("held", "On hold", "ticket", false);
+				case "dream": return row("dream", "Dreaming", "user", false); // a memory proposal has its own tab and never counts as waiting on you
 				case "pr-status": return row("pr-status", "PR status", "user", !!item.payload && item.payload.needsYou > 0, true);
 				case "todo":
 					switch (item.state) {
@@ -1221,7 +1231,7 @@ function imageFilesOf(data) {
 			"session-gone": "That session no longer exists, so it cannot be resumed.", "not-paused": "That only applies to a paused session.", "no-scanner": "The scan for paused sessions is switched off in this app.", "no-power": "Pausing and quitting is not available in this app.",
 			"excluded-session": "That session sent this message, so it cannot be the target. Pick another one.", "bad-source": "The sending session is not valid, so this message was not queued.", "no-workspace": "Pick a workspace first.", "no model available": "No model is available to write that right now.", "LLM error": "The model could not do that. Try again.", "unknown-workspace": "That workspace no longer exists.", "empty-query": "Say which session this is for.", "unknown-session": "That session is not in the list any more. Pick another one.", "too-many-follow-ups": "Too many follow-ups are waiting: confirm or cancel one first.", "not-confirmable": "That todo is already being started or is done.", "not-todo": "That only applies to a todo.", "no-handoff": "That session has no handoff note to follow.", "not-followable": "That card has no handoff to follow.", "unavailable": "Following a handoff is not available in this app.", "follow-busy": "A follow-up is already in progress for that card.", "failed": "The follow-up session could not be started. Try again.", "pr-open": "Its pull request is still open, so the session keeps polling it (or, for a PR just created, is still being handed over). Archive it once the PR is merged or abandoned, or the hand-over is finished.",
 			"bad-email": "That email address is not valid.", "bad-code": "That code is not valid.", "no-run": "No sign-in is running. Start it again.", "no-limit-signin": "Signing in after a session limit is not available in this app.", "post-failed": "The message could not be sent to the session.", "not-a-session": "That item is not a session, so nothing can be sent to it.", "paused": "That session was paused by a restart. Resume it at the PC first.", "onhold": "That session is on hold. Continue it first (or release it).", "not-holdable": "Only finished work or a paused session can be put on hold.", "no-onhold": "Putting a session on hold is not available in this app.", "busy": "A message to that session is already on its way. Try again in a moment.",
-			"triage-off": "AI handling is switched off in this app.", "not-ai-resolved": "That item was not handled by the AI.", "already-reviewed": "That AI decision was already reviewed.", "bad-review": "That review is not valid.", "bad-rule": "That rule no longer exists.", "bad-mode": "That mode is not valid.", "bad-input": "That request was incomplete. Refresh and try again.",
+			"triage-off": "AI handling is switched off in this app.", "not-ai-resolved": "That item was not handled by the AI.", "already-reviewed": "That AI decision was already reviewed.", "bad-review": "That review is not valid.", "bad-rule": "That rule no longer exists.", "bad-mode": "That mode is not valid.", "bad-input": "That request was incomplete. Refresh and try again.", "not-waiting": "That dream is no longer waiting. Run /dream again.",
 				"bad-images": "An attached image is not valid. Remove it and paste it again.", "too-many-images": "At most " + IMAGE_MAX + " images can be attached.", "unknown-image": "An attached image is no longer on the PC. Remove it and paste it again.", "bad-image": "That is not an image the session can take (png, jpeg, webp or gif).", "too-large": "That image is over 8 MB.",
 		};
 
@@ -1999,7 +2009,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			+ ".rq-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.rq-meta{margin-left:auto;flex:none;color:var(--rq-mute);font-size:12px;display:flex;gap:8px}"
 			+ ".rq-left{color:var(--rq-warn);font-variant-numeric:tabular-nums}.rq-left.soon{color:var(--rq-err);font-weight:600}"
 			+ ".rq-text{white-space:pre-wrap;word-break:break-word}.rq-clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}"
-			+ ".rq-sub{color:var(--rq-mute);font-size:12px}.rq-opt-label{color:var(--rq-mute);font-size:12px;font-weight:400}.rq-aibadge{background:var(--rq-accent,#3b82f6);color:#fff}.rq-aid{margin:6px 0}.rq-col{display:flex;flex-direction:column;gap:6px}.rq-ai{font-style:italic;border-left:3px solid var(--rq-mute);padding-left:8px;margin:4px 0}.rq-opts{display:flex;flex-direction:column;gap:6px}.rq-chips{display:flex;flex-wrap:wrap;gap:6px}"
+			+ ".rq-sub{color:var(--rq-mute);font-size:12px;overflow-wrap:anywhere}.rq-opt-label{color:var(--rq-mute);font-size:12px;font-weight:400}.rq-aibadge{background:var(--rq-accent,#3b82f6);color:#fff}.rq-aid{margin:6px 0}.rq-col{display:flex;flex-direction:column;gap:6px}.rq-ai{font-style:italic;border-left:3px solid var(--rq-mute);padding-left:8px;margin:4px 0}.rq-opts{display:flex;flex-direction:column;gap:6px}.rq-chips{display:flex;flex-wrap:wrap;gap:6px}"
 			+ ".rq-opt{display:flex;gap:8px;align-items:flex-start;text-align:left;border:1px solid var(--rq-border);border-radius:7px;padding:8px 10px;background:var(--rq-base)}"
 			+ ".rq-opt:hover:not(:disabled){background:var(--rq-hover)}.rq-opt.on{border-color:var(--rq-accent);background:var(--rq-layer2)}.rq-opt .d{color:var(--rq-mute);font-size:12px}"
 			+ ".rq-star{color:var(--rq-warn)}.rq-pill{border:1px solid var(--rq-border);border-radius:9px;padding:1px 8px;font-size:12px;color:var(--rq-mute)}"
@@ -2446,8 +2456,8 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 					item.ownerState === "gone" && item.owner && item.type !== "paused" && item.type !== "onhold" ? h("button", { className: "rq-btn", disabled: st.busy[item.id], title: "Remove this card: its app is not running", onClick: () => act("/v1/discard", { id: item.id }, item.id, { advance: true }) }, "Dismiss") : null,
 					h("button", { className: "rq-btn rq-play", disabled: st.busy[item.id], title: reading ? "Stop reading" : "Read the whole message aloud", "aria-pressed": reading, onClick: () => (reading ? act("/v1/stop", {}, item.id) : act("/v1/read", { id: item.id }, item.id)) }, reading ? "■ Stop reading" : "▶ Read aloud"),
 					item.archivable === true && item.type !== "todo" && item.type !== "archive" && item.type !== "pr-merged" ? h("button", { className: "rq-btn", disabled: st.busy[item.id], title: "Archive this session now (stops anything it is still running)", onClick: () => act("/v1/archive-session", { id: item.id }, item.id, { advance: true, exclude: sessionIds(state.snap ? state.snap.open : [], item) }) }, st.busy[item.id] ? "Archiving…" : "Archive session") : null,
-					hostApi.openSession && item.type !== "todo" ? h("button", { className: "rq-link", onClick: () => openSession(item) }, "Open session ↗") : null,
-					hostApi.openSession && item.type !== "todo" && canViewChanges() ? h("button", { className: "rq-link", title: "Open the session and show its changes in the Git tab of the right panel", onClick: () => viewChanges(item) }, "Git view") : null));
+					hostApi.openSession && item.type !== "todo" && item.sessionId ? h("button", { className: "rq-link", onClick: () => openSession(item) }, "Open session ↗") : null,
+					hostApi.openSession && item.type !== "todo" && item.sessionId && canViewChanges() ? h("button", { className: "rq-link", title: "Open the session and show its changes in the Git tab of the right panel", onClick: () => viewChanges(item) }, "Git view") : null));
 		}
 
 		/** The Hold button of a Done or Paused card: it opens the Hold dialog (DialogHost). */
@@ -3079,11 +3089,11 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const open = listed ? visibleOpen() : NO_ITEMS;
 			const sel = listed ? currentItem() : undefined;
 			const withPanel = panelShown(st, sel);
-			const none = st.showHeld ? "No session is on hold." : snap && snap.open.some((i) => i.type !== "onhold") ? "Nothing matches this filter." : "Nothing waiting on you.";
+			const none = st.showHeld ? "No session is on hold." : snap && snap.open.some(isWaitingListItem) ? "Nothing matches this filter." : "Nothing waiting on you.";
 			const banner = st.error ? h("div", { className: "rq-banner" }, st.error) : null;
 			// With no open item at all the tip shows in the right panel (the detail pane, empty then); the left list keeps only the message.
 			// The narrow layout hides both panes and shows one column, so there the tip sits under the message. Never next to cards, never in Resolved.
-			const tip = listed && snap && !st.showHeld && !snap.open.some((i) => i.type !== "onhold") && snap.tip ? h(TipCard, { tip: snap.tip }) : null;
+			const tip = listed && snap && !st.showHeld && !snap.open.some(isWaitingListItem) && snap.tip ? h(TipCard, { tip: snap.tip }) : null;
 			const emptySide = h("div", { className: "rq-emptywrap" }, h("div", { className: "rq-empty" }, none));
 			const empty = h("div", { className: "rq-emptywrap" }, h("div", { className: "rq-empty" }, none), tip);
 			if (listed) requestGroupsUi(() => set({ groupsReady: true })); // the flat list stays until the module is there
@@ -3177,7 +3187,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		}
 
 		/** Pure card helpers the phone page (lib/mobile) reuses by loading this file with a stub React; keep them free of React and of this module's state. */
-		exports.shared = { prStatusLines, resolvedSessionLine, raisedText, resolvedBody, todoSendLabel, handoffFollowable, isAiResolved, isAutoCleared, isAiHandled, aiReportChip, stageOf, detachedNote, triageNote, tierChip, mergedNote, isReopenable, nextByPriority, filterItems, similarCount, similarIds, sessionIds, mdInline, mdBlocks, actionTokens, plainAction, cardTitle, fmtAge, fmtLeft, toggleChoice, buildAnswers, answerText, resolutionText, aiDetail, RESOLVED_BY, RESOLVED_LABELS, resolvedCounts, aiUnseenCount, typeLabel, itemTypeLabel, errorText, pruneSaved, sinceOf, sessionsText, sessionsTitle, tipSentences, detailsOpen, isSendKey, recommended, waitingCount, pausedCount, pausedFacts, heldCount, heldFacts, FILTER_TYPES, filterBarVisible, todoLine, todoCardState, todoSelect, todoTarget, recordText, promotionHint, ruleModeLabel, lessonLine };
+		exports.shared = { isWaitingListItem, prStatusLines, resolvedSessionLine, raisedText, resolvedBody, todoSendLabel, handoffFollowable, isAiResolved, isAutoCleared, isAiHandled, aiReportChip, stageOf, detachedNote, triageNote, tierChip, mergedNote, isReopenable, nextByPriority, filterItems, similarCount, similarIds, sessionIds, mdInline, mdBlocks, actionTokens, plainAction, cardTitle, fmtAge, fmtLeft, toggleChoice, buildAnswers, answerText, resolutionText, aiDetail, RESOLVED_BY, RESOLVED_LABELS, resolvedCounts, aiUnseenCount, typeLabel, itemTypeLabel, errorText, pruneSaved, sinceOf, sessionsText, sessionsTitle, tipSentences, detailsOpen, isSendKey, recommended, waitingCount, pausedCount, pausedFacts, heldCount, heldFacts, FILTER_TYPES, filterBarVisible, todoLine, todoCardState, todoSelect, todoTarget, recordText, promotionHint, ruleModeLabel, lessonLine };
 		exports.inject = inject;
 		exports.apply = apply;
 		exports.HeaderAnchor = HeaderAnchor;
@@ -3190,7 +3200,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		Object.assign(exports.__test, { PrStatusBody, resolvedSessionLine, raisedText, resolvedBody, hasResolvedBody, ResolvedBody, mdNodes, Md, CompletedBody, PermissionBody, ResolvedCard, actionTokens, plainAction, actionNodes });
 		Object.assign(exports.__test, { patchForm, openTodoForm, closeTodoForm, installDraftFlush, canTune, nextFormAfterTune, tuneTodo, undoTune, setTuneAnswer, applyTuneAnswers, skipTuneQuestions, revealSessionRow, setHostOpen: (fn) => { hostApi.openSession = fn; }, setHostSidebar: (fn) => { hostApi.sidebar = fn; }, openGitTab, viewChanges, canViewChanges, imageFilesOf, addImages, removeImage, clearImages, TodoForm, loadEfforts });
 		Object.assign(exports.__test, { hotkeyAction, installHotkey, act, errorText, openSession, resolvedOpenAction, isButtonClick, Panel, PhoneHost, loadPhonePanel, viewOf, setView, nextTabId, openDialog, closeDialog, overlayKey, setPhoneImporter: (fn) => { phoneImporter = fn; phonePanel = undefined; } });
-		Object.assign(exports.__test, { loadGitView });
+		Object.assign(exports.__test, { loadGitView, DreamBody });
 		Object.assign(exports.__test, { isChaseForm, openChaseSession, loadPrChase, tickPrChase, prChaseBody, prChaseSummary, runPrChase, PrChasePanel, PrChaseDialog, showPrChaseDialog, closePrChaseDialog, chaseCounts });
 		Object.assign(exports.__test, { Overlay, registerPanelView, openPanel, closePanel, togglePanel, togglePanelFull, panelShown, panelAvailable, PanelPane, Head });
 		Object.assign(exports.__test, { cardText, isCommitCard, changeLinks, loadChanges, ChangesRow, DiffPanelView, confirmLeavePanel, isPanelDirty: () => panelDirty });

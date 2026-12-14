@@ -466,7 +466,7 @@ export function createReviewQueue({ store, capture, controllerOf, instanceId, re
     /** Resolves to 'apply' or 'reject' when the user decides on the card; 'gone' when the card is closed another way, was never open, or `signal` aborts (the card is then closed as cancelled). */
     dreamDecision(id, { signal } = {}) {
       const item = openItem(id)
-      if (!item || item.type !== 'dream') return Promise.resolve('gone')
+      if (!item || item.type !== 'dream' || dreamWaiters.has(id)) return Promise.resolve('gone') // a second waiter must not replace (and strand) the first
       return new Promise((resolve) => {
         const settle = (decision) => {
           if (!dreamWaiters.delete(id)) return
@@ -485,7 +485,9 @@ export function createReviewQueue({ store, capture, controllerOf, instanceId, re
       const item = openItem(id)
       if (!item) return { ok: false, error: 'not-open' }
       if (item.type !== 'dream') return { ok: false, error: 'not-dream' }
-      dreamWaiters.get(id)?.(decision)
+      // No /dream waits for this card (the app restarted or the plugin reloaded): nothing can be applied, so the card is closed instead of recorded as applied.
+      if (!dreamWaiters.has(id)) { store.resolve(id, { kind: 'cancelled', by: 'dream-orphan' }); return { ok: false, error: 'not-waiting' } }
+      dreamWaiters.get(id)(decision)
       return store.resolve(id, { kind: decision === 'apply' ? 'dream-applied' : 'dream-rejected', by: 'card' }) ? { ok: true } : { ok: false, error: 'not-open' }
     },
     /** Archives the session of a merged-PR or archive-offer item (the card's button), then closes the item. Running work of that session is stopped. */

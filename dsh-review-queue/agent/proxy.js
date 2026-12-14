@@ -85,7 +85,7 @@ export function createProxy({ queue, serve, hubUrl, secret, instanceId, mirror =
    * The id of the tip the desktop shows for the hub snapshot with this id, '' for none: only while the hub's list is empty, as its last full answer said. The
    * agent's mirror of the hub list is only a hint before there was such an answer: a lagging mirror can cost one full fetch, never a loop.
    */
-  const nothingWaits = (open) => Array.isArray(open) && !open.some((i) => i.type !== 'onhold') // held sessions wait for nobody
+  const nothingWaits = (open) => Array.isArray(open) && !open.some((i) => i.type !== 'onhold' && i.type !== 'dream') // held sessions and a dream card wait for nobody
   const tipIdFor = (snapshotId) => ((lastFull && lastFull.id === snapshotId ? lastFull.empty : nothingWaits(mirror()?.open)) ? tipOf()?.id ?? '' : '')
   const localState = () => { const s = queue.snapshot(); return { focusId: s.focusId, reading: s.reading, ui: s.ui, tipSurvey: s.tipSurvey } }
 
@@ -195,7 +195,7 @@ export function createProxy({ queue, serve, hubUrl, secret, instanceId, mirror =
       return localRound({ res, since, remaining, closed, want })
     }
     // A list that is not empty hides the tip: its reading ends too (before the local state is read for the answer).
-    if (!r.json.unchanged && r.json.open.some((i) => i.type !== 'onhold')) { try { queue.stopTip?.() } catch { /* nothing to stop */ } }
+    if (!r.json.unchanged && r.json.open.some((i) => i.type !== 'onhold' && i.type !== 'dream')) { try { queue.stopTip?.() } catch { /* nothing to stop */ } }
     const now = localState()
     if (r.json.unchanged) {
       const same = now.focusId === local.focusId && now.reading === local.reading && now.ui?.seq === local.ui?.seq && surveyKeyOf(now.tipSurvey) === surveyKeyOf(local.tipSurvey) && (want.tip ? tipIdFor(parts?.[0]) : '') === tipId

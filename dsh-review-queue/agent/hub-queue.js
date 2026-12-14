@@ -46,7 +46,7 @@ export function createHubQueue({ local, client, speaker, controllerOf = () => un
   const emit = () => { for (const l of [...listeners]) { try { l() } catch { /* one bad listener must not stop the others */ } } }
   view.onChange(() => {
     // The tip is only on screen while the merged list is empty: an item of any app ends its reading, even though this app's own store holds none.
-    if (mirror.snapshot().open.some((i) => i.type !== 'onhold')) local.stopTip?.() // held sessions wait for nobody
+    if (mirror.snapshot().open.some((i) => i.type !== 'onhold' && i.type !== 'dream')) local.stopTip?.() // held sessions and a dream card wait for nobody
     emit()
   })
   local.onChange(emit)
@@ -143,7 +143,15 @@ export function createHubQueue({ local, client, speaker, controllerOf = () => un
     offerArchive: (info) => local.offerArchive(info),
     offerDream: (info) => local.offerDream(info), // the dream card lives in this app: the plugin waits here for the decision
     dreamDecision: (id, opts) => local.dreamDecision(id, opts),
-    decideDream: (id, decision) => action('dream-decide', { id, decision }, () => local.decideDream(id, decision)),
+    // An older hub does not know dream-decide (unknown-action) and an unreachable one cannot be asked: a card of this app is then decided by the local service (a card that is not here is the hub's answer).
+    decideDream(id, decision) {
+      if (!hubMode()) return local.decideDream(id, decision)
+      return through('dream-decide', { id, decision }).then((r) => {
+        if (r?.error !== 'hub-unreachable' && r?.error !== 'unknown-action') return r
+        const mine = local.decideDream(id, decision)
+        return mine.ok || (mine.error !== 'not-open' && mine.error !== 'not-dream') ? mine : r
+      })
+    },
     todoIdle: () => local.todoIdle(),
     uiCommand: (cmd) => local.uiCommand(cmd),
     scanPaused: () => local.scanPaused(), // the session logs are on this PC: always this app that scans
