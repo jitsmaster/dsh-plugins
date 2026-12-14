@@ -1,0 +1,70 @@
+import { redact } from './redact.js'
+
+const KEEP_TYPES = ['user/message', 'assistant/message']
+const USER_MAX = 800
+const ASSISTANT_MAX = 1200
+
+const oneBlock = (t) => String(t ?? '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim()
+const clip = (t, n) => (t.length > n ? t.slice(0, n) + '…' : t)
+
+/** A sub-agent or side session is written by another agent, not by the user: its first "user" message is a prompt the assistant wrote. Never evidence. */
+export const isDelegated = (h) => h?.origin === 'subagent' || h?.origin === 'side' || (h?.parentSession !== undefined && h?.parentSession !== null)
+
+/**
+ * Reads recent top-level sessions through the session-query service and keeps only what is evidence for memory: the user's messages and, for each,
+ * the assistant's last message before the next user message (its conclusion). Tool calls and results, reasoning and delegated sessions are skipped.
+ * Everything is redacted and capped BEFORE it can reach a model. `text` of each session is exactly what the model is shown (quotes are verified against it).
+ */
+export async function gatherSessions({ query, since = 0, maxSessions = 20, maxCharsPerSession = 6000, maxTotalChars = 60000, excludeIds = [], signal } = {}) {
+  const skipped = { delegated: 0, empty: 0, unreadable: 0, excluded: 0 }
+  const sessions = []
+  let total = 0
+  const records = await query.filterSessions([], signal)
+  const exclude = new Set(excludeIds)
+  for (const record of records) {
+    if (sessions.length >= maxSessions || total >= maxTotalChars) break
+    const header = record?.header
+    if (!header?.id) continue
+    if (isDelegated(header)) { skipped.delegated++; continue }
+    if (exclude.has(header.id)) { skipped.excluded++; continue }
+    let docs
+    try { docs = await query.filterEvents(header.id, [{ kind: 'type', values: KEEP_TYPES }]) } catch { skipped.unreadable++; continue }
+    docs = (Array.isArray(docs) ? docs : []).filter((d) => typeof d?.text === 'string' && d.text.trim() && (typeof d.time !== 'number' || d.time >= since))
+    if (!docs.length) { skipped.empty++; continue }
+
+    const turns = []
+    let lastAssistant
+    const flush = () => { if (lastAssistant) { turns.push(lastAssistant); lastAssistant = undefined } }
+    for (const d of docs) {
+      if (d.type === 'user/message') { flush(); turns.push({ role: 'user', time: d.time, text: clip(redact(oneBlock(d.text)), USER_MAX) }) }
+      else if (d.type === 'assistant/message') lastAssistant = { role: 'assistant', time: d.time, text: clip(redact(oneBlock(d.text)), ASSISTANT_MAX) }
+    }
+    flush()
+
+    const budget = Math.min(maxCharsPerSession, maxTotalChars - total)
+    const kept = []
+    let used = 0
+    for (const t of turns) { if (used + t.text.length > budget) break; kept.push(t); used += t.text.length }
+    if (!kept.length) { skipped.empty++; continue }
+
+    let title = ''
+    try { title = redact((await query.readTitle?.(header.id, signal))?.title ?? '') } catch { /* untitled */ }
+    sessions.push({
+      id: header.id,
+      title: clip(oneBlock(title), 120),
+      cwd: typeof header.cwd === 'string' ? header.cwd : '',
+      startedAt: header.createdAt,
+      turns: kept,
+      text: kept.map((t) => t.text).join('\n'),
+    })
+    total += used
+  }
+  return { sessions, skipped, chars: total }
+}
+
+/** The session rendered for the model. */
+export function renderSession(s) {
+  const lines = [`### Session ${s.id}${s.title ? ` - ${s.title}` : ''}${s.cwd ? ` (${s.cwd})` : ''}`]
+  for (const t of s.turns) lines.push(`${t.role === 'user' ? 'USER' : 'ASSISTANT'}: ${t.text}`)
+  return lines.join('\n')
+}

@@ -1,0 +1,13 @@
+- insert:
+    - id: dreaming
+      name: dsh-dreaming
+      config:
+        # Where the dream store, reports and state live. Default: ~/.dsh/dreaming
+        # stateDir: C:\path\to\dreaming
+        # Model for the dream pass: { provider, model }. Default: the first Sonnet/Opus model DSH lists, else the first model.
+        # model: { provider: anthropic, model: claude-sonnet-5-5 }
+        # How far back a dry run looks when there has been no earlier dream (days).
+        lookbackDays: 14
+        maxSessions: 20
+        maxCharsPerSession: 6000
+        maxTotalChars: 60000
