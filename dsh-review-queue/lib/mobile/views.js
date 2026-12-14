@@ -339,9 +339,10 @@ function ArchiveBody({ item }) {
   </div>`
 }
 
-/** A /dream proposal: summary, change list, report path; Apply or Reject (nothing is written before Apply). */
+/** A /dream proposal: summary, change list, report path; Apply (after a confirm sheet, it writes memory files) or Reject (nothing is written before Apply). */
 function DreamBody({ item }) {
   const st = useStore()
+  const [ask, setAsk] = useState(false)
   const busy = st.busy[item.id]
   const p = item.payload || {}
   const changes = Array.isArray(p.changes) ? p.changes : []
@@ -350,9 +351,11 @@ function DreamBody({ item }) {
     ${changes.length ? html`<ul class="sub">${changes.map((c, i) => html`<li key=${i}>${String(c.op || '').toUpperCase() + ' ' + c.file + ': ' + c.title}</li>`)}</ul>` : null}
     ${p.reportPath ? html`<div class="sub">Full diff and quoted evidence: ${p.reportPath}</div>` : null}
     <div class="row">
-      <button class="btn pri" disabled=${busy} onClick=${() => actGo('/v1/dream-decide', { id: item.id, decision: 'apply' }, item.id)}>${busy ? 'Applying…' : 'Apply'}</button>
+      <button class="btn pri" disabled=${busy} onClick=${() => setAsk(true)}>${busy ? 'Applying…' : 'Apply…'}</button>
       <button class="btn" disabled=${busy} onClick=${() => actGo('/v1/dream-decide', { id: item.id, decision: 'reject' }, item.id)}>Reject</button>
     </div>
+    ${ask ? html`<${Sheet} title="Apply these memory changes?" lines=${[changes.length + ' change' + (changes.length === 1 ? '' : 's') + ' will be written.', 'The full diff is in the report on the computer; replaced files are backed up first.']} confirmLabel="Apply"
+      onConfirm=${async () => { setAsk(false); await actGo('/v1/dream-decide', { id: item.id, decision: 'apply' }, item.id) }} onCancel=${() => setAsk(false)} />` : null}
   </div>`
 }
 

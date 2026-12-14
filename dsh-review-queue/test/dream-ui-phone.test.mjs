@@ -59,3 +59,15 @@ test('phone resolution text and heading for a dream card come from the shared he
   assert.equal(core.resolutionText({ type: 'dream', resolution: { kind: 'dream-applied' } }), 'Memory changes applied')
   assert.equal(core.cardTitle(dream({ payload: { changes: [{}, {}, {}] } })), '3 memory changes proposed')
 })
+
+
+test('phone Apply opens a confirm sheet first and only the sheet posts the apply decision', () => {
+  const src = readFileSync(join(root, 'lib', 'mobile', 'views.js'), 'utf8')
+  const body = src.slice(src.indexOf('function DreamBody'), src.indexOf('function PrStatusBody'))
+  assert.match(body, /onClick=\$\{\(\) => setAsk\(true\)\}>\$\{busy \? 'Applying…' : 'Apply…'\}/)
+  assert.match(body, /<\$\{Sheet\} title="Apply these memory changes\?"/)
+  const applyPosts = body.match(/decision: 'apply'/g) || []
+  assert.equal(applyPosts.length, 1)
+  assert.ok(body.indexOf("decision: 'apply'") > body.indexOf('<${Sheet}'), 'the apply post sits inside the sheet confirm handler')
+  assert.match(body, /decision: 'reject'/)
+})
