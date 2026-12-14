@@ -41,7 +41,7 @@ The index is injected only if its SHA-256 matches the hash recorded in `state.js
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `stateDir` | `~/.dsh/dreaming` | Store, reports and state |
-| `model` | newest Sonnet, else Opus, else first listed | `{ provider, model }` |
+| `model` | newest Haiku, else another small model (flash, mini, lite, small, fast, nano), else newest Sonnet, else Opus, else first listed | `{ provider, model }`; set it to a Sonnet or Opus for a stronger, costlier dream |
 | `lookbackDays` | 14 | Look-back when there has been no earlier dream |
 | `maxSessions` | 20 | Sessions per dream |
 | `maxCharsPerSession` | 6000 | Characters per session |

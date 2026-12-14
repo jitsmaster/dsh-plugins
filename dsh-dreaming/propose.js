@@ -7,7 +7,8 @@ export const MIN_QUOTE = 8
 export const MAX_FILE_CHARS = 4000
 export const MAX_REASON_CHARS = 200
 const OPS = new Set(['add', 'update', 'delete'])
-const PREFER = [/sonnet/i, /opus/i]
+// Cheapest first: Haiku, then other small or fast models (whole words, so "gemini" is not "mini"), then Sonnet, then Opus.
+const PREFER = [/haiku/i, /\b(flash|mini|lite|small|fast|nano)\b/i, /sonnet/i, /opus/i]
 
 /** Copied from dsh-review-queue/summary.js (packages are separate): reject when the promise is late or the signal aborts. */
 export const within = (promise, ms, signal) => new Promise((resolve, reject) => {
@@ -21,7 +22,7 @@ export const within = (promise, ms, signal) => new Promise((resolve, reject) => 
 /** The version in a model id as a number: claude-sonnet-4-5-2025... is 4.5, claude-sonnet-5-5 is 5.5 (a date is not read as a minor). */
 const versionOf = (id) => { const m = /(\d+)(?:[.-](\d{1,2})(?!\d))?/.exec(String(id)); return m ? Number(m[1]) + (m[2] ? Number(m[2]) / 10 : 0) : 0 }
 
-/** The dream model: the override, else the newest Sonnet, else the newest Opus, else the first model listed. (A dream is rare and reads a lot: a stronger model than the one-line jobs use.) */
+/** The dream model: the override (config.model), else the newest Haiku, else another small model, else the newest Sonnet, else the newest Opus, else the first model listed. Cheap by default; set `model` for a stronger one. */
 export async function pickModel(llm, override, timeoutMs = 15000) {
   if (override?.provider && override?.model) return override
   const providers = await within(Promise.resolve().then(() => llm.listProviders()), timeoutMs)

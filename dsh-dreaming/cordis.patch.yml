@@ -4,8 +4,8 @@
       config:
         # Where the dream store, reports and state live. Default: ~/.dsh/dreaming
         # stateDir: C:\path\to\dreaming
-        # Model for the dream pass: { provider, model }. Default: the newest Sonnet DSH lists, else the newest Opus, else the first model.
-        # model: { provider: anthropic, model: claude-sonnet-5-5 }
+        # Model for the dream pass: { provider, model }. Default: the newest Haiku DSH lists (cheap), else another small model, else the newest Sonnet, else the newest Opus, else the first model.
+        # model: { provider: anthropic, model: claude-sonnet-5-5 }   # stronger, costlier
         # How far back /dream looks when no dream has been applied yet (days).
         lookbackDays: 14
         maxSessions: 20
