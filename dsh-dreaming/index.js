@@ -4,6 +4,7 @@ import { createLock } from './lock.js'
 import { createStore } from './store.js'
 import { runDream, applyDream } from './dream.js'
 import { askApproval } from './approval.js'
+import { askDreamCard } from './dreamcard.js'
 import { installMemoryInjection } from './inject.js'
 
 export const name = 'dreaming'
@@ -39,7 +40,10 @@ export function apply(ctx, config = {}) {
         })
         if (!r.ok) return { kind: 'error', text: r.text }
         if (!r.proposal?.changes.length) return { kind: 'success', text: r.text }
-        const verdict = await askApproval({ questions: get('userQuestions'), agent, proposal: r.proposal, reportPath: r.reportPath, signal: invocation.signal })
+        // The Dreaming card in the review queue first; an older queue, or one that cannot show it, falls back to the question card.
+        let verdict = await askDreamCard({ queue: get('reviewQueue'), proposal: r.proposal, reportPath: r.reportPath, signal: invocation.signal })
+        if (verdict === 'gone') return { kind: 'success', text: `${r.text}\nThe card was closed, nothing was applied. Run /dream again to get a new one.` }
+        if (verdict === 'unavailable') verdict = await askApproval({ questions: get('userQuestions'), agent, proposal: r.proposal, reportPath: r.reportPath, signal: invocation.signal })
         if (verdict === 'unavailable') return { kind: 'success', text: `${r.text}\nNo approval card could be shown, so nothing was applied. Read the report and run /dream again once cards work.` }
         if (verdict === 'reject') return { kind: 'success', text: `${r.text}\nRejected: nothing was applied.` }
         const a = applyDream({ store, lock, proposal: r.proposal, now: config.now })
