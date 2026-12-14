@@ -1,6 +1,6 @@
 # dsh-dreaming: implementation plan
 
-Status: plan only, no code written. Date: 2026-12-14.
+Status: Phases 1 and 2 implemented on branch `feat/dreaming` (manual `/dream`, Dreaming card in `dsh-review-queue` with a question-card fallback, apply with backups and provenance, memory injection). Phases 3-5 not started. Date: 2026-12-14.
 Package: new `dsh-dreaming/` in this repo, sibling of `dsh-review-queue` and `dsh-session-link`.
 
 ## 1. Decisions already made
@@ -109,7 +109,7 @@ Open risks from the spike:
 - Tests for gates, lock, gather filter (subagent sessions excluded) and redaction.
 
 **Phase 2: Approve and apply.**
-- After the report, post a `userQuestions` card (Apply / Reject) with a short summary and the report path.
+- After the report, post a Dreaming card in the review queue (Apply / Reject) with a short summary, the change list and the report path; fall back to a `userQuestions` card when the queue cannot show it.
 - On Apply: back up, write files and index, record provenance per entry, log the run.
 - Memory index injected into new sessions at the first step (global and per-workspace scopes).
 
@@ -131,8 +131,8 @@ Open risks from the spike:
 | Hallucinated merges | Non-destructive proposal, diff review, backups, provenance links, idempotent re-dream |
 | Cost | Token budget, small first batch, cheaper model for the per-session pass |
 | Concurrent writers | Lock with PID and TTL, single-writer rule |
-| Approval card cannot show a long diff | Report file linked from the card; revisit a Review Queue card type only if this proves painful |
+| Approval card cannot show a long diff | Report file linked from the card; the Dreaming card type in the review queue carries only a short summary and the change list |
 
 ## 9. Next step
 
-Phase 1 scaffold, once the user confirms.
+Phase 3 (nightly task) after the user has used `/dream` manually for a while.
