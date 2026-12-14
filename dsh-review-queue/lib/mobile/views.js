@@ -339,6 +339,23 @@ function ArchiveBody({ item }) {
   </div>`
 }
 
+/** A /dream proposal: summary, change list, report path; Apply or Reject (nothing is written before Apply). */
+function DreamBody({ item }) {
+  const st = useStore()
+  const busy = st.busy[item.id]
+  const p = item.payload || {}
+  const changes = Array.isArray(p.changes) ? p.changes : []
+  return html`<div>
+    <div class="text">${p.summary || 'Memory changes proposed.'}</div>
+    ${changes.length ? html`<ul class="sub">${changes.map((c, i) => html`<li key=${i}>${String(c.op || '').toUpperCase() + ' ' + c.file + ': ' + c.title}</li>`)}</ul>` : null}
+    ${p.reportPath ? html`<div class="sub">Full diff and quoted evidence: ${p.reportPath}</div>` : null}
+    <div class="row">
+      <button class="btn pri" disabled=${busy} onClick=${() => actGo('/v1/dream-decide', { id: item.id, decision: 'apply' }, item.id)}>${busy ? 'Applying…' : 'Apply'}</button>
+      <button class="btn" disabled=${busy} onClick=${() => actGo('/v1/dream-decide', { id: item.id, decision: 'reject' }, item.id)}>Reject</button>
+    </div>
+  </div>`
+}
+
 /** The PR status digest: one line per polling session and a Reviewed button only (same lines as the desktop card, from the shared core). */
 function PrStatusBody({ item }) {
   const st = useStore()
@@ -1028,7 +1045,7 @@ function ItemView({ id }) {
   if (!item) return html`<div class="empty">${st.snap ? 'That item is no longer here.' : 'Loading…'}</div>`
   const late = resolved && item.type === 'question' && item.resolution && item.resolution.kind === 'expired'
   const lateDefault = false // the late answer starts closed until the user chooses
-  const Body = item.type === 'question' ? QuestionBody : item.type === 'permission' ? PermissionBody : item.type === 'pr-merged' ? PrMergedBody : item.type === 'pr-status' ? PrStatusBody : item.type === 'archive' ? ArchiveBody : item.type === 'todo' ? TodoBody : item.type === 'paused' ? PausedBody : item.type === 'onhold' ? HeldBody : CompletedBody
+  const Body = item.type === 'question' ? QuestionBody : item.type === 'permission' ? PermissionBody : item.type === 'pr-merged' ? PrMergedBody : item.type === 'pr-status' ? PrStatusBody : item.type === 'archive' ? ArchiveBody : item.type === 'dream' ? DreamBody : item.type === 'todo' ? TodoBody : item.type === 'paused' ? PausedBody : item.type === 'onhold' ? HeldBody : CompletedBody
   const chat = hasThread(item) // every item with a session (not a todo): its conversation below the actions
   const writable = canPost(item) // and a composer at the bottom, except for a paused one (it is resumed at the PC)
   return html`<article class="card">

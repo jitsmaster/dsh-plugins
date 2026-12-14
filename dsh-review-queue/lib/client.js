@@ -235,7 +235,7 @@ window.__ModuleLoader__.load({
 		const text = (v) => (typeof v === "string" ? v : "");
 		const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 		/** The item types whose resolvedBody is decided by type alone (a todo also needs text); a test keeps this in step with resolvedBody. */
-		const BODY_TYPES = new Set(["question", "permission", "completed", "paused", "onhold", "pr-merged", "archive", "pr-status"]);
+		const BODY_TYPES = new Set(["question", "permission", "completed", "paused", "onhold", "pr-merged", "archive", "pr-status", "dream"]);
 		/** Whether resolvedBody would return a body, decided from the type (and a todo's text) alone, so a closed fold never builds its message. */
 		function hasResolvedBody(item) {
 			if (!item || typeof item !== "object") return false;
@@ -293,6 +293,7 @@ window.__ModuleLoader__.load({
 				case "todo": return typeof item.text === "string" && item.text ? { kind: "text", text: item.text } : undefined;
 				case "pr-merged": return { kind: "text", text: (typeof p.prId === "string" || typeof p.prId === "number") && p.prId !== "" ? "Pull request " + p.prId + " was merged." : "A pull request was merged." };
 				case "pr-status": return { kind: "text", text: prStatusLines(p, now).join("\n") };
+				case "dream": return { kind: "text", text: (text(p.summary) || "Memory changes proposed.") + (text(p.reportPath) ? " Report: " + p.reportPath : "") };
 				case "archive": return { kind: "text", text: "This session asked to be archived." + (text(p.reason) ? " Reason: " + p.reason : "") };
 				default: return undefined;
 			}
@@ -401,7 +402,7 @@ window.__ModuleLoader__.load({
 			const words = ((f && f.query) || "").toLowerCase().split(/\s+/).filter(Boolean);
 			return (items || []).filter((it) => {
 				if (type !== "all" && it.type !== type) return false;
-				if (type === "all" && it.type === "onhold") return false; // the held queue is its own view ("onhold"), never part of the waiting list
+				if (type === "all" && (it.type === "onhold" || it.type === "dream")) return false; // dreaming proposals have their own tab, never part of the waiting list // the held queue is its own view ("onhold"), never part of the waiting list
 				if (resolvedBy !== "all" && it.status === "resolved" && isAiHandled(it) !== (resolvedBy === "ai")) return false;
 				if (!words.length) return true;
 				const p = it.payload || {};
@@ -613,7 +614,7 @@ window.__ModuleLoader__.load({
 			return cards.map((c) => [c.id, c.state, (c.places || []).filter((p) => p.ticket).length, c.ticketNote !== undefined && c.ticketNote !== null ? c.ticketNote : "", c.ticketsPending ? "p" : ""].map((v) => String(v).replace(/\|/g, "/")).join(":")).join(",");
 		}
 
-		const TYPE = { question: "Question", permission: "Permission", completed: "Done", "pr-merged": "PR merged", archive: "Archive", todo: "Todo", paused: "Paused", onhold: "On hold", "pr-status": "PR status" };
+		const TYPE = { question: "Question", permission: "Permission", completed: "Done", "pr-merged": "PR merged", archive: "Archive", todo: "Todo", paused: "Paused", onhold: "On hold", "pr-status": "PR status", dream: "Dreaming" };
 		const typeLabel = (t) => TYPE[t] || t;
 		/** The chip text of one item: the pinned session-limit card says "Session limit", every other item its type's label. */
 		const itemTypeLabel = (item) => (isLimitSigninItem(item) ? "Session limit" : typeLabel(item && item.type));
@@ -870,7 +871,7 @@ function imageFilesOf(data) {
 			return "Resuming: " + p.started + " of " + p.total + " started, " + p.running + " working" + (p.waiting > 0 ? ", " + p.waiting + " waiting for a place" : "") + "…";
 		}
 		/** The filter chips, in order ("all" first); the phone page draws the same set. */
-		const FILTER_TYPES = ["all", "completed", "question", "permission", "pr-merged", "todo", "paused", "pr-status"];
+		const FILTER_TYPES = ["all", "completed", "question", "permission", "pr-merged", "todo", "paused", "pr-status", "dream"];
 		/** Who resolved an item, for the Resolved filter. */
 		const RESOLVED_BY = ["all", "me", "ai"];
 		/** The tab labels of RESOLVED_BY (desktop and phone). */
@@ -1994,7 +1995,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			+ ".rq-empty{margin:auto;text-align:center;color:var(--rq-mute);padding:32px 24px}"
 			+ ".rq-card{border:1px solid var(--rq-border);border-radius:9px;background:var(--rq-layer);padding:12px 14px;display:flex;flex-direction:column;gap:10px}.rq-card.sel{border-color:var(--rq-accent)}"
 			+ ".rq-card-h{display:flex;align-items:center;gap:8px;cursor:pointer;min-width:0}.rq-chip{flex:none;padding:1px 8px;border-radius:9px;font-size:11px;font-weight:600;background:var(--rq-layer2)}.rq-tier{opacity:.85}.rq-group-h{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:6px 4px 0;border-bottom:1px solid var(--rq-layer2)}.rq-group-title{font-weight:600}.rq-row-i.new{position:relative;font-weight:600}.rq-row-i.new::after{content:'';position:absolute;left:1px;top:50%;margin-top:-4px;width:8px;height:8px;border-radius:50%;background:var(--rq-ok,#22c55e)}.rq-tier0{outline:1px solid var(--rq-err)}.rq-tier1{outline:1px solid var(--rq-warn)}"
-			+ ".rq-chip.question{color:var(--rq-accent)}.rq-chip.permission{color:var(--rq-warn)}.rq-chip.completed{color:var(--rq-ok)}.rq-chip.pr-merged{color:var(--rq-ok)}.rq-chip.pr-status{color:var(--rq-warn)}.rq-chip.archive{color:var(--rq-warn)}.rq-chip.todo{color:var(--rq-accent)}.rq-chip.paused{color:var(--rq-warn)}.rq-chip.onhold{color:var(--rq-mute)}.rq-pos{flex:none;color:var(--rq-mute);font-size:12px}"
+			+ ".rq-chip.question{color:var(--rq-accent)}.rq-chip.permission{color:var(--rq-warn)}.rq-chip.completed{color:var(--rq-ok)}.rq-chip.pr-merged{color:var(--rq-ok)}.rq-chip.pr-status{color:var(--rq-warn)}.rq-chip.archive{color:var(--rq-warn)}.rq-chip.dream{color:var(--rq-accent)}.rq-chip.todo{color:var(--rq-accent)}.rq-chip.paused{color:var(--rq-warn)}.rq-chip.onhold{color:var(--rq-mute)}.rq-pos{flex:none;color:var(--rq-mute);font-size:12px}"
 			+ ".rq-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.rq-meta{margin-left:auto;flex:none;color:var(--rq-mute);font-size:12px;display:flex;gap:8px}"
 			+ ".rq-left{color:var(--rq-warn);font-variant-numeric:tabular-nums}.rq-left.soon{color:var(--rq-err);font-weight:600}"
 			+ ".rq-text{white-space:pre-wrap;word-break:break-word}.rq-clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}"
@@ -2215,6 +2216,22 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 					h("button", { className: "rq-btn", disabled: busy, title: "Keep the session and clear this item", onClick: () => act("/v1/reviewed", { id: item.id }, item.id, { advance: true }) }, "Keep session")));
 		}
 
+		/** A /dream proposal (dsh-dreaming): a short summary, the change list and the report path; nothing is written until Apply is pressed. */
+		function DreamBody({ item }) {
+			const st = useStore();
+			const busy = st.busy[item.id];
+			const p = item.payload || {};
+			const changes = Array.isArray(p.changes) ? p.changes : [];
+			const decide = (decision) => act("/v1/dream-decide", { id: item.id, decision }, item.id, { advance: true });
+			return h(React.Fragment, null,
+				h("div", { className: "rq-text" }, p.summary || "Memory changes proposed."),
+				changes.length ? h("ul", { className: "rq-sub" }, changes.map((c, i) => h("li", { key: i }, String(c.op || "").toUpperCase() + " " + c.file + ": " + c.title))) : null,
+				p.reportPath ? h("div", { className: "rq-sub" }, "Full diff and quoted evidence: " + p.reportPath) : null,
+				h("div", { className: "rq-row" },
+					h("button", { className: "rq-btn pri", disabled: busy, title: "Write these memory changes (replaced files are backed up first)", onClick: () => decide("apply") }, busy ? "Applying…" : "Apply"),
+					h("button", { className: "rq-btn", disabled: busy, title: "Apply nothing", onClick: () => decide("reject") }, "Reject")));
+		}
+
 		/** A merged pull request: archive the session that worked on it (the follow-up sessions were already told to start). */
 		function PrMergedBody({ item }) {
 			const st = useStore();
@@ -2403,7 +2420,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const now = useNow(item.type === "question" && !!item.expiresAt);
 			const full = forceFull || !!st.expanded[item.id];
 			const left = item.expiresAt ? item.expiresAt - now : undefined;
-			const Body = item.type === "question" ? QuestionBody : item.type === "permission" ? PermissionBody : item.type === "pr-merged" ? PrMergedBody : item.type === "pr-status" ? PrStatusBody : item.type === "archive" ? ArchiveBody : item.type === "todo" ? (isFollowUp(item) ? FollowUpBody : TodoBody) : item.type === "paused" ? (isLimitSigninItem(item) ? LimitSigninBody : PausedBody) : item.type === "onhold" ? OnHoldBody : CompletedBody;
+			const Body = item.type === "question" ? QuestionBody : item.type === "permission" ? PermissionBody : item.type === "pr-merged" ? PrMergedBody : item.type === "pr-status" ? PrStatusBody : item.type === "archive" ? ArchiveBody : item.type === "dream" ? DreamBody : item.type === "todo" ? (isFollowUp(item) ? FollowUpBody : TodoBody) : item.type === "paused" ? (isLimitSigninItem(item) ? LimitSigninBody : PausedBody) : item.type === "onhold" ? OnHoldBody : CompletedBody;
 			const reading = !!(st.snap && st.snap.reading === item.id);
 			const chip = tierChip(item);
 			const toggle = () => { if (onSelect) onSelect(); if (!forceFull) set({ expanded: { ...st.expanded, [item.id]: !full } }); };

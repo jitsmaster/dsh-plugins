@@ -136,7 +136,7 @@ test('client source: the card body and chooser are wired', () => {
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   assert.match(source, /item\.type === "pr-status" \? PrStatusBody/)
   assert.match(source, /\.rq-chip\.pr-status\{/)
-  assert.match(source, /"pr-merged", "todo", "paused", "pr-status"\]/)
+  assert.match(source, /"pr-merged", "todo", "paused", "pr-status", "dream"\]/)
 })
 
 test('phone source: the card has its own body, chip colour and the shared lines (it never falls back to the done card)', () => {
