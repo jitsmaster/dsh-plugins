@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { runDream } from '../dream.js'
+import { runDream, applyDream } from '../dream.js'
 import { createStore } from '../store.js'
 import { createLock } from '../lock.js'
 import { fakeQuery, fakeLlm, tempDir, user, assistant } from './fakes.mjs'
@@ -71,4 +71,51 @@ test('the dream looks back lookbackDays when there was no earlier dream, and sin
   store.writeState({ lastDreamAt: NOW - 30 * 86_400_000 })
   const second = await runDream({ query: fakeQuery(old), llm: fakeLlm(), store, lock: createLock(dir), config: { lookbackDays: 14 }, now: () => NOW })
   assert.match(second.text, /Report:/)
+})
+
+const proposalFor = (over = {}) => ({
+  runId: 'dream-19700101-000000',
+  startedAt: NOW,
+  existing: [],
+  sessions: ['a'],
+  changes: [{ op: 'add', file: 'testing.md', title: 'Testing', description: 'd', content: 'Run tests.', evidence: [{ sessionId: 'a', role: 'user', quote: 'q' }] }],
+  ...over,
+})
+
+test('applyDream with the lock held applies nothing and says so', () => {
+  const dir = tempDir()
+  const lock = createLock(dir)
+  const held = lock.tryAcquire()
+  const store = createStore(dir)
+  const r = applyDream({ store, lock, proposal: proposalFor(), now: () => NOW + 5 })
+  assert.equal(r.ok, false)
+  assert.match(r.text, /holds the lock; nothing was applied/)
+  assert.ok(!existsSync(join(dir, 'testing.md')))
+  held.release()
+})
+
+test('applyDream sets lastDreamAt to the dream start, not the apply time, writes an applied run and releases the lock', () => {
+  const dir = tempDir()
+  const lock = createLock(dir)
+  const store = createStore(dir)
+  const r = applyDream({ store, lock, proposal: proposalFor(), now: () => NOW + 60_000 })
+  assert.equal(r.ok, true)
+  assert.match(r.text, /Applied 1 of 1 change\(s\)/)
+  assert.equal(store.readState().lastDreamAt, NOW)
+  assert.equal(readFileSync(join(dir, 'testing.md'), 'utf8'), 'Run tests.\n')
+  const run = JSON.parse(readFileSync(join(dir, 'runs', 'dream-19700101-000000-applied.json'), 'utf8'))
+  assert.equal(run.appliedAt, NOW + 60_000)
+  assert.ok(lock.tryAcquire(), 'the lock was released')
+})
+
+test('applyDream with nothing applied leaves lastDreamAt unset and reports the skips', () => {
+  const dir = tempDir()
+  const store = createStore(dir)
+  store.writeTopic('testing.md', 'appeared\n')
+  const r = applyDream({ store, lock: createLock(dir), proposal: proposalFor(), now: () => NOW })
+  assert.equal(r.ok, true)
+  assert.match(r.text, /Applied 0 of 1/)
+  assert.match(r.text, /Skipped 1: testing\.md/)
+  assert.equal(store.readState().lastDreamAt, undefined)
+  assert.equal(readFileSync(join(dir, 'testing.md'), 'utf8'), 'appeared\n')
 })

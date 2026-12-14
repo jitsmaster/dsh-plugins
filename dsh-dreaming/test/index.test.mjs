@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { apply } from '../index.js'
 import { createStore } from '../store.js'
 import { fakeQuery, fakeLlm, tempDir, user } from './fakes.mjs'
@@ -20,6 +22,52 @@ const goodServices = () => ({
     { header: { id: 'me', createdAt: 1 }, events: [user('this very session /dream', NOW - 10)] },
   ]),
   llm: fakeLlm({ answer }),
+})
+
+const asking = (selected) => ({ calls: [], ask: async function (req) { this.calls.push(req); return { answers: [{ id: 'dream', selected }] } } })
+
+test('Apply on the card writes the memory file, its index and lastDreamAt', async () => {
+  const q = asking(['Apply'])
+  const { def, dir } = load({ ...goodServices(), userQuestions: q })
+  const r = await def.handler(invocation())
+  assert.equal(r.kind, 'success')
+  assert.match(r.text, /Applied 1 of 1 change\(s\)/)
+  assert.equal(q.calls.length, 1)
+  assert.equal(readFileSync(join(dir, 'testing.md'), 'utf8'), 'Run tests.\n')
+  assert.match(readFileSync(join(dir, 'MEMORY.md'), 'utf8'), /testing\.md/)
+  assert.equal(createStore(dir).readState().lastDreamAt, NOW)
+})
+
+test('Reject on the card applies nothing', async () => {
+  const { def, dir } = load({ ...goodServices(), userQuestions: asking(['Reject']) })
+  const r = await def.handler(invocation())
+  assert.equal(r.kind, 'success')
+  assert.match(r.text, /Rejected: nothing was applied/)
+  assert.ok(!existsSync(join(dir, 'testing.md')))
+  assert.equal(createStore(dir).readState().lastDreamAt, undefined)
+})
+
+test('without a card service nothing is applied and the answer says so', async () => {
+  const { def, dir } = load(goodServices())
+  const r = await def.handler(invocation())
+  assert.equal(r.kind, 'success')
+  assert.match(r.text, /No approval card could be shown, so nothing was applied/)
+  assert.ok(!existsSync(join(dir, 'testing.md')))
+})
+
+test('a card service that throws leaves nothing applied', async () => {
+  const { def, dir } = load({ ...goodServices(), userQuestions: { ask: async () => { throw new Error('boom') } } })
+  const r = await def.handler(invocation())
+  assert.match(r.text, /nothing was applied/)
+  assert.ok(!existsSync(join(dir, 'testing.md')))
+})
+
+test('a dream with no proposed changes shows no card', async () => {
+  const q = asking(['Apply'])
+  const services = { ...goodServices(), userQuestions: q, llm: fakeLlm({ answer: '{"changes":[]}' }) }
+  const r = await load(services).def.handler(invocation())
+  assert.equal(r.kind, 'success')
+  assert.equal(q.calls.length, 0)
 })
 
 test('registers exactly one /dream command with an input hint', () => {
