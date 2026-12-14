@@ -2915,7 +2915,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		function requestGroupsUi(onReady) {
 			if (groupsAsked || groupsMod) return;
 			groupsAsked = true;
-			loadGroupsUi().then((m) => { groupsMod = m; onReady(); }, (e) => { try { console.warn("review queue: grouping module not loaded, the list stays flat (" + ((e && e.message) || e) + ")"); } catch (x) { /* no console */ } });
+			loadGroupsUi().then((m) => { groupsMod = m; onReady(); }, (e) => { try { console.warn("review-queue: grouping module not loaded, the list stays flat (" + ((e && e.message) || e) + ")"); } catch (x) { /* no console */ } });
 		}
 		function PhoneHost() {
 			const [Loaded, setLoaded] = useState(null);

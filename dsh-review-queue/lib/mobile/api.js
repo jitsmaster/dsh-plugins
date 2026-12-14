@@ -552,7 +552,7 @@ let groupsAsked = false
 export function loadGroupsUi(importer = (url) => import(url)) {
   if (groupsAsked) return
   groupsAsked = true
-  importer(API + '/m/groups-ui.js').then((m) => set({ groupsUi: m }), (e) => { try { console.warn('review queue: grouping module not loaded, the list stays flat (' + ((e && e.message) || e) + ')') } catch { /* no console */ } })
+  importer(API + '/m/groups-ui.js').then((m) => set({ groupsUi: m }), (e) => { try { console.warn('review-queue: grouping module not loaded, the list stays flat (' + ((e && e.message) || e) + ')') } catch { /* no console */ } })
 }
 
 export async function init() {
