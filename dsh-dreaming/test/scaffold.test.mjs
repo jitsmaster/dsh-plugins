@@ -14,7 +14,7 @@ test('the plugin has a name, injects commands and exports apply', () => {
 test('package.json points at the patch and every listed file exists', () => {
   const p = pkg()
   assert.equal(p.dsh.bundle.patch, './cordis.patch.yml')
-  for (const f of ['index.js', 'dream.js', 'gates.js', 'lock.js', 'redact.js', 'gather.js', 'prompt.js', 'propose.js', 'store.js', 'report.js', 'cordis.patch.yml', 'README.md']) {
+  for (const f of ['index.js', 'dream.js', 'gates.js', 'lock.js', 'redact.js', 'gather.js', 'prompt.js', 'propose.js', 'store.js', 'report.js', 'apply.js', 'approval.js', 'inject.js', 'cordis.patch.yml', 'README.md']) {
     assert.ok(p.files.includes(f), `${f} is listed`)
     assert.ok(existsSync(new URL(`../${f}`, import.meta.url)), `${f} exists`)
   }

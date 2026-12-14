@@ -28,7 +28,7 @@ test('registers exactly one /dream command with an input hint', () => {
   assert.equal(def.name, 'dream')
   assert.equal(typeof def.handler, 'function')
   assert.ok(def.input.hint)
-  assert.match(def.description, /applies nothing/)
+  assert.match(def.description, /only after you approve/)
 })
 
 test('fails soft with a clear error when a service is missing', async () => {

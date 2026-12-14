@@ -14,7 +14,7 @@ const sessions = () => [
 ]
 const answer = JSON.stringify({ changes: [{ op: 'add', file: 'testing.md', title: 'Testing', description: 'tests', content: 'Run `node --test`.', reason: 'stated', evidence: [{ sessionId: 'a', quote: 'always run the tests with node --test' }] }] })
 
-test('a dry run writes a report and state, applies nothing and releases the lock', async () => {
+test('runDream writes a report and state, applies nothing and releases the lock', async () => {
   const dir = tempDir()
   writeFileSync(join(dir, 'existing.md'), 'untouched')
   const store = createStore(dir)
@@ -22,7 +22,8 @@ test('a dry run writes a report and state, applies nothing and releases the lock
   const r = await runDream({ query: fakeQuery(sessions()), llm: fakeLlm({ answer }), store, lock, now: () => NOW })
   assert.equal(r.ok, true)
   assert.match(r.text, /1 change\(s\) proposed/)
-  assert.match(r.text, /Nothing was applied/)
+  assert.match(r.text, /Nothing is applied yet/)
+  assert.equal(r.proposal.changes.length, 1)
   assert.ok(existsSync(r.reportPath))
   assert.match(readFileSync(r.reportPath, 'utf8'), /always run the tests with node --test/)
   assert.equal(store.readState().lastDryRunAt, NOW)

@@ -2,21 +2,27 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createLock } from './lock.js'
 import { createStore } from './store.js'
-import { runDream } from './dream.js'
+import { runDream, applyDream } from './dream.js'
+import { askApproval } from './approval.js'
+import { installMemoryInjection } from './inject.js'
 
 export const name = 'dreaming'
 export const inject = ['commands']
 
 const expand = (p) => (typeof p === 'string' && p.startsWith('~') ? join(homedir(), p.slice(1)) : p)
 
-/** Registers `/dream [steering instructions]`: a dry run that reads recent sessions and writes a report of proposed memory changes. Applies nothing. */
+/**
+ * `/dream [steering instructions]`: reads recent sessions, writes a report of proposed memory changes and asks for approval on a card (Apply / Reject).
+ * Only Apply changes anything. Also appends the memory index to every top-level session's first step (config.inject: false turns that off).
+ */
 export function apply(ctx, config = {}) {
   const get = (n) => { try { return ctx.get?.(n) ?? ctx[n] } catch { return undefined } }
   const store = config.store ?? createStore(expand(config.stateDir))
   const lock = config.lock ?? createLock(store.dir)
+  if (config.inject !== false && typeof ctx.on === 'function') installMemoryInjection(ctx, { store, maxChars: config.injectMaxChars })
   ctx.commands.register({
     name: 'dream',
-    description: 'Dry run: read recent sessions and write a report of proposed memory changes (applies nothing)',
+    description: 'Read recent sessions, propose memory changes with evidence, and apply them only after you approve',
     input: { hint: '[steering instructions]' },
     async handler(invocation) {
       const query = get('sessionQuery')
@@ -31,7 +37,13 @@ export function apply(ctx, config = {}) {
           now: config.now,
           signal: invocation.signal,
         })
-        return { kind: r.ok ? 'success' : 'error', text: r.text }
+        if (!r.ok) return { kind: 'error', text: r.text }
+        if (!r.proposal?.changes.length) return { kind: 'success', text: r.text }
+        const verdict = await askApproval({ questions: get('userQuestions'), agent, proposal: r.proposal, reportPath: r.reportPath, signal: invocation.signal })
+        if (verdict === 'unavailable') return { kind: 'success', text: `${r.text}\nNo approval card could be shown, so nothing was applied. Read the report and run /dream again once cards work.` }
+        if (verdict === 'reject') return { kind: 'success', text: `${r.text}\nRejected: nothing was applied.` }
+        const a = applyDream({ store, lock, proposal: r.proposal, now: config.now })
+        return { kind: a.ok ? 'success' : 'error', text: a.text }
       } catch (error) {
         return { kind: 'error', text: `Dream failed: ${String(error?.message ?? error).slice(0, 300)}` }
       }

@@ -5,7 +5,7 @@
   "type": "module",
   "main": "index.js",
   "exports": { ".": "./index.js", "./package.json": "./package.json" },
-  "files": ["index.js", "dream.js", "gates.js", "lock.js", "redact.js", "gather.js", "prompt.js", "propose.js", "store.js", "report.js", "cordis.patch.yml", "README.md"],
+  "files": ["index.js", "dream.js", "gates.js", "lock.js", "redact.js", "gather.js", "prompt.js", "propose.js", "store.js", "report.js", "apply.js", "approval.js", "inject.js", "cordis.patch.yml", "README.md"],
   "scripts": { "test": "node --test test/*.test.mjs" },
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
 }
