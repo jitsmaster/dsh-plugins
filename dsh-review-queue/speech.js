@@ -189,6 +189,12 @@ function bodyParts(item) {
     const what = cleanText(item.payload?.summary, { maxWords: 20 }) || cleanText(item.payload?.toolName, { maxWords: 4 }) || 'a tool'
     return { headline: 'Permission from ' + who + ': ' + what, full: 'Permission request from ' + who + ': ' + what + '. Say approve or deny.' }
   }
+  if (item.type === 'dream') {
+    const n = Array.isArray(item.payload?.changes) ? item.payload.changes.length : 0
+    const what = n + ' memory change' + (n === 1 ? '' : 's')
+    const summary = cleanText(item.payload?.summary, { maxChars: 300 })
+    return { headline: 'Dreaming: ' + what + ' to apply.', full: 'Dreaming proposes ' + what + '.' + (summary ? ' ' + sentence(summary) : '') + ' Apply or reject them on the card.' }
+  }
   if (item.type === 'archive') {
     const why = cleanText(item.payload?.reason, { maxChars: 200 })
     return { headline: 'Archive ' + who + '?', full: who + ' asks to be archived.' + (why ? ' Reason: ' + sentence(why) : '') + ' You can archive this session.' }
@@ -250,6 +256,7 @@ export function titleFor(item) {
   if (item.type === 'permission') {
     return cleanText(item.payload?.summary, { maxWords: 10 }) || cleanText(item.payload?.toolName, { maxWords: 4 }) || 'Permission request'
   }
+  if (item.type === 'dream') return 'Dreaming'
   if (item.type === 'archive') return cleanText(item.sessionTitle, { maxWords: 10 }) || 'Archive this session?'
   if (item.type === 'pr-merged') return 'PR ' + cleanText(String(item.payload?.prId ?? ''), { maxChars: 12 }) + ' merged'
   if (item.type === 'pr-status') return 'PR status'
@@ -361,7 +368,7 @@ export function fullTextFor(item, position) {
     const reason = cleanText(item.payload?.reason, { maxChars: 600 })
     return withLead(position, reason ? base.replace(/ Say approve or deny\.$/, '') + ' Reason: ' + sentence(reason) + ' Say approve or deny.' : base, '\n\n')
   }
-  if (item.type === 'question' || item.type === 'pr-merged' || item.type === 'archive' || item.type === 'todo' || item.type === 'paused' || item.type === 'onhold' || item.type === 'pr-status') {
+  if (item.type === 'question' || item.type === 'pr-merged' || item.type === 'archive' || item.type === 'todo' || item.type === 'paused' || item.type === 'onhold' || item.type === 'pr-status' || item.type === 'dream') {
     return spokenFor(item, position).full
   }
   const reply = speakable(item.payload?.reply) || cleanText(item.summary) || 'Finished.'

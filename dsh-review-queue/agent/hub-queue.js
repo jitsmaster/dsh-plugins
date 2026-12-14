@@ -101,7 +101,7 @@ export function createHubQueue({ local, client, speaker, controllerOf = () => un
     markArchivable: (open, ownerId) => local.markArchivable?.(open, ownerId) ?? open, // the running sessions and the PR guard are this app's own
     watchSessions: () => local.watchSessions?.(),
     todoStates: (opts) => todoStatesOf(active().snapshot(), opts), // the hub's mirror when connected (every app's cards), else the local store
-    supports: { requireConfirm: true, offerArchive: true }, // the hub honors requireConfirm on todo-link, and so does the local fallback; offerArchive goes to the local service
+    supports: { requireConfirm: true, offerArchive: true, dream: true }, // the hub honors requireConfirm on todo-link, and so does the local fallback; offerArchive and the dream card go to the local service
     archiveOfferEnabled: () => local.archiveOfferEnabled?.() ?? false, // this app's own setting: never asked of the hub
     count: () => active().count(),
     first: () => active().first(),
@@ -141,6 +141,9 @@ export function createHubQueue({ local, client, speaker, controllerOf = () => un
 
     notifyPrMerged: (info) => local.notifyPrMerged(info),
     offerArchive: (info) => local.offerArchive(info),
+    offerDream: (info) => local.offerDream(info), // the dream card lives in this app: the plugin waits here for the decision
+    dreamDecision: (id, opts) => local.dreamDecision(id, opts),
+    decideDream: (id, decision) => action('dream-decide', { id, decision }, () => local.decideDream(id, decision)),
     todoIdle: () => local.todoIdle(),
     uiCommand: (cmd) => local.uiCommand(cmd),
     scanPaused: () => local.scanPaused(), // the session logs are on this PC: always this app that scans

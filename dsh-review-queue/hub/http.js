@@ -25,7 +25,7 @@ const DESKTOP_LOCAL = new Set(['limit-signin-start', 'limit-signin-code', 'limit
  * not listed here, stays on the desktop (403 desktop-only). The one exception is follow-handoff, which lets a phone open a NEW session resuming a
  * handoff note (the owning app does it; the audit line names the device and item, never the note path). It may dismiss a paused session (paused-dismiss: it needs no action) but not resume one. thread and post are the chat view of a session (docs/mobile.md "Chat thread").
  */
-const DEVICE_ACTIONS = new Set(['reviewed', 'reopen', 'answer', 'late-answer', 'approve', 'approve-similar', 'deny', 'reply', 'archive', 'archive-session', 'follow-handoff', 'paused-dismiss', 'hold', 'hold-release', 'hold-continue', 'todo', 'todo-confirm', 'todo-cancel', 'thread', 'post', 'dictation-clean'])
+const DEVICE_ACTIONS = new Set(['dream-decide', 'reviewed', 'reopen', 'answer', 'late-answer', 'approve', 'approve-similar', 'deny', 'reply', 'archive', 'archive-session', 'follow-handoff', 'paused-dismiss', 'hold', 'hold-release', 'hold-continue', 'todo', 'todo-confirm', 'todo-cancel', 'thread', 'post', 'dictation-clean'])
 
 /** Client input in a log line: only safe characters, cut short (a line cannot be forged or flooded). Not a string: '?'. */
 const safeId = (value, max) => (typeof value === 'string' ? value.replace(/[^A-Za-z0-9_-]/g, '?').slice(0, max) : '?')

@@ -11,7 +11,7 @@ export const SEVERITIES = ['low', 'medium', 'high']
 const RANK = { low: 0, medium: 1, high: 2 }
 
 /** Housekeeping cards: never judged, never blocking. */
-const HOUSEKEEPING = new Set(['paused', 'todo', 'archive', 'pr-merged', 'onhold'])
+const HOUSEKEEPING = new Set(['paused', 'todo', 'archive', 'pr-merged', 'onhold', 'dream'])
 /** Cards a session is waiting on: a pending permission or question blocks the agent. */
 const BLOCKING = new Set(['permission', 'question'])
 

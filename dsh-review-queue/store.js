@@ -253,7 +253,7 @@ export function createStore({ now = Date.now, uuid = () => randomUUID().slice(0,
     reconcile(liveIds) {
       let any = false
       for (const item of items.values()) {
-        if (item.status === 'open' && item.type !== 'pr-status' && !liveIds.has(item.sessionId)) {
+        if (item.status === 'open' && item.type !== 'pr-status' && item.type !== 'dream' && !liveIds.has(item.sessionId)) {
           item.status = 'resolved'; shownIds.delete(item.id); item.resolvedAt = now(); item.resolution = { kind: 'session-ended' }; reindex(item); emitResolved(item); any = true
         }
       }

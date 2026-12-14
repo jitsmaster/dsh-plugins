@@ -31,9 +31,11 @@ const RUNNING_SHARE_MS = 1_500 // an answer of runningSessions is reused this lo
 const RUNNING_LIST_LIMIT_MS = RUNNING_POLL_LIST_MS + 1_000 // a list call that has not answered by then fails for every caller sharing it
 const GONE_GRACE_MS = 60_000 // a resolved item is judged "session gone" only this long after it was resolved (a session just created may not be listed yet)
 const GONE_MAX_WRITES = 500 // flag changes written per snapshot, in ONE batch (one save, one wake-up)
-const TYPES = ['question', 'permission', 'completed', 'pr-merged', 'archive', 'todo', 'paused', 'onhold', 'pr-status']
+const TYPES = ['question', 'permission', 'completed', 'pr-merged', 'archive', 'todo', 'paused', 'onhold', 'pr-status', 'dream']
 /** A todo being started, a session paused by a restart, a session on hold (each has its own count or queue) or a PR status digest with no row that needs the user is not waiting on the user. */
-const needsUser = (item) => (item.type !== 'paused' || isLimitSignin(item)) && item.type !== 'onhold' && !(item.type === 'todo' && item.state === 'starting') && !(item.type === 'pr-status' && !(item.payload?.needsYou > 0))
+const needsUser = (item) => (item.type !== 'paused' || isLimitSignin(item)) && item.type !== 'onhold' && item.type !== 'dream' && !(item.type === 'todo' && item.state === 'starting') && !(item.type === 'pr-status' && !(item.payload?.needsYou > 0))
+const DREAM_MAX_CHANGES = 20
+const dreamText = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
 
 // Show/hide commands for the browsers. The default state is module-level so that re-creating the queue inside one server run
 // (a plugin reload) does not reset the sequence: a tab that already saw seq N would otherwise ignore every later command.
@@ -68,6 +70,7 @@ export function createReviewQueue({ store, capture, controllerOf, instanceId, re
   let lastReadId // the item the last successful read started on (for "read again")
   const listeners = new Set()
   const emit = () => { for (const l of [...listeners]) { try { l() } catch { /* ignore */ } } }
+  const dreamWaiters = new Map() // dream card id -> settle(decision): the /dream command of dsh-dreaming waits for the user's Apply or Reject
   // A tip that a model call finished and new session numbers wake the long polls (neither touches the store, so the snapshotId stays).
   try { tips?.onChange?.(emit) } catch { /* the tip is a bonus */ }
   // "Find places" surveys (tip-survey.js): one handed in (tests, subscribed like the tips), else built over this service's own todos and store from tipSurveyDeps; a change wakes the long polls.
@@ -101,6 +104,8 @@ export function createReviewQueue({ store, capture, controllerOf, instanceId, re
   }
   store.onChange(() => {
     if (focusId !== undefined && store.get(focusId)?.status !== 'open') focusId = undefined
+    // A dream card closed any other way (dismissed, cancelled by a restart) means nothing is applied.
+    for (const [id, settle] of [...dreamWaiters]) if (store.get(id)?.status !== 'open') settle('gone')
     // A message nobody is waiting for any more is not read on.
     if (reading !== undefined && readOpen && store.get(reading)?.status !== 'open') stopReading()
     // The tip is only on screen while the list is empty: an item arriving ends its reading.
@@ -446,6 +451,43 @@ export function createReviewQueue({ store, capture, controllerOf, instanceId, re
       const item = store.add({ type: 'archive', sessionId, sessionTitle: typeof info.sessionTitle === 'string' ? info.sessionTitle : '', ...(typeof info.workspace === 'string' && info.workspace ? { workspace: info.workspace } : {}), payload: { ...(reason ? { reason } : {}) } })
       return { ok: true, id: item.id }
     },
+    /**
+     * dsh-dreaming proposes memory changes and asks here: one sessionless "dream" card with a short summary, the report path and the change list (the full diff stays in the report).
+     * It has its own count and tab and is never part of the waiting total. info: { summary, reportPath, changes: [{ op, file, title }] }.
+     */
+    offerDream(info) {
+      const summary = dreamText(info?.summary, 300)
+      const reportPath = dreamText(info?.reportPath, 500)
+      if (!summary || !reportPath) return { ok: false, error: 'bad-input' }
+      const changes = (Array.isArray(info.changes) ? info.changes : []).slice(0, DREAM_MAX_CHANGES).map((c) => ({ op: dreamText(c?.op, 10), file: dreamText(c?.file, 120), title: dreamText(c?.title, 120) }))
+      const item = store.add({ type: 'dream', payload: { summary, reportPath, changes } })
+      return { ok: true, id: item.id }
+    },
+    /** Resolves to 'apply' or 'reject' when the user decides on the card; 'gone' when the card is closed another way, was never open, or `signal` aborts (the card is then closed as cancelled). */
+    dreamDecision(id, { signal } = {}) {
+      const item = openItem(id)
+      if (!item || item.type !== 'dream') return Promise.resolve('gone')
+      return new Promise((resolve) => {
+        const settle = (decision) => {
+          if (!dreamWaiters.delete(id)) return
+          signal?.removeEventListener('abort', onAbort)
+          resolve(decision)
+        }
+        const onAbort = () => { settle('gone'); store.resolve(id, { kind: 'cancelled', by: 'dream' }) }
+        dreamWaiters.set(id, settle)
+        if (signal?.aborted) onAbort()
+        else signal?.addEventListener('abort', onAbort, { once: true })
+      })
+    },
+    /** The card's Apply / Reject: settles the waiting dream first, then closes the card. */
+    decideDream(id, decision) {
+      if (decision !== 'apply' && decision !== 'reject') return { ok: false, error: 'bad-decision' }
+      const item = openItem(id)
+      if (!item) return { ok: false, error: 'not-open' }
+      if (item.type !== 'dream') return { ok: false, error: 'not-dream' }
+      dreamWaiters.get(id)?.(decision)
+      return store.resolve(id, { kind: decision === 'apply' ? 'dream-applied' : 'dream-rejected', by: 'card' }) ? { ok: true } : { ok: false, error: 'not-open' }
+    },
     /** Archives the session of a merged-PR or archive-offer item (the card's button), then closes the item. Running work of that session is stopped. */
     async archive(id) {
       const item = openItem(id)
@@ -676,12 +718,13 @@ export function createReviewQueue({ store, capture, controllerOf, instanceId, re
       for (const item of all) if (item.type in byType && needsUser(item)) byType[item.type]++
       byType.paused = all.filter((i) => i.type === 'paused' && !isLimitSignin(i)).length // stopped sessions only; the pinned sign-in card counts as waiting
       byType.onhold = all.filter((i) => i.type === 'onhold').length
+      byType.dream = all.filter((i) => i.type === 'dream').length // its own tab, never part of the waiting total
       return { total: all.filter(needsUser).length, byType }
     },
     /** The follow-up cards a session created by a link, with their states (todo-states.js). */
     todoStates: (opts) => todoStatesOf(store.snapshot(), opts),
     /** Capabilities a trusted plugin can check: an older queue lacks this and would ignore addTodo's requireConfirm. */
-    supports: { requireConfirm: true, offerArchive: true },
+    supports: { requireConfirm: true, offerArchive: true, dream: true },
     /** The shared archiveOfferCommands switch (marker, command and the session-link tool archive_self): false when the user turned archive offers off. */
     archiveOfferEnabled: () => archiveOfferEnabled() !== false,
     /** The oldest open item (position 1), or undefined. */

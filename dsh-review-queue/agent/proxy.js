@@ -18,7 +18,7 @@ import { surveyKeyOf } from '../tip-survey.js'
 
 const MODES = ['starting', 'hub', 'standalone', 'degraded']
 const LOCAL_ROUTES = new Set(['/v1/read', '/v1/read-tip', '/v1/tip-next', '/v1/tip-current', '/v1/tip-peek', '/v1/tip-deeper', '/v1/tip-todo', '/v1/tip-survey', '/v1/pr-chase/scan', '/v1/pr-chase/act', '/v1/pr-chase/start', '/v1/pr-chase/progress', '/v1/stop', '/v1/ui', '/v1/focus'])
-const HUB_ACTIONS = new Set(['/v1/answer', '/v1/late-answer', '/v1/approve', '/v1/deny', '/v1/reviewed', '/v1/archive', '/v1/archive-session', '/v1/follow-handoff', '/v1/paused-resume', '/v1/paused-dismiss', '/v1/hold', '/v1/hold-release', '/v1/hold-continue', '/v1/reply', '/v1/reopen', '/v1/approve-similar', '/v1/todo', '/v1/todo-confirm', '/v1/todo-cancel', '/v1/discard', '/v1/thread', '/v1/post', '/v1/dictation-clean'])
+const HUB_ACTIONS = new Set(['/v1/dream-decide', '/v1/answer', '/v1/late-answer', '/v1/approve', '/v1/deny', '/v1/reviewed', '/v1/archive', '/v1/archive-session', '/v1/follow-handoff', '/v1/paused-resume', '/v1/paused-dismiss', '/v1/hold', '/v1/hold-release', '/v1/hold-continue', '/v1/reply', '/v1/reopen', '/v1/approve-similar', '/v1/todo', '/v1/todo-confirm', '/v1/todo-cancel', '/v1/discard', '/v1/thread', '/v1/post', '/v1/dictation-clean'])
 /** Actions that name a workspace the hub must already know (the hub answers unknown-workspace otherwise). */
 const SYNC_FIRST = new Set(['/v1/todo', '/v1/todo-confirm'])
 /** A hub that answers one of these is as good as gone for this request (wrong secret, newer hub, shutting down). */

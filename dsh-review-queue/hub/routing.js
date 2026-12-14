@@ -24,7 +24,7 @@ import { CONFIRMABLE_STATES, LANG_TAG, MAX_DICTATION, checkLinkOptions, isSentFo
 const HUB_LOCAL = ['reviewed', 'reopen']
 const PAUSED_ACTIONS = ['paused-resume', 'paused-dismiss']
 /** Value: the item must still be open (an expired question can still be answered late, any session can be opened, the chat of a finished item can be read and continued). */
-const OWNER_ACTIONS = { answer: true, approve: true, 'approve-similar': true, deny: true, reply: true, archive: true, 'paused-resume': true, 'paused-dismiss': true, hold: true, 'hold-release': true, 'hold-continue': true, 'todo-confirm': true, 'todo-cancel': true, 'late-answer': false, 'archive-session': false, 'follow-handoff': true, 'open-session': false, thread: false, post: false }
+const OWNER_ACTIONS = { 'dream-decide': true, answer: true, approve: true, 'approve-similar': true, deny: true, reply: true, archive: true, 'paused-resume': true, 'paused-dismiss': true, hold: true, 'hold-release': true, 'hold-continue': true, 'todo-confirm': true, 'todo-cancel': true, 'late-answer': false, 'archive-session': false, 'follow-handoff': true, 'open-session': false, thread: false, post: false }
 /** "Dismiss" of a card whose app is gone (desktop only): settled by the hub, so a stale card can always be cleared. */
 export const ACTION_KINDS = [...HUB_LOCAL, 'discard', 'todo', 'todo-link', 'dictation-clean', ...Object.keys(OWNER_ACTIONS)]
 /** Actions on a done / merged-PR / archive-offer card of a GONE app that any online app can run (it takes the card first, like a paused one): the work outlives its process. */
@@ -69,6 +69,7 @@ export function createRouting({ store, queue, instances, commands, log = () => {
     answer: { answers: body.answers }, 'late-answer': { answers: body.answers },
     approve: { via, confirmed: body.confirmed === true, held: body.held === true }, 'approve-similar': { via, confirmed: body.confirmed === true },
     // Pasted images are the desktop's (files on this PC): a phone's are dropped, as for a todo.
+    'dream-decide': { decision: body.decision },
     reply: { text: body.text, ...(via !== 'phone' && body.images !== undefined && body.images !== null ? { images: body.images } : {}) }, hold: { reason: body.reason }, 'open-session': { sessionId: item.sessionId }, thread: { before: body.before, limit: body.limit, after: body.after, sessionId: item.sessionId }, post: { text: body.text, ...(postKeyOf(body.key) === undefined ? {} : { key: body.key }) },
   })[kind] ?? {}
 
