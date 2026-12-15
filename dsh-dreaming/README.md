@@ -6,7 +6,7 @@ Agent "dreaming" for DeepSeek Harness: an offline pass that reads your recent se
 
 ## Use
 
-Type `/dream` in a session, optionally with steering text: `/dream focus on how I test`. The answer names the report, `~/.dsh/dreaming/reports/dream-<timestamp>.md`, and a card asks whether to apply the changes.
+Type `/dream` in a session, optionally with steering text: `/dream focus on how I test`. The answer names the report, `~/.dsh/dreaming/reports/dream-<timestamp>.md`, and a Dreaming card asks whether to apply the changes. The command returns as soon as the card is on the review queue, so the composer is never locked while you decide; the outcome (applied, rejected, failed) goes to the DSH log. Press Apply or Reject on the card whenever you like.
 
 The report lists, per proposed change, the operation (add, update, delete), a diff against the existing file, the reason and the quoted evidence with its session. It also lists what was dropped and why.
 

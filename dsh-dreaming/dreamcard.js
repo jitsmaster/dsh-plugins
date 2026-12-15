@@ -13,13 +13,9 @@ export function dreamSummary({ changes, sessions }) {
   return text.slice(0, SUMMARY_MAX)
 }
 
-/**
- * Shows the Dreaming card in the review queue and waits for the user.
- * @returns {Promise<'apply' | 'reject' | 'gone' | 'unavailable'>} 'unavailable' means no card was shown (the caller may fall back to the question card);
- * 'gone' means the card was shown but closed or aborted without a decision (apply nothing, do not ask again).
- */
-export async function askDreamCard({ queue, proposal, reportPath, signal }) {
-  if (!supportsDreamCard(queue)) return 'unavailable'
+/** Puts the Dreaming card on the review queue. @returns {Promise<string | undefined>} the card id, or undefined when no card was shown. */
+export async function offerDreamCard({ queue, proposal, reportPath }) {
+  if (!supportsDreamCard(queue)) return undefined
   let offered
   try {
     offered = await queue.offerDream({
@@ -27,10 +23,25 @@ export async function askDreamCard({ queue, proposal, reportPath, signal }) {
       reportPath,
       changes: proposal.changes.map(({ op, file, title }) => ({ op, file, title })),
     })
-  } catch { return 'unavailable' }
-  if (!offered?.ok || typeof offered.id !== 'string') return 'unavailable'
+  } catch { return undefined }
+  return offered?.ok && typeof offered.id === 'string' ? offered.id : undefined
+}
+
+/** Waits for the user's decision on a shown card. @returns {Promise<'apply' | 'reject' | 'gone'>} 'gone': closed or aborted without a decision. */
+export async function awaitDreamCard({ queue, id, signal }) {
   try {
-    const decision = await queue.dreamDecision(offered.id, signal ? { signal } : {})
+    const decision = await queue.dreamDecision(id, signal ? { signal } : {})
     return decision === 'apply' || decision === 'reject' ? decision : 'gone'
   } catch { return 'gone' }
+}
+
+/**
+ * Shows the Dreaming card in the review queue and waits for the user.
+ * @returns {Promise<'apply' | 'reject' | 'gone' | 'unavailable'>} 'unavailable' means no card was shown (the caller may fall back to the question card);
+ * 'gone' means the card was shown but closed or aborted without a decision (apply nothing, do not ask again).
+ */
+export async function askDreamCard({ queue, proposal, reportPath, signal }) {
+  const id = await offerDreamCard({ queue, proposal, reportPath })
+  if (!id) return 'unavailable'
+  return awaitDreamCard({ queue, id, signal })
 }
