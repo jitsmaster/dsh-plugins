@@ -23,6 +23,19 @@ test('standalone: the snapshot carries sessions once the controller answered, an
   assert.deepEqual((await looked(app)).sessions, { working: 2, open: 3 })
 })
 
+test('standalone: a session with a background job or an automation task counts as working through the host session-activity waterfall', async (t) => {
+  const world = await makeWorld(t)
+  const items = [sess('a', true), sess('b'), sess('c'), sess('d')]
+  const activity = { b: [{ kind: 'job', items: [{ id: 'bash-1' }] }], c: [{ kind: 'schedule', items: [{ id: 's1' }] }] }
+  const asked = []
+  const waterfall = async (event, { sessionId }) => { asked.push(event + ':' + sessionId); return activity[sessionId] ?? [] }
+  const app = await startPlugin(t, world, { label: 'S', webPort: 12005, config: { hub: false, ...FAST }, waterfall, services: { sessionController: { list: list(() => items) } } })
+  await waitFor(async () => (await looked(app)).sessions, 5000, 'sessions in the snapshot')
+  assert.deepEqual((await looked(app)).sessions, { working: 3, open: 4 })
+  assert.ok(asked.every((s) => s.startsWith('workspace/session-activity:')))
+  assert.ok(!asked.includes('workspace/session-activity:a'), 'a session with a turn is not asked')
+})
+
 test('standalone without a session controller: no sessions field at all', async (t) => {
   const world = await makeWorld(t)
   const app = await startPlugin(t, world, { label: 'S', webPort: 12002, config: { hub: false, ...FAST } })

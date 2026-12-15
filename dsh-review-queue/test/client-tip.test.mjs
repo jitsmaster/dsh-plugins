@@ -149,6 +149,8 @@ test('the header shows "N working / M open" next to the waiting count, with a ti
   assert.ok(badge)
   assert.equal(text(badge), '2 working / 5 open')
   assert.match(badge.props.title, /turn running/)
+  assert.match(badge.props.title, /background job/)
+  assert.match(badge.props.title, /automation/)
   assert.match(badge.props.title, /not archived|open/)
   assert.ok(withClass(head, 'rq-count').length >= 2)
 })

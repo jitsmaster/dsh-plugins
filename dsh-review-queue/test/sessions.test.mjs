@@ -210,6 +210,99 @@ test('a throwing listener does not stop the others', async () => {
   assert.equal(ok, 1)
 })
 
+// ---- working = a turn, a background job or an automation task ---------------------------------------------------------------------------
+// The host's `workspace/session-activity` answer (activityOf) names what a session still has going: { kind: 'turn' | 'job' | 'schedule' | 'subagent', items? }[].
+
+const JOB = [{ kind: 'job', items: [{ id: 'bash-1', label: 'pnpm dev' }] }]
+const AUTOMATION = [{ kind: 'schedule', items: [{ id: 's1', label: 'Daily brief' }] }]
+const activityFrom = (map) => async (id) => map[id] ?? []
+
+test('a session with no turn but a running background job counts as working', async () => {
+  const { counter } = setup({ items: [item('a', { running: true }), item('b'), item('c')], over: { activityOf: activityFrom({ b: JOB }) } })
+  await settle(counter)
+  assert.deepEqual(counter.current(), { working: 2, open: 3 })
+})
+
+test('a session with no turn but an active automation task counts as working', async () => {
+  const { counter } = setup({ items: [item('a'), item('b'), item('c')], over: { activityOf: activityFrom({ c: AUTOMATION }) } })
+  await settle(counter)
+  assert.deepEqual(counter.current(), { working: 1, open: 3 })
+})
+
+test('a session with several kinds of activity counts once, and a running one is not asked at all', async () => {
+  const asked = []
+  const activityOf = async (id) => { asked.push(id); return id === 'b' ? [...JOB, ...AUTOMATION] : [] }
+  const { counter } = setup({ items: [item('a', { running: true }), item('b'), item('c')], over: { activityOf } })
+  await settle(counter)
+  assert.deepEqual(counter.current(), { working: 2, open: 3 }, 'a (turn) and b (job + automation), each once')
+  assert.deepEqual(asked.sort(), ['b', 'c'], 'only the sessions without a turn are asked')
+})
+
+test('an empty or missing activity answer means not working', async () => {
+  const { counter } = setup({ items: [item('a'), item('b'), item('c')], over: { activityOf: async (id) => (id === 'a' ? [] : id === 'b' ? undefined : 'nope') } })
+  await settle(counter)
+  assert.deepEqual(counter.current(), { working: 0, open: 3 })
+})
+
+test('subagent, child, blank and archived sessions are not asked and not counted', async () => {
+  const asked = []
+  const items = [item('a'), item('s1', { parentSessionId: 'a' }), item('s2', { origin: 'subagent' }), item('blank', { blank: true }), item('arch'), item('b')]
+  const { counter } = setup({ items, archived: ['arch'], over: { activityOf: async (id) => { asked.push(id); return JOB } } })
+  await settle(counter)
+  assert.deepEqual(counter.current(), { working: 2, open: 2 })
+  assert.deepEqual(asked.sort(), ['a', 'b'])
+})
+
+test('an activity lookup that throws or never answers leaves that session not working, logs only a code, and does not stop the count', async () => {
+  const activityOf = async (id) => {
+    if (id === 'b') { const e = new Error('SECRET path C:\\x'); e.code = 'boom'; throw e }
+    if (id === 'c') await new Promise(() => {})
+    return JOB
+  }
+  const { counter, logs } = setup({ items: [item('a'), item('b'), item('c'), item('d')], over: { activityOf, activityTimeoutMs: 20 } })
+  await settle(counter)
+  assert.deepEqual(counter.current(), { working: 2, open: 4 }, 'a and d answered; b threw, c timed out')
+  assert.ok(logs.some((l) => /boom/.test(l)))
+  assert.ok(!logs.some((l) => /SECRET|C:/.test(l)), 'no message text in the log')
+})
+
+test('an activityOf that throws synchronously, or is not a function, is the old behaviour (turn only)', async () => {
+  const thrower = setup({ over: { activityOf: () => { throw new Error('x') } } })
+  await settle(thrower.counter)
+  assert.deepEqual(thrower.counter.current(), { working: 1, open: 3 })
+  const odd = setup({ over: { activityOf: 'nope' } })
+  await settle(odd.counter)
+  assert.deepEqual(odd.counter.current(), { working: 1, open: 3 })
+})
+
+test('runningIds stays the sessions with a turn running: a job or an automation does not make a session "running" (resume and continue logic read it)', async () => {
+  const { counter } = setup({ items: [item('a', { running: true }), item('b'), item('c')], over: { activityOf: activityFrom({ b: JOB, c: AUTOMATION }) } })
+  await settle(counter)
+  assert.deepEqual([...counter.runningIds()], ['a'])
+})
+
+test('a job that starts or ends changes the numbers and tells the listeners', async () => {
+  const live = { b: JOB }
+  const { counter, advance } = setup({ items: [item('a'), item('b')], over: { activityOf: async (id) => live[id] ?? [] } })
+  let n = 0
+  counter.onChange(() => { n++ })
+  await settle(counter)
+  assert.deepEqual(counter.current(), { working: 1, open: 2 })
+  assert.equal(n, 1)
+  delete live.b
+  advance(5000)
+  await settle(counter)
+  assert.deepEqual(counter.current(), { working: 0, open: 2 })
+  assert.equal(n, 2, 'the end of the job is told')
+})
+
+test('the snapshot carries the wider working number', async () => {
+  const { counter } = setup({ items: [item('a'), item('b')], over: { activityOf: activityFrom({ a: JOB }) } })
+  const { queue } = service(counter)
+  await counter.refresh()
+  assert.deepEqual(queue.snapshot().sessions, { working: 1, open: 2 })
+})
+
 // ---- in the service snapshot -----------------------------------------------------------------------------------------------------------
 
 function service(counter) {

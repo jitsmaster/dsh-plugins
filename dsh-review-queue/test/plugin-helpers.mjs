@@ -42,7 +42,7 @@ export async function makeWorld(t, { spawnDelayMs = 40 } = {}) {
 const session = (id, reply = '') => ({ id, devTitle: 'Title of ' + id, session: { header: { cwd: 'D:/w' }, deriveMessages: () => [{ role: 'user', content: 'go' }, { role: 'assistant', content: [{ type: 'text', text: reply }] }] } })
 
 /** The real plugin on a fake host whose web server has the given port; its registered route is served on a real HTTP port. */
-export async function startPlugin(t, world, { label, webPort, config = {}, hub = {}, services = {}, injectDelayMs = 0 } = {}) {
+export async function startPlugin(t, world, { label, webPort, config = {}, hub = {}, services = {}, injectDelayMs = 0, waterfall } = {}) {
   const handlers = {}
   const routes = []
   const cleanups = []
@@ -51,6 +51,7 @@ export async function startPlugin(t, world, { label, webPort, config = {}, hub =
   const ctx = {
     on: (n, f) => { (handlers[n] ??= []).push(f) },
     get: (name) => services[name],
+    ...(waterfall ? { waterfall } : {}),
     effect,
     provide: (name, value) => { provided[name] = value },
     logger: { warn() {}, info() {} },

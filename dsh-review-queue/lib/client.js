@@ -611,9 +611,9 @@ window.__ModuleLoader__.load({
 			return { seen: seq, action: ui.cmd === "show" || ui.cmd === "hide" ? ui.cmd : undefined };
 		}
 
-		/** "N working / M open" (sessions of DSH with a turn running / open sessions), "" while the numbers are unknown. The phone shows the same words. */
+		/** "N working / M open" (sessions of DSH with a turn, background job or automation running / open sessions), "" while the numbers are unknown. The phone shows the same words. */
 		const sessionsText = (s) => (s && Number.isInteger(s.working) && Number.isInteger(s.open) && s.working >= 0 && s.open >= 0 ? s.working + " working / " + s.open + " open" : "");
-		const sessionsTitle = "Sessions in DSH: how many have a turn running (working) / how many are open (not archived, no subagents). With the hub on, summed over every running DSH app.";
+		const sessionsTitle = "Sessions in DSH: how many are working (a turn running, a background job running or an automation task active) / how many are open (not archived, no subagents). With the hub on, summed over every running DSH app.";
 		/** The long-poll token: what this tab has already seen. The server answers "unchanged" only while the parts it knows still match; the last two (session numbers, tip id) are for a server that has them. */
 		// (the numbers part is sessionsKey of sessions.js, this file being one self-contained script)
 		const sinceOf = (b) => b.snapshotId + "|" + (b.focusId || "") + "|" + (b.reading || "") + "|" + ((b.ui && b.ui.seq) || 0) + "|" + (b.sessions && Number.isFinite(b.sessions.working) && Number.isFinite(b.sessions.open) ? b.sessions.working + "/" + b.sessions.open : "") + "|" + ((b.tip && b.tip.id) || "") + "|" + (b.archKey || "") + "|" + surveyKeyOf(b.tipSurvey);
