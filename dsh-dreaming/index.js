@@ -12,7 +12,7 @@ export const name = 'dreaming'
 export const inject = ['commands']
 
 const expand = (p) => (typeof p === 'string' && p.startsWith('~') ? join(homedir(), p.slice(1)) : p)
-const AUTO_COMMAND = /^auto(?:\s+(on|off|status))?$/i
+const AUTO_COMMAND = /^(?:auto(?:\s+(on|off|status))?|(on|off|status))$/i // a bare `/dream on` means `/dream auto on`, not a dream steered by the word "on"
 
 /**
  * `/dream [steering instructions]`: reads recent sessions, writes a report of proposed memory changes and asks for approval on a card (Apply / Reject).
@@ -70,7 +70,7 @@ export function apply(ctx, config = {}) {
       const raw = String(invocation.rawInput ?? '').trim()
       const auto = AUTO_COMMAND.exec(raw)
       if (auto) {
-        const choice = auto[1]?.toLowerCase()
+        const choice = (auto[1] ?? auto[2])?.toLowerCase()
         if (choice === 'on' || choice === 'off') {
           store.writeState({ autoDream: choice === 'on' })
           if (choice === 'on') scheduler?.poke()

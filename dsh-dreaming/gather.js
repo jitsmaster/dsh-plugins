@@ -20,18 +20,27 @@ export const isDelegated = (h) => h?.origin === 'subagent' || h?.origin === 'sid
  * the assistant's last message before the next user message (its conclusion). Tool calls and results, reasoning and delegated sessions are skipped.
  * Everything is redacted and capped BEFORE it can reach a model. `text` of each session is exactly what the model is shown (quotes are verified against it).
  */
-export async function gatherSessions({ query, since = 0, maxSessions = 20, maxCharsPerSession = 6000, maxTotalChars = 60000, excludeIds = [], signal } = {}) {
+export async function gatherSessions({ query, since = 0, maxSessions = 20, maxCharsPerSession = 6000, maxTotalChars = 60000, excludeIds = [], signal, maxScan = 300, scanBudgetMs = 45000, clock = Date.now } = {}) {
   const skipped = { delegated: 0, empty: 0, unreadable: 0, excluded: 0 }
   const sessions = []
   let total = 0
+  const startedAt = clock()
+  let scanned = 0
   const records = await query.filterSessions([], signal)
   const exclude = new Set(excludeIds)
   for (const record of records) {
+    // Every session read decompresses and indexes a whole log. Unbounded, a store of thousands of old sessions keeps the host busy for many minutes
+    // (the command looks frozen and cancel cannot get in), so the scan honours the abort signal, yields between sessions and stops at a count or time budget.
+    if (signal?.aborted) throw new Error('aborted')
     if (sessions.length >= maxSessions || total >= maxTotalChars) break
     const header = record?.header
     if (!header?.id) continue
     if (isDelegated(header)) { skipped.delegated++; continue }
     if (exclude.has(header.id)) { skipped.excluded++; continue }
+    if (scanned >= maxScan || clock() - startedAt >= scanBudgetMs) { skipped.scanLimit = (skipped.scanLimit ?? 0) + 1; break }
+    scanned++
+    await new Promise((resolve) => setImmediate(resolve))
+    if (signal?.aborted) throw new Error('aborted')
     let docs
     try { docs = await query.filterEvents(header.id, [{ kind: 'type', values: KEEP_TYPES }]) } catch { skipped.unreadable++; continue }
     docs = (Array.isArray(docs) ? docs : []).filter((d) => typeof d?.text === 'string' && d.text.trim() && (typeof d.time !== 'number' || d.time >= since) && !isInjected(d))

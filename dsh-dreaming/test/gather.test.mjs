@@ -87,6 +87,33 @@ test('the session cwd is redacted before it reaches the model', async () => {
   assert.match(s.cwd, /^D:/)
 })
 
+test('the scan stops at maxScan sessions read, so thousands of old sessions cannot keep the host busy', async () => {
+  const q = fakeQuery(Array.from({ length: 50 }, (_, i) => ({ header: top(`s${i}`), events: [user('old', 10)] })))
+  let reads = 0
+  const counting = { ...q, filterEvents: async (id, f) => { reads++; return q.filterEvents(id, f) } }
+  const r = await gatherSessions({ query: counting, since: 1000, maxScan: 5 })
+  assert.equal(reads, 5)
+  assert.equal(r.skipped.scanLimit, 1)
+})
+
+test('the scan stops when the time budget is spent', async () => {
+  const q = fakeQuery(Array.from({ length: 10 }, (_, i) => ({ header: top(`s${i}`), events: [user('old', 10)] })))
+  let t = 0
+  let reads = 0
+  const counting = { ...q, filterEvents: async (id, f) => { reads++; return q.filterEvents(id, f) } }
+  await gatherSessions({ query: counting, since: 1000, scanBudgetMs: 100, clock: () => (t += 40) })
+  assert.ok(reads < 10, `read ${reads}`)
+})
+
+test('an aborted signal stops the scan between sessions', async () => {
+  const q = fakeQuery(Array.from({ length: 10 }, (_, i) => ({ header: top(`s${i}`), events: [user('fresh', 5000)] })))
+  const ac = new AbortController()
+  let reads = 0
+  const counting = { ...q, filterEvents: async (id, f) => { reads++; if (reads === 2) ac.abort(); return q.filterEvents(id, f) } }
+  await assert.rejects(gatherSessions({ query: counting, signal: ac.signal }), /aborted/)
+  assert.equal(reads, 2)
+})
+
 test('maxSessions and the total character budget stop the scan', async () => {
   const mk = (id) => ({ header: top(id), events: [user('word '.repeat(20))] }) // words, not one long run: a 32+ character opaque token is redacted to 10 characters
   const q = fakeQuery([mk('1'), mk('2'), mk('3')])

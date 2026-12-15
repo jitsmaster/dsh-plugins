@@ -330,6 +330,13 @@ function loadAuto(services, config = {}) {
   return { def: defs[0], handlers, timers, store, dir, advance: (ms) => { clock += ms }, live: () => timers.filter((h) => !h.cleared) }
 }
 
+test('a bare /dream on|off|status means the auto setting, not a dream steered by that word', async () => {
+  const a = loadAuto(goodServices())
+  assert.match((await a.def.handler(invocation({ rawInput: 'status' }))).text, /Automatic dreaming is off/)
+  assert.match((await a.def.handler(invocation({ rawInput: 'on' }))).text, /Automatic dreaming is on/)
+  assert.match((await a.def.handler(invocation({ rawInput: 'OFF' }))).text, /is off/)
+})
+
 test('/dream auto on|off|status switches the setting, saves it and shows it', async () => {
   const a = loadAuto(goodServices())
   assert.match((await a.def.handler(invocation({ rawInput: 'auto status' }))).text, /Automatic dreaming is off/)
