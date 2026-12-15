@@ -26,48 +26,66 @@ const goodServices = () => ({
 
 const asking = (selected) => ({ calls: [], ask: async function (req) { this.calls.push(req); return { answers: [{ id: 'dream', selected }] } } })
 
-test('Apply on the card writes the memory file, its index and lastDreamAt', async () => {
-  const q = asking(['Apply'])
-  const { def, dir } = load({ ...goodServices(), userQuestions: q })
-  const r = await def.handler(invocation())
+// DSH keeps the composer locked and the command entry on screen until a command handler returns, and a dream takes minutes.
+// So the manual /dream handler only starts the dream and returns at once; the outcome goes to the log, which these tests read after a drain.
+const drain = async () => { for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r)) }
+const logger = () => { const logs = []; return { logs, log: (m) => logs.push(String(m)) } }
+const started = (r) => {
   assert.equal(r.kind, 'success')
-  assert.match(r.text, /Applied 1 of 1 change\(s\)/)
+  assert.match(r.text, /Dream started in the background/)
+  assert.match(r.text, /nothing is applied until you press Apply/)
+}
+const logged = (logs, re) => logs.some((m) => re.test(m))
+
+test('Apply on the question card writes the memory file, its index and lastDreamAt', async () => {
+  const q = asking(['Apply'])
+  const { logs, log } = logger()
+  const { def, dir } = load({ ...goodServices(), userQuestions: q }, { log })
+  started(await def.handler(invocation()))
+  await drain()
+  assert.ok(logged(logs, /Applied 1 of 1 change\(s\)/))
   assert.equal(q.calls.length, 1)
   assert.equal(readFileSync(join(dir, 'testing.md'), 'utf8'), 'Run tests.\n')
   assert.match(readFileSync(join(dir, 'MEMORY.md'), 'utf8'), /testing\.md/)
   assert.equal(createStore(dir).readState().lastDreamAt, NOW)
 })
 
-test('Reject on the card applies nothing', async () => {
-  const { def, dir } = load({ ...goodServices(), userQuestions: asking(['Reject']) })
-  const r = await def.handler(invocation())
-  assert.equal(r.kind, 'success')
-  assert.match(r.text, /Rejected: nothing was applied/)
+test('Reject on the question card applies nothing', async () => {
+  const { logs, log } = logger()
+  const { def, dir } = load({ ...goodServices(), userQuestions: asking(['Reject']) }, { log })
+  started(await def.handler(invocation()))
+  await drain()
+  assert.ok(logged(logs, /Rejected: nothing was applied/))
   assert.ok(!existsSync(join(dir, 'testing.md')))
   assert.equal(createStore(dir).readState().lastDreamAt, undefined)
 })
 
-test('without a card service nothing is applied and the answer says so', async () => {
-  const { def, dir } = load(goodServices())
-  const r = await def.handler(invocation())
-  assert.equal(r.kind, 'success')
-  assert.match(r.text, /No approval card could be shown, so nothing was applied/)
+test('without a card service nothing is applied and the log says so', async () => {
+  const { logs, log } = logger()
+  const { def, dir } = load(goodServices(), { log })
+  started(await def.handler(invocation()))
+  await drain()
+  assert.ok(logged(logs, /No approval card could be shown, so nothing was applied/))
   assert.ok(!existsSync(join(dir, 'testing.md')))
 })
 
 test('a card service that throws leaves nothing applied', async () => {
-  const { def, dir } = load({ ...goodServices(), userQuestions: { ask: async () => { throw new Error('boom') } } })
-  const r = await def.handler(invocation())
-  assert.match(r.text, /nothing was applied/)
+  const { logs, log } = logger()
+  const { def, dir } = load({ ...goodServices(), userQuestions: { ask: async () => { throw new Error('boom') } } }, { log })
+  started(await def.handler(invocation()))
+  await drain()
+  assert.ok(logged(logs, /nothing was applied/))
   assert.ok(!existsSync(join(dir, 'testing.md')))
 })
 
 test('a dream with no proposed changes shows no card', async () => {
   const q = asking(['Apply'])
+  const { logs, log } = logger()
   const services = { ...goodServices(), userQuestions: q, llm: fakeLlm({ answer: '{"changes":[]}' }) }
-  const r = await load(services).def.handler(invocation())
-  assert.equal(r.kind, 'success')
+  started(await load(services, { log }).def.handler(invocation()))
+  await drain()
   assert.equal(q.calls.length, 0)
+  assert.ok(logged(logs, /dreaming: success/))
 })
 
 test('registers exactly one /dream command with an input hint', () => {
@@ -87,42 +105,47 @@ test('fails soft with a clear error when a service is missing', async () => {
   assert.match(r2.text, /sessionQuery and llm/)
 })
 
-test('a dream runs, excludes the calling session, passes steering input and returns the report path', async () => {
+test('a dream runs, excludes the calling session, passes steering input and logs the report path', async () => {
   const services = goodServices()
-  const { def } = load(services)
-  const r = await def.handler(invocation({ rawInput: '  focus on testing  ' }))
-  assert.equal(r.kind, 'success')
-  assert.match(r.text, /Report: /)
-  assert.match(r.text, /read 1 session/)
+  const { logs, log } = logger()
+  const { def } = load(services, { log })
+  started(await def.handler(invocation({ rawInput: '  focus on testing  ' })))
+  await drain()
+  assert.ok(logged(logs, /Report: /))
+  assert.ok(logged(logs, /read 1 session/))
   assert.match(services.llm.calls[0].messages[0].content[0].text, /Steering instructions from the user: focus on testing/)
   assert.doesNotMatch(services.llm.calls[0].messages[0].content[0].text, /this very session/)
 })
 
-test('an error inside the dream becomes an error result, not a throw', async () => {
+test('an error inside the dream is logged as an error, never thrown', async () => {
   const services = goodServices()
   services.llm = { ...fakeLlm(), prepareCall: async () => { throw new Error('model down') } }
-  const r = await load(services).def.handler(invocation())
-  assert.equal(r.kind, 'error')
-  assert.match(r.text, /Dream failed: model down/)
+  const { logs, log } = logger()
+  started(await load(services, { log }).def.handler(invocation()))
+  await drain()
+  assert.ok(logged(logs, /dreaming: error: Dream failed: model down/))
 })
 
-test('a second dream while one runs is refused', async () => {
+test('the handler returns at once while the model call is still running, and a second dream is refused until it ends', async () => {
   const services = goodServices()
   let release
   let reach
   const gate = new Promise((res) => { release = res })
   const reached = new Promise((res) => { reach = res })
   const slow = { ...services.llm, prepareCall: async (s) => { reach(); await gate; return services.llm.prepareCall(s) } }
-  const { def } = load({ ...services, llm: slow })
-  const first = def.handler(invocation())
+  const { logs, log } = logger()
+  const { def } = load({ ...services, llm: slow }, { log })
+  started(await def.handler(invocation())) // resolves although the model call has not finished
   await reached
   const second = await def.handler(invocation())
   assert.equal(second.kind, 'error')
   assert.match(second.text, /already running/)
   release()
-  assert.equal((await first).kind, 'success')
+  await drain()
+  assert.ok(logged(logs, /dreaming: success/))
+  started(await def.handler(invocation())) // free again
+  await drain()
 })
-
 
 // ---- Dreaming card in the review queue (supports.dream) ----
 const queueWith = (decision, over = {}) => ({
@@ -134,27 +157,21 @@ const queueWith = (decision, over = {}) => ({
   ...over,
 })
 
-// The handler must return as soon as the card is on the queue: DSH keeps the composer locked until a command handler returns.
-const drain = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)) }
-const logger = () => { const logs = []; return { logs, log: (m) => logs.push(String(m)) } }
-
-test('queue card: the handler returns while the card is still open, and a later Apply applies', async () => {
+test('queue card: the handler returns at once, the command signal does not cancel the dream, a later Apply applies', async () => {
   let decide
   const rq = queueWith(() => new Promise((res) => { decide = res }))
   const { logs, log } = logger()
   const { def, dir } = load({ ...goodServices(), reviewQueue: rq }, { log })
   const ac = new AbortController()
-  const r = await def.handler(invocation({ signal: ac.signal })) // resolves although nobody has decided
-  assert.equal(r.kind, 'success')
-  assert.match(r.text, /Dreaming card is in the review queue/)
-  assert.match(r.text, /Nothing is applied until you press Apply/)
-  assert.equal(rq.waited[0].opts.signal, undefined, 'the card wait is not tied to the command signal')
-  ac.abort() // the command is over: this must not cancel the pending card
+  started(await def.handler(invocation({ signal: ac.signal }))) // resolves although nobody has decided, and before any card exists
+  ac.abort() // the command is over: this must not cancel the dream or the pending card
   await drain()
+  assert.equal(rq.offered.length, 1)
+  assert.equal(rq.waited[0].opts.signal, undefined, 'the card wait is not tied to the command signal')
   assert.ok(!existsSync(join(dir, 'testing.md')))
   decide('apply')
   await drain()
-  assert.ok(logs.some((m) => /Applied 1 of 1 change\(s\)/.test(m)))
+  assert.ok(logged(logs, /Applied 1 of 1 change\(s\)/))
   assert.equal(readFileSync(join(dir, 'testing.md'), 'utf8'), 'Run tests.\n')
 })
 
@@ -163,10 +180,9 @@ test('queue card: Apply applies, the card gets a short summary, the report path 
   const q = asking(['Reject'])
   const { logs, log } = logger()
   const { def, dir } = load({ ...goodServices(), reviewQueue: rq, userQuestions: q }, { log })
-  const r = await def.handler(invocation())
-  assert.equal(r.kind, 'success')
+  started(await def.handler(invocation()))
   await drain()
-  assert.ok(logs.some((m) => /Applied 1 of 1 change\(s\)/.test(m)))
+  assert.ok(logged(logs, /Applied 1 of 1 change\(s\)/))
   assert.equal(q.calls.length, 0, 'no question card when the dream card is shown')
   assert.equal(rq.offered.length, 1)
   const info = rq.offered[0]
@@ -181,10 +197,9 @@ test('queue card: Apply applies, the card gets a short summary, the report path 
 test('queue card: Reject applies nothing', async () => {
   const { logs, log } = logger()
   const { def, dir } = load({ ...goodServices(), reviewQueue: queueWith('reject') }, { log })
-  const r = await def.handler(invocation())
-  assert.equal(r.kind, 'success')
+  started(await def.handler(invocation()))
   await drain()
-  assert.ok(logs.some((m) => /Rejected: nothing was applied/.test(m)))
+  assert.ok(logged(logs, /Rejected: nothing was applied/))
   assert.ok(!existsSync(join(dir, 'testing.md')))
   assert.equal(createStore(dir).readState().lastDreamAt, undefined)
 })
@@ -192,19 +207,20 @@ test('queue card: Reject applies nothing', async () => {
 test('queue card: a card closed another way applies nothing and says so', async () => {
   const { logs, log } = logger()
   const { def, dir } = load({ ...goodServices(), reviewQueue: queueWith('gone') }, { log })
-  const r = await def.handler(invocation())
-  assert.equal(r.kind, 'success')
+  started(await def.handler(invocation()))
   await drain()
-  assert.ok(logs.some((m) => /card was closed, nothing was applied/.test(m)))
+  assert.ok(logged(logs, /card was closed, nothing was applied/))
   assert.ok(!existsSync(join(dir, 'testing.md')))
 })
 
 test('a queue without supports.dream falls back to the question card', async () => {
   const rq = queueWith('apply', { supports: {} })
   const q = asking(['Apply'])
-  const { def } = load({ ...goodServices(), reviewQueue: rq, userQuestions: q })
-  const r = await def.handler(invocation())
-  assert.match(r.text, /Applied 1 of 1/)
+  const { logs, log } = logger()
+  const { def } = load({ ...goodServices(), reviewQueue: rq, userQuestions: q }, { log })
+  started(await def.handler(invocation()))
+  await drain()
+  assert.ok(logged(logs, /Applied 1 of 1/))
   assert.equal(rq.offered.length, 0)
   assert.equal(q.calls.length, 1)
 })
@@ -213,8 +229,10 @@ test('a queue with supports.dream but no offerDream or dreamDecision function fa
   for (const missing of ['offerDream', 'dreamDecision']) {
     const rq = queueWith('apply'); rq[missing] = undefined
     const q = asking(['Reject'])
-    const r = await load({ ...goodServices(), reviewQueue: rq, userQuestions: q }).def.handler(invocation())
-    assert.match(r.text, /Rejected: nothing was applied/, missing)
+    const { logs, log } = logger()
+    started(await load({ ...goodServices(), reviewQueue: rq, userQuestions: q }, { log }).def.handler(invocation()))
+    await drain()
+    assert.ok(logged(logs, /Rejected: nothing was applied/), missing)
     assert.equal(q.calls.length, 1, missing)
   }
 })
@@ -223,8 +241,10 @@ test('offerDream returning ok:false or throwing falls back to the question card'
   for (const offerDream of [() => ({ ok: false, error: 'bad-input' }), () => { throw new Error('boom') }, () => ({ ok: true })]) {
     const rq = queueWith('apply', { offerDream })
     const q = asking(['Apply'])
-    const r = await load({ ...goodServices(), reviewQueue: rq, userQuestions: q }).def.handler(invocation())
-    assert.match(r.text, /Applied 1 of 1/)
+    const { logs, log } = logger()
+    started(await load({ ...goodServices(), reviewQueue: rq, userQuestions: q }, { log }).def.handler(invocation()))
+    await drain()
+    assert.ok(logged(logs, /Applied 1 of 1/))
     assert.equal(rq.waited.length, 0)
     assert.equal(q.calls.length, 1)
   }
@@ -233,17 +253,16 @@ test('offerDream returning ok:false or throwing falls back to the question card'
 test('a dreamDecision that throws applies nothing', async () => {
   const { logs, log } = logger()
   const { def, dir } = load({ ...goodServices(), reviewQueue: queueWith(() => { throw new Error('boom') }) }, { log })
-  const r = await def.handler(invocation())
-  assert.equal(r.kind, 'success')
+  started(await def.handler(invocation()))
   await drain()
-  assert.ok(logs.some((m) => /nothing was applied/.test(m)))
+  assert.ok(logged(logs, /nothing was applied/))
   assert.ok(!existsSync(join(dir, 'testing.md')))
 })
 
 test('queue card: a dream with no proposed changes shows no card', async () => {
   const rq = queueWith('apply')
-  const r = await load({ ...goodServices(), reviewQueue: rq, llm: fakeLlm({ answer: '{"changes":[]}' }) }).def.handler(invocation())
-  assert.equal(r.kind, 'success')
+  started(await load({ ...goodServices(), reviewQueue: rq, llm: fakeLlm({ answer: '{"changes":[]}' }) }).def.handler(invocation()))
+  await drain()
   assert.equal(rq.offered.length, 0)
 })
 
@@ -251,20 +270,9 @@ test('queue card: more than 20 changes still offers (the queue caps the list), s
   const many = JSON.stringify({ changes: Array.from({ length: 25 }, (_, i) => ({ op: 'add', file: `f${i}.md`, title: 'T'.repeat(200), description: 'd', content: 'x', reason: 'r', evidence: [{ sessionId: 'a', quote: 'always run the tests' }] })) })
   const rq = queueWith('reject')
   await load({ ...goodServices(), reviewQueue: rq, llm: fakeLlm({ answer: many }) }).def.handler(invocation())
+  await drain()
   assert.ok(rq.offered[0].summary.length <= 300)
   assert.ok(rq.offered[0].changes.length >= 1)
-})
-
-test('question-card fallback: a signal aborted after the user pressed Apply cancels before anything is written', async () => {
-  const ac = new AbortController()
-  const q = { ask: async () => { ac.abort(); return { answers: [{ id: 'dream', selected: ['Apply'] }] } } }
-  const { def, dir } = load({ ...goodServices(), userQuestions: q })
-  const r = await def.handler(invocation({ signal: ac.signal }))
-  assert.equal(r.kind, 'success')
-  assert.match(r.text, /cancelled/)
-  assert.match(r.text, /nothing was applied/)
-  assert.ok(!existsSync(join(dir, 'testing.md')))
-  assert.equal(createStore(dir).readState().lastDreamAt, undefined)
 })
 
 test('config.inject: false installs no injection, and neither does a ctx without `on`', () => {
@@ -300,27 +308,14 @@ test('excludeIds also holds back the session header id when it differs from the 
     llm: fakeLlm({ answer }),
   }
   await load(services).def.handler(invocation({ agent: { id: 'agentid', session: { header: { id: 'hdr' } } } }))
+  await drain()
   const prompt = services.llm.calls[0].messages[0].content[0].text
   assert.doesNotMatch(prompt, /header session secret text/)
   assert.doesNotMatch(prompt, /agent id session secret text/)
   assert.match(prompt, /always run the tests first/)
 })
 
-test('an apply that fails partway comes back as an error result and keeps what was applied', async () => {
-  const dir = tempDir()
-  const real = createStore(dir)
-  const many = JSON.stringify({ changes: ['one', 'two'].map((n) => ({ op: 'add', file: `${n}.md`, title: n, description: 'd', content: 'x', reason: 'r', evidence: [{ sessionId: 'a', quote: 'always run the tests' }] })) })
-  let writes = 0
-  const store = { ...real, writeTopic(file, content) { if (++writes === 2) throw new Error('disk full'); return real.writeTopic(file, content) } }
-  const { def } = load({ ...goodServices(), llm: fakeLlm({ answer: many }), userQuestions: asking(['Apply']) }, { store })
-  const r = await def.handler(invocation())
-  assert.equal(r.kind, 'error')
-  assert.match(r.text, /Applied 1 of 2 change\(s\) before a failure/)
-  assert.ok(existsSync(join(dir, 'one.md')))
-  assert.ok(!existsSync(join(dir, 'two.md')))
-})
-
-test('queue card: an apply that fails partway after the handler returned is logged and keeps what was applied', async () => {
+test('an apply that fails partway is logged as an error and keeps what was applied', async () => {
   const dir = tempDir()
   const real = createStore(dir)
   const many = JSON.stringify({ changes: ['one', 'two'].map((n) => ({ op: 'add', file: `${n}.md`, title: n, description: 'd', content: 'x', reason: 'r', evidence: [{ sessionId: 'a', quote: 'always run the tests' }] })) })
@@ -328,10 +323,9 @@ test('queue card: an apply that fails partway after the handler returned is logg
   const store = { ...real, writeTopic(file, content) { if (++writes === 2) throw new Error('disk full'); return real.writeTopic(file, content) } }
   const { logs, log } = logger()
   const { def } = load({ ...goodServices(), llm: fakeLlm({ answer: many }), reviewQueue: queueWith('apply') }, { store, log })
-  const r = await def.handler(invocation())
-  assert.equal(r.kind, 'success')
+  started(await def.handler(invocation()))
   await drain()
-  assert.ok(logs.some((m) => /Applied 1 of 2 change\(s\) before a failure/.test(m)))
+  assert.ok(logged(logs, /dreaming: error: Applied 1 of 2 change\(s\) before a failure/))
   assert.ok(existsSync(join(dir, 'one.md')))
   assert.ok(!existsSync(join(dir, 'two.md')))
 })
@@ -344,8 +338,7 @@ test('a topic file edited while the card was open is skipped through the full ha
   const rq = queueWith(() => { writeFileSync(join(dir, 'testing.md'), 'Edited by the user.\n'); return 'apply' })
   const { logs, log } = logger()
   const { def } = load({ ...goodServices(), llm: fakeLlm({ answer: update }), reviewQueue: rq }, { store, log })
-  const r = await def.handler(invocation())
-  assert.equal(r.kind, 'success')
+  started(await def.handler(invocation()))
   await drain()
   const done = logs.join('\n')
   assert.match(done, /Applied 0 of 1/)
@@ -389,9 +382,10 @@ test('"auto" inside longer steering text is still steering, not the command', as
   const services = goodServices()
   const a = loadAuto(services)
   const r = await a.def.handler(invocation({ rawInput: 'auto focus on testing' }))
+  await drain()
   assert.match(services.llm.calls[0].messages[0].content[0].text, /auto focus on testing/)
   assert.equal(a.store.readState().autoDream, undefined)
-  assert.equal(r.kind, 'success')
+  started(r)
 })
 
 test('idle for the set time starts an automatic dream that offers the card in the background', async () => {

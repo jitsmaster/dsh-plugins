@@ -40,27 +40,33 @@ export function apply(ctx, config = {}) {
     return { kind: a.ok ? 'success' : 'error', text: a.text }
   }
 
-  /**
-   * The card (or question card), then apply. Shared by /dream and the automatic dream.
-   * `detach` (the manual command): return as soon as the Dreaming card is on the queue and finish in the background. DSH keeps the composer
-   * locked until a command handler returns, so waiting for the user's decision here would freeze the session's input. The pending card is
-   * not tied to the command's signal, so ending the command does not cancel it.
-   */
-  async function approveAndApply({ r, agent, signal, detach = false }) {
+  /** The card (or question card), then apply. Shared by the manual and the automatic dream; always runs in the background, never inside a command handler. */
+  async function approveAndApply({ r, agent, signal }) {
     // The Dreaming card in the review queue first; an older queue, or one that cannot show it, falls back to the question card.
     const queue = get('reviewQueue')
     const id = await offerDreamCard({ queue, proposal: r.proposal, reportPath: r.reportPath })
-    if (id && detach) {
-      void awaitDreamCard({ queue, id })
-        .then((verdict) => conclude({ r, verdict }))
-        .then((res) => log('dreaming: ' + String(res.text).replace(/\s*\n+\s*/g, ' | ').slice(0, 600)))
-        .catch((error) => log('dreaming: finishing the dream failed: ' + String(error?.message ?? error).slice(0, 200)))
-      return { kind: 'success', text: `${r.text}\nThe Dreaming card is in the review queue. Nothing is applied until you press Apply there.` }
-    }
     let verdict = id ? await awaitDreamCard({ queue, id, signal }) : 'unavailable'
     if (verdict === 'unavailable') verdict = await askApproval({ questions: get('userQuestions'), agent, proposal: r.proposal, reportPath: r.reportPath, signal })
     return conclude({ r, verdict, signal })
   }
+
+  /** The whole manual dream (scan, model call, card, apply). Resolves to the final { kind, text }; never throws. */
+  async function manualDream({ query, llm, raw, agent }) {
+    try {
+      const r = await runDream({
+        query, llm, store, lock, config,
+        instructions: raw,
+        excludeIds: [agent?.id, agent?.session?.header?.id].filter(Boolean),
+        now: config.now,
+      })
+      if (!r.ok) return { kind: 'error', text: r.text }
+      if (!r.proposal?.changes.length) return { kind: 'success', text: r.text }
+      return await approveAndApply({ r, agent })
+    } catch (error) {
+      return { kind: 'error', text: `Dream failed: ${String(error?.message ?? error).slice(0, 300)}` }
+    }
+  }
+  let manualRunning = false
 
   // ---- idle (automatic) dreaming ----
   const autoOn = () => { const s = store.readState().autoDream; return typeof s === 'boolean' ? s : config.autoDream === true }
@@ -104,21 +110,15 @@ export function apply(ctx, config = {}) {
       const query = get('sessionQuery')
       const llm = get('llm')
       if (!query || !llm) return { kind: 'error', text: `/dream needs the ${[!query && 'sessionQuery', !llm && 'llm'].filter(Boolean).join(' and ')} service, which this DSH does not provide.` }
-      const agent = invocation.agent
-      try {
-        const r = await runDream({
-          query, llm, store, lock, config,
-          instructions: raw,
-          excludeIds: [agent?.id, agent?.session?.header?.id].filter(Boolean),
-          now: config.now,
-          signal: invocation.signal,
-        })
-        if (!r.ok) return { kind: 'error', text: r.text }
-        if (!r.proposal?.changes.length) return { kind: 'success', text: r.text }
-        return await approveAndApply({ r, agent, signal: invocation.signal, detach: true })
-      } catch (error) {
-        return { kind: 'error', text: `Dream failed: ${String(error?.message ?? error).slice(0, 300)}` }
-      }
+      if (manualRunning) return { kind: 'error', text: 'A dream is already running. Its Dreaming card appears in the review queue when it is ready.' }
+      manualRunning = true
+      // DSH keeps the composer locked and the command entry on screen until the handler returns, and a dream takes minutes (scan, model call, then your decision).
+      // So the handler only starts it and returns at once; the work is not tied to the command's signal, and the outcome goes to the log.
+      void manualDream({ query, llm, raw, agent: invocation.agent })
+        .then((res) => log(`dreaming: ${res.kind}: ${String(res.text).replace(/\s*\n+\s*/g, ' | ').slice(0, 600)}`))
+        .catch((error) => log('dreaming: finishing the dream failed: ' + String(error?.message ?? error).slice(0, 200)))
+        .finally(() => { manualRunning = false })
+      return { kind: 'success', text: 'Dream started in the background. A Dreaming card appears in the review queue when proposals are ready; nothing is applied until you press Apply there. The outcome is written to the DSH log.' }
     },
   })
 }

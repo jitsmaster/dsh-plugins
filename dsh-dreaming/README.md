@@ -6,14 +6,14 @@ Agent "dreaming" for DeepSeek Harness: an offline pass that reads your recent se
 
 ## Use
 
-Type `/dream` in a session, optionally with steering text: `/dream focus on how I test`. The answer names the report, `~/.dsh/dreaming/reports/dream-<timestamp>.md`, and a Dreaming card asks whether to apply the changes. The command returns as soon as the card is on the review queue, so the composer is never locked while you decide; the outcome (applied, rejected, failed) goes to the DSH log. Press Apply or Reject on the card whenever you like.
+Type `/dream` in a session, optionally with steering text: `/dream focus on how I test`. The answer names the report, `~/.dsh/dreaming/reports/dream-<timestamp>.md`, and a Dreaming card asks whether to apply the changes. The command returns at once with "Dream started in the background", so the command entry is cleared and the composer is never locked, not during the scan, the model call, or while you decide. The Dreaming card appears in the review queue when the proposals are ready; the report path and the outcome (applied, rejected, failed) go to the DSH log. A second `/dream` while one runs is refused. Press Apply or Reject on the card whenever you like.
 
 The report lists, per proposed change, the operation (add, update, delete), a diff against the existing file, the reason and the quoted evidence with its session. It also lists what was dropped and why.
 
 ## Approve and apply
 
 - **The Dreaming card.** After the report, the review queue (`dsh-review-queue`) shows one **Dreaming** card with a short summary, the list of changes (operation, file, title) and the report path. **Apply** writes the changes, **Reject** (or closing the card, or aborting `/dream`) applies nothing. The card has its own tab, is housekeeping tier and does not count in the "waiting on you" total. The full diff and quoted evidence stay in the local report, not on the card, so on the phone you decide from the summary and change list only.
-- **Fallback.** If the review queue is missing, is older, or does not report `supports.dream`, `/dream` asks with an Apply / Reject question card instead. If no card can be shown at all, nothing is applied and the answer says so.
+- **Fallback.** If the review queue is missing, is older, or does not report `supports.dream`, `/dream` asks with an Apply / Reject question card instead. If no card can be shown at all, nothing is applied and the log says so.
 - **Backups.** Every replaced or removed file, and the old `MEMORY.md`, is copied to `~/.dsh/dreaming/backups/<runId>/<file>.bak` first. A file edited after the proposal was made is skipped, never overwritten.
 - **Provenance.** `~/.dsh/dreaming/provenance.json` records, per memory file, its title, description, evidence quotes and the run id. `MEMORY.md` (the index) is regenerated from the files and that record.
 - **Run record.** `runs/<runId>.json` (what was proposed) and `runs/<runId>-applied.json` (what was applied or skipped). `lastDreamAt` moves to the start of the dream only when something was applied.
