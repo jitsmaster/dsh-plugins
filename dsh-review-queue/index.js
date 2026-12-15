@@ -256,7 +256,9 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
   // "Go deeper" and "Use in my code" on that tip (tip-expand.js): the same model and topics; config.tipExpandDeps overrides parts for tests.
   const tipExpand = createExpander({ llm: () => (llmService() ? llm : undefined), tips: tipper, topicsOf: () => recentTopics({ store, titlesOf }), workspacesOf: () => listWorkspaces(registryOf) ?? [], log, ...(config.tipExpandDeps ?? {}) })
   // "N working / M open": this app's sessions from the session controller, cached for 2 s (sessions.js); config.sessionCounter: { ttlMs, minEmitMs } for tests.
-  const sessionCounter = createSessionCounter({ controllerOf, registryOf, log, ...(config.sessionCounter ?? {}) })
+  // A session also counts as working with a background job or an automation task (the host's workspace/session-activity answer; the subagent family too).
+  const activityOf = (sessionId) => ctx.waterfall('workspace/session-activity', { sessionId }, () => Promise.resolve([]))
+  const sessionCounter = createSessionCounter({ controllerOf, registryOf, activityOf: typeof ctx.waterfall === 'function' ? activityOf : undefined, log, ...(config.sessionCounter ?? {}) })
   // On hold: sessions parked on purpose, in their own queue; one on an Azure DevOps ticket is continued by the plugin when the ticket gets a comment or a state, assignee or description change.
   onHold = createOnHold({ store, controllerOf, ticketStateOf: config.onHoldDeps?.ticketStateOf ?? ((ref) => fetchTicketState(ref, { log })), log })
   // A session goes on hold by "/onhold <reason>" typed in it, or by an ONHOLD marker line it prints itself (off with onHoldCommands: false).

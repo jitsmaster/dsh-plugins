@@ -1,7 +1,9 @@
 /**
- * "N working / M open": how many sessions of this DSH app have a turn running (working) and how many are open (every top-level session that is
+ * "N working / M open": how many sessions of this DSH app are working and how many are open (every top-level session that is
  * not archived, not blank). The numbers come from the session controller's list, the same list as the running-sessions route (userpause.js), so a session is "top level" by
- * the same rule. A list call is not free, so the answer is cached for 2 s and one call is in flight at most.
+ * the same rule. A session is working when a turn is running in it OR the host reports other activity for it (activityOf: the
+ * `workspace/session-activity` answer, which names a running background job, an active automation task or a running subagent). runningIds() stays
+ * the sessions with a turn running only. A list call is not free, so the answer is cached for 2 s and one call is in flight at most.
  *
  * Nobody is asked while nobody looks: the list is only fetched when touch() was called in the last 60 s (a snapshot request of an open overlay or of the
  * phone, or the hub saying somebody looks); the last numbers stay meanwhile. current() never waits: it gives the last numbers (undefined while they are
@@ -15,6 +17,8 @@ export const SESSIONS_MIN_EMIT_MS = 3000
 export const SESSIONS_INTEREST_MS = 60_000
 export const SESSIONS_LIST_GRACE_MS = 1000 // a list call that ignores its signal is given up this long after the signal's time
 export const SESSIONS_GONE_SPAN_MS = 30_000 // a session counts as unlisted only after the host's list lacked it for this long
+export const SESSIONS_ACTIVITY_BATCH = 8 // activity lookups of sessions without a turn run this many at a time
+export const SESSIONS_ACTIVITY_TIMEOUT_MS = 2000 // one activity lookup is given up after this long (the session then counts as not working)
 const LIST_TIMEOUT_MS = 10_000
 
 const safe = (fn) => { try { return fn() } catch { return undefined } }
@@ -39,10 +43,10 @@ const sameIds = (a, b) => !!a === !!b && (!a || (a.size === b.size && [...a].eve
 export const sessionsKey = (v) => (Number.isFinite(v?.working) && Number.isFinite(v?.open) ? v.working + '/' + v.open : '')
 
 /**
- * @param {{ controllerOf: () => any, registryOf?: () => any, now?: () => number, ttlMs?: number, minEmitMs?: number, timeoutMs?: number, log?: (line: string) => void }} deps
+ * @param {{ controllerOf: () => any, registryOf?: () => any, activityOf?: (sessionId: string) => Promise<Array<{ kind: string }>>, now?: () => number, ttlMs?: number, minEmitMs?: number, timeoutMs?: number, log?: (line: string) => void }} deps
  * @returns {{ current: () => { working: number, open: number } | undefined, runningIds: () => Set<string> | undefined, refresh: () => Promise<void>, onChange: (l: () => void) => () => void }}
  */
-export function createSessionCounter({ controllerOf, registryOf = () => undefined, now = Date.now, ttlMs = SESSIONS_TTL_MS, minEmitMs = SESSIONS_MIN_EMIT_MS, interestMs = SESSIONS_INTEREST_MS, goneSpanMs = SESSIONS_GONE_SPAN_MS, timeoutMs = LIST_TIMEOUT_MS, graceMs = SESSIONS_LIST_GRACE_MS, log = () => {} }) {
+export function createSessionCounter({ controllerOf, registryOf = () => undefined, activityOf = undefined, now = Date.now, ttlMs = SESSIONS_TTL_MS, minEmitMs = SESSIONS_MIN_EMIT_MS, interestMs = SESSIONS_INTEREST_MS, goneSpanMs = SESSIONS_GONE_SPAN_MS, timeoutMs = LIST_TIMEOUT_MS, activityTimeoutMs = SESSIONS_ACTIVITY_TIMEOUT_MS, graceMs = SESSIONS_LIST_GRACE_MS, log = () => {} }) {
   let value
   let running // the ids of the sessions with a turn running at the last answer (undefined while unknown)
   let known // the ids of every session the host listed at the last answer (undefined while unknown)
@@ -57,6 +61,31 @@ export function createSessionCounter({ controllerOf, registryOf = () => undefine
   let lastEmitAt = -Infinity
   let dirty = false // a change that was not told yet (it came inside the rate limit)
   const listeners = new Set()
+
+  /** True when the host reports activity (job, automation, subagent...) for the session. Never throws; a failed or slow lookup is "not working" and logs a code only. */
+  async function hasActivity(sessionId) {
+    let timer
+    try {
+      const answer = await Promise.race([
+        Promise.resolve().then(() => activityOf(sessionId)),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(undefined), activityTimeoutMs); timer.unref?.() }),
+      ])
+      return Array.isArray(answer) && answer.length > 0
+    } catch (error) {
+      log('sessions: activity lookup failed (' + String(error?.code ?? error?.name ?? 'error').slice(0, 40) + ')')
+      return false
+    } finally { clearTimeout(timer) }
+  }
+  /** How many of the sessions (no turn running) have other activity. */
+  async function countActive(sessions) {
+    if (typeof activityOf !== 'function') return 0
+    let n = 0
+    for (let i = 0; i < sessions.length; i += SESSIONS_ACTIVITY_BATCH) {
+      const answers = await Promise.all(sessions.slice(i, i + SESSIONS_ACTIVITY_BATCH).map((s) => hasActivity(s.sessionId)))
+      n += answers.filter(Boolean).length
+    }
+    return n
+  }
 
   const emit = () => {
     lastEmitAt = now()
@@ -73,7 +102,9 @@ export function createSessionCounter({ controllerOf, registryOf = () => undefine
     if (!open) return undefined
     // Every listed session, archived and child ones too: a session is gone only when the host no longer lists it at all.
     const knownNow = new Set(listed.items.filter((i) => i && typeof i === 'object' && typeof i.sessionId === 'string').map((i) => i.sessionId))
-    return { working: open.filter((i) => i.running === true).length, open: open.length, ids: new Set(open.filter((i) => i.running === true).map((i) => i.sessionId)), known: knownNow }
+    const turning = open.filter((i) => i.running === true)
+    const active = await countActive(open.filter((i) => i.running !== true))
+    return { working: turning.length + active, open: open.length, ids: new Set(turning.map((i) => i.sessionId)), known: knownNow }
   }
 
   async function run(mine) {
