@@ -94,5 +94,6 @@ test('index.js gives the queue the default model service, so the default is rest
   const { readFileSync } = await import('node:fs')
   const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
   assert.ok(src.includes("'agentDefaultModel'"))
-  assert.match(src, /createReviewQueue\(\{ store, capture, controllerOf, defaultModelOf,/)
+  assert.match(src, /createReviewQueue\(\{ store, capture, controllerOf, modelsOf, defaultModelOf,/)
+  assert.ok(src.includes("'modelController'"), 'the model catalog comes from the models remote (modelController)')
 })

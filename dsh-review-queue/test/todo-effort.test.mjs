@@ -14,7 +14,7 @@ const catalogOf = ({ defaultEffort = 'medium', selected, reasoning = true } = {}
   failures: [],
 })
 
-function setup({ catalog = catalogOf(), selectError, noDefaultModel, catalogError } = {}) {
+function setup({ catalog = catalogOf(), selectError, noDefaultModel, catalogError, viaModels } = {}) {
   let n = 0
   let t = 1000
   const store = createStore({ now: () => ++t, uuid: () => 'i' + ++n })
@@ -22,13 +22,15 @@ function setup({ catalog = catalogOf(), selectError, noDefaultModel, catalogErro
   const controller = {
     create: async (arg) => { calls.push(['create', arg]); return { sessionId: 'S1' } },
     rename: async (arg) => { calls.push(['rename', arg]) },
-    modelCatalog: async () => { calls.push(['modelCatalog']); if (catalogError) throw new Error(catalogError); return catalog },
+    ...(viaModels ? {} : { modelCatalog: async () => { calls.push(['modelCatalog']); if (catalogError) throw new Error(catalogError); return catalog } }),
     selectModel: async (arg) => { calls.push(['selectModel', arg]); if (selectError) throw new Error(selectError); return { selected: { provider: arg.provider, model: arg.model, reasoningEffort: arg.reasoningEffort } } },
     prompt: async (req) => { calls.push(['prompt', req]); return {} },
   }
   const defaultModel = { saveSelection: async (sel) => { calls.push(['saveDefault', sel]) } }
   const registry = { list: () => WORKSPACES, archivedSessionIds: [] }
-  const queue = createReviewQueue({ store, capture: {}, controllerOf: () => controller, registryOf: () => registry, ...(noDefaultModel ? {} : { defaultModelOf: () => defaultModel }), now: () => 5000 })
+  // DSH 2026-12-02 moved the catalog from sessionController.modelCatalog() to modelController.catalog() (the `models` remote).
+  const models = { catalog: async () => { calls.push(['modelCatalog']); if (catalogError) throw new Error(catalogError); return catalog } }
+  const queue = createReviewQueue({ store, capture: {}, controllerOf: () => controller, registryOf: () => registry, ...(viaModels ? { modelsOf: () => models } : {}), ...(noDefaultModel ? {} : { defaultModelOf: () => defaultModel }), now: () => 5000 })
   return { store, queue, calls }
 }
 const names = (calls) => calls.map((c) => c[0])
@@ -45,6 +47,16 @@ test('modelEfforts: the effort chosen as default wins over the model default; a 
   assert.deepEqual(none.efforts, [])
   assert.equal(none.ok, true)
   assert.deepEqual(await setup({ catalogError: 'down' }).queue.modelEfforts(), { ok: true, efforts: [] })
+})
+
+test('models remote (current DSH): modelEfforts and a todo with an effort use modelController.catalog(), the session controller has no modelCatalog', async () => {
+  const { queue, store, calls } = setup({ viaModels: true })
+  assert.deepEqual(await queue.modelEfforts(), { ok: true, model: { provider: 'deepseek', id: 'm1', name: 'Model One' }, efforts: EFFORTS, defaultEffort: 'medium' })
+  assert.equal(queue.addTodo('Fix it', { workspaceId: 'w-plug', effort: 'high' }).ok, true)
+  await queue.todoIdle()
+  assert.equal(todoOf(store).state, 'started')
+  assert.deepEqual(calls.find((c) => c[0] === 'selectModel')[1], { sessionId: 'S1', provider: 'deepseek', model: 'm1', reasoningEffort: 'high' })
+  assert.deepEqual((await setup({ viaModels: true, catalogError: 'down' }).queue.modelEfforts()), { ok: true, efforts: [] })
 })
 
 test('a todo with another effort: create, select the effort for that session, give the default back, then rename and prompt', async () => {

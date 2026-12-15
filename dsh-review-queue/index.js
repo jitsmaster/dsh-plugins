@@ -183,6 +183,8 @@ export function createReviewQueuePlugin(ctx, config = {}) {
   })
   const controllerOf = () => { try { return ctx.get?.('sessionController') ?? ctx.sessionController } catch { return undefined } }
 // The default model selection service: a todo that picks another effort gives the default back after selecting it for its session (todo.js applyEffort).
+// DSH 2026-12-02 moved the model catalog from sessionController.modelCatalog() to modelController.catalog() (the `models` remote).
+const modelsOf = () => { try { return ctx.get?.('modelController') ?? ctx.modelController } catch { return undefined } }
 const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ctx.agentDefaultModel } catch { return undefined } }
   // A prompt typed into a session that mentions an Azure DevOps ticket renames the session "Fix: <ticket title> - <number>" (off with ticketSessionTitles: false).
   installTicketSessions(ctx, { controllerOf, log, enabled: () => config.ticketSessionTitles !== false })
@@ -334,7 +336,7 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
     // Confirm in the PR chase dialog is the user's approval, so the prompt goes straight to the PR's session (no second card).
     sendPrompt: async (sessionId, text, mode, requestId) => { const sc = controllerOf(); if (typeof sc?.prompt !== 'function') throw new Error('the session controller is not available'); await sc.prompt({ requestId, sessionId, mode, content: [{ type: 'text', text }] }, AbortSignal.timeout(30_000)) },
   })
-  const queue = createReviewQueue({ store, capture, controllerOf, defaultModelOf, queueOrderIo: stateDir ? fileIo(join(stateDir, 'queue-order.json')) : undefined, limitSignIn, archiveOfferEnabled, handoffFollowOf, onHold, instanceId, registryOf, prGuardOf, speaker, llm, tuner, cleaner, tips: tipper, tipExpand, tipSurveyDeps, prChase, sessions: sessionCounter, titlesOf, snippetsOf: snippetsFromThread(threadOf), sparcText, log, paused, threadOf, todoImages, ...(aiReporter ? { aiReportOf: aiReporter.last } : {}), ...(triageWanted ? { triageApi: { rules: triageRules, memory: triageMemory } } : {}), ...(config.ui ? { ui: config.ui } : {}) })
+  const queue = createReviewQueue({ store, capture, controllerOf, modelsOf, defaultModelOf, queueOrderIo: stateDir ? fileIo(join(stateDir, 'queue-order.json')) : undefined, limitSignIn, archiveOfferEnabled, handoffFollowOf, onHold, instanceId, registryOf, prGuardOf, speaker, llm, tuner, cleaner, tips: tipper, tipExpand, tipSurveyDeps, prChase, sessions: sessionCounter, titlesOf, snippetsOf: snippetsFromThread(threadOf), sparcText, log, paused, threadOf, todoImages, ...(aiReporter ? { aiReportOf: aiReporter.last } : {}), ...(triageWanted ? { triageApi: { rules: triageRules, memory: triageMemory } } : {}), ...(config.ui ? { ui: config.ui } : {}) })
   // Observe mode only: every new item is judged in the background and an open card that is safe to handle gets the note "AI would have handled this". Nothing is ever done to an item.
   let triage
   if (triageWanted) {

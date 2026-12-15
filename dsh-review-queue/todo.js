@@ -195,8 +195,16 @@ function defaultModelInfo(catalog) {
   }
 }
 
-export function createTodos({ store, controllerOf, registryOf = () => undefined, defaultModelOf = () => undefined, llm, titlesOf, sessionsOf, images: imageStore, now = Date.now, sparcText = () => '', suggestTimeoutMs = SUGGEST_TIMEOUT_MS, uuid = () => randomUUID().slice(0, 8), log = () => {}, ticketTitleOf = (text) => ticketTitleFor(text, { log }) }) {
+export function createTodos({ store, controllerOf, modelsOf = () => undefined, registryOf = () => undefined, defaultModelOf = () => undefined, llm, titlesOf, sessionsOf, images: imageStore, now = Date.now, sparcText = () => '', suggestTimeoutMs = SUGGEST_TIMEOUT_MS, uuid = () => randomUUID().slice(0, 8), log = () => {}, ticketTitleOf = (text) => ticketTitleFor(text, { log }) }) {
   const running = new Set()
+  /** The model catalog reader: the `models` remote (current DSH), else the session controller's own modelCatalog (older DSH). */
+  const catalogReader = (sc) => {
+    const models = modelsOf()
+    if (typeof models?.catalog === 'function') return () => models.catalog()
+    if (typeof sc?.modelCatalog === 'function') return () => sc.modelCatalog()
+    return undefined
+  }
+  const readCatalog = (sc) => catalogReader(sc)()
   const track = (promise) => { running.add(promise); promise.finally(() => running.delete(promise)); return promise }
   const suggestByModel = createSuggester({ llm, titlesOf, timeoutMs: suggestTimeoutMs })
   const followUps = createFollowUps({ store, controllerOf, sessionsOf, images: imageStore, llm, timeoutMs: suggestTimeoutMs, track, now, log })
@@ -222,8 +230,8 @@ export function createTodos({ store, controllerOf, registryOf = () => undefined,
    * An effort the default model does not have, or one that already is the default, is not selected (the first throws, the second does nothing).
    */
   async function applyEffort(sc, sessionId, effort) {
-    if (typeof sc.modelCatalog !== 'function' || typeof sc.selectModel !== 'function') throw new Error('choosing an effort is not available')
-    const catalog = await sc.modelCatalog()
+    if (typeof sc.selectModel !== 'function' || !catalogReader(sc)) throw new Error('choosing an effort is not available')
+    const catalog = await readCatalog(sc)
     const info = defaultModelInfo(catalog)
     if (!info.efforts.some((e) => e.id === effort)) throw new Error('The effort "' + effort + '" is not available for ' + (info.name ?? 'the default model'))
     if (effort === info.defaultEffort) return
@@ -351,8 +359,8 @@ export function createTodos({ store, controllerOf, registryOf = () => undefined,
     async efforts() {
       try {
         const sc = controllerOf()
-        if (typeof sc?.modelCatalog !== 'function') return { ok: true, efforts: [] }
-        const info = defaultModelInfo(await sc.modelCatalog())
+        if (!catalogReader(sc)) return { ok: true, efforts: [] }
+        const info = defaultModelInfo(await readCatalog(sc))
         if (!info.efforts.length) return { ok: true, model: { provider: info.provider, id: info.id, name: info.name }, efforts: [] }
         return { ok: true, model: { provider: info.provider, id: info.id, name: info.name }, efforts: info.efforts, ...(info.defaultEffort ? { defaultEffort: info.defaultEffort } : {}) }
       } catch (error) { log('todo: the efforts could not be listed: ' + (error?.message ?? error)); return { ok: true, efforts: [] } }
