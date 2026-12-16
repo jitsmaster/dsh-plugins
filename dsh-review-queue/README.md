@@ -103,7 +103,8 @@ The **+ New todo** form has a third tab after *Follow up*: **PR chase**. It look
 - **Needs:** the environment variable `AZURE_DEVOPS_EXT_PAT` set for the DSH server (it is read from the environment only, passed to the scripts through their environment, never shown or logged; without it Scan says `no-pat`), PowerShell 7 (`pwsh`) on PATH, and the RingCentral env file for DMs (default `~/.claude/skills/ado-monitor/.env`, the same file as the AI report; see `prChaseRcEnvFile`).
 - **Scripts.** `scripts/pr-chase/scan.ps1`, `complete.ps1` and `dm.ps1` are copies of the `ado-pr-chase` skill's and may drift (the skill's scan is the older, simpler one).
 - **State:** `pr-chase.json` in the state directory holds the DM window (`<prId>|<email>` to the time of the last DM) and the actioned marks (`actioned`: `<prId>|<kind>|<reviewer for a DM>` to `{ at, sig }`, the time and the PR's class plus scanned commit when the action was taken).
-- **Not built:** archiving the PR's session and starting the follow-up session after a merge, the phone and the hub.
+- **After a merge:** each PR that Merge now completes is handed to `dsh-hooks-tts` (the context service `prMergedHandover`, the same step a merge its PR poller saw gets): the `PR <n>` sessions are archived and the `... - after PR <n>` session is told to start, once per PR. The result line says *PR session archived, follow-up started*; *a PR session could not be archived, use its Archive card in the queue* (it gets the usual *Archive session* card); *the follow-up could not be reached yet, it is retried automatically*; or, when the hand-over failed, timed out or `dsh-hooks-tts` is not loaded, *archive the PR session and start the follow-up yourself*.
+- **Not built:** the phone and the hub.
 - **Off:** `prChase: false` (Config) removes the two routes' backing service: they answer `unavailable` and the tab says PR chase is switched off or not available.
 
 ## On hold: park a session until it can continue
