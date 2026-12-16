@@ -269,6 +269,27 @@ test('render: a merged PR whose row is gone after the re-scan stays visible in a
   assert.match(text, /Results/); assert.match(text, /#41/); assert.match(text, /Merge/); assert.match(text, /Merged/); assert.match(text, /abc1234def56/)
   assert.equal(findAll(tree, (n) => n.type === 'a').length, 0, 'no link without a repo')
 })
+test('render: a merged result says how the hand-over went (session archived and follow-up started, or not done)', async () => {
+  for (const [handover, want] of [['done', /PR session archived/], ['offered', /Archive card/], ['retrying', /retried automatically/], ['failed', /archive the PR session and start the follow-up yourself/]]) {
+    let scans = 0
+    const c = loadClient({ react: { createElement: el, useEffect() {}, useState: () => [0, () => {}] }, fetchImpl: async (u) => {
+      if (/pr-chase\/start/.test(u)) return okJson(jobOf([{ prId: 41, kind: 'merge', result: 'merged', detail: 'abc1234def56', handover }]))
+      scans++
+      return okJson({ ok: true, scannedAt: 1, rows: scans === 1 ? [row(41, [{ kind: 'merge', label: 'Merge now' }])] : [] })
+    } })
+    const { T } = c
+    T.set({ todoForm: { open: true, text: '', workspaceId: '', sparc: false, busy: false, error: undefined, mode: 'chase' } })
+    await T.loadPrChase(); await tick(); T.tickPrChase(41, 'merge', true)
+    await T.runPrChase(); await tick()
+    const text = textOf(findAll(T.PrChaseDialog(), (n) => n.props?.className === 'rq-chase-results')[0])
+    assert.match(text, /Merged/); assert.match(text, /abc1234def56/); assert.match(text, want, handover)
+  }
+})
+test('render: a merged result without a hand-over field shows no hand-over text', async () => {
+  const { T } = render([])
+  T.set({ prChase: { ...T.state.prChase, rows: [], dialog: true, results: { '5|merge|': { result: 'merged', detail: 'abc' } } } })
+  assert.ok(!/PR session|follow-up/.test(textOf(T.PrChaseDialog())))
+})
 test('render: a result whose row is still listed is shown on the row, not twice in the Results list', async () => {
   const { T } = render([row(1, [{ kind: 'merge' }])])
   await T.loadPrChase(); await tick()

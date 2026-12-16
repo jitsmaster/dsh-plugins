@@ -18,6 +18,8 @@ const MAX_SCANNED_KEYS = 10_000
 const TAKEN = new Set(['done', 'prompted', 'session-started', 'starting-slow', 'session-queued'])
 // A started or queued new-session creates the PR's session (then address is the offered action) and a gone session flips it back: either mark covers both.
 const COVERS = { 'new-session': 'address', address: 'new-session' }
+// What afterMerge may answer: done (PR sessions archived, follow-up started), offered (a PR session could not be archived: its Archive card is in the queue), retrying (a follow-up could not be reached yet, retried by dsh-hooks-tts). Anything else is failed.
+const HANDOVER_OUTCOMES = new Set(['done', 'offered', 'retrying', 'failed', 'slow'])
 const SCAN_PAGE = 100 // scan.ps1 reads at most this many PRs: a PR missing from a full page may only have fallen off it
 const markKey = (id, kind, reviewer) => id + '|' + kind + '|' + (kind === 'dm' ? String(reviewer) : '')
 // The commit part is bounded (a 40 hex sha, else empty) so the stored sig always passes the load-side length check in marksOf.
@@ -46,7 +48,7 @@ export function defaultRun(script, args, { env = process.env, timeoutMs = 90_000
   })
 }
 
-export function createPrChase({ run = defaultRun, env = process.env, scriptsDir, rcEnvFile, now = Date.now, log = () => {}, io, sessionsOf = async () => [], workspacesOf = () => [], todoStateOf, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 500, startWaitMs = 120_000, sendPrompt = async () => { throw new Error('no controller') }, addTodo, stuckMinutes = 60, dmWindowMs = 4 * 3600_000, scanTimeoutMs = 90_000, mergeTimeoutMs = 150_000 }) {
+export function createPrChase({ run = defaultRun, env = process.env, scriptsDir, rcEnvFile, now = Date.now, log = () => {}, io, sessionsOf = async () => [], workspacesOf = () => [], todoStateOf, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 500, startWaitMs = 120_000, sendPrompt = async () => { throw new Error('no controller') }, addTodo, afterMerge, afterMergeTimeoutMs = 60_000, stuckMinutes = 60, dmWindowMs = 4 * 3600_000, scanTimeoutMs = 90_000, mergeTimeoutMs = 150_000 }) {
   const say = (kind, prId, result) => { try { log('pr-chase: ' + kind + ' PR ' + prId + ' -> ' + result) } catch { /* logging never breaks an action */ } }
   const script = (n) => join(scriptsDir, n)
   let flight
@@ -138,13 +140,24 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
     return { result: 'done', windowKey: key } // act() records the window and the mark in one write
   }
 
+  /** After a merge: hands the PR to afterMerge (dsh-hooks-tts: archives the "PR <id>" sessions, starts the "after PR <id>" session). Answers its outcome; 'failed' when it throws or answers anything unknown; 'slow' when it takes longer than afterMergeTimeoutMs (it keeps running). Never rejects. */
+  async function handOver(prId) {
+    let timer
+    try {
+      const answer = await Promise.race([Promise.resolve().then(() => afterMerge(prId)), new Promise((resolve) => { timer = setTimeout(() => resolve('slow'), afterMergeTimeoutMs); timer.unref?.() })])
+      const out = HANDOVER_OUTCOMES.has(answer) ? answer : 'failed'
+      if (out === 'failed' || out === 'slow') say('merge-handover', prId, out)
+      return out
+    } catch { say('merge-handover', prId, 'failed'); return 'failed' } finally { clearTimeout(timer) }
+  }
+
   // The merge is pinned to the commit the scan saw: complete.ps1 refuses (source-moved) when the branch has moved since.
   async function merge(row) {
     if (typeof row.sourceCommit !== 'string' || !SHA1.test(row.sourceCommit)) return { result: 'changed', detail: 'no commit to pin' }
     let res
     try { res = await run(script('complete.ps1'), ['-PrId', String(row.id), '-Commit', row.sourceCommit], { env, timeoutMs: mergeTimeoutMs }) } catch { return { result: 'merge-rejected', detail: 'failed' } }
     let j; try { j = JSON.parse(String(res?.stdout ?? '').trim().split('\n').pop()) } catch { return { result: 'merge-rejected', detail: 'no answer from the script; check the PR' } }
-    if (j?.status === 'completed') return { result: 'merged', detail: String(j.mergeCommit ?? '').slice(0, 12) }
+    if (j?.status === 'completed') return { result: 'merged', detail: String(j.mergeCommit ?? '').slice(0, 12), ...(typeof afterMerge === 'function' ? { handover: await handOver(row.id) } : {}) }
     const why = j?.error ? String(j.error) + (j.detail ? ': ' + String(j.detail) : '') : 'still active, mergeStatus ' + String(j?.mergeStatus ?? 'unknown')
     return { result: 'merge-rejected', detail: why.replace(/\s+/g, ' ').slice(0, 200) }
   }

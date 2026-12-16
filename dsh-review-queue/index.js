@@ -333,6 +333,8 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
     log,
     sessionsOf: () => queue.followUpSessions({ snippets: false }),
     addTodo: (text, o) => queue.addTodo(text, o),
+    // After a merge made here: dsh-hooks-tts archives the PR's session and starts its "after PR n" session (read per call: that plugin may load later or not at all).
+    afterMerge: async (prId) => { let svc; try { svc = ctx.get?.('prMergedHandover') } catch { svc = undefined } if (typeof svc?.prMerged !== 'function') return 'failed'; return svc.prMerged(prId) },
     workspacesOf: () => listWorkspaces(registryOf) ?? [],
     todoStateOf: (id) => { const i = store.get(id); return i ? { state: i.state, error: i.error } : undefined },
     // Confirm in the PR chase dialog is the user's approval, so the prompt goes straight to the PR's session (no second card).

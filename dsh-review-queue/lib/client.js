@@ -1559,7 +1559,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		/** Files the finished steps of a job under their keys and stores the job (the dialog reads both). */
 		function applyChaseJob(job) {
 			const results = { ...state.prChase.results };
-			for (const s of job.steps || []) if (s.status === "done") results[chaseKey(s.prId, s.kind, s.reviewer)] = { result: s.result, detail: s.detail };
+			for (const s of job.steps || []) if (s.status === "done") results[chaseKey(s.prId, s.kind, s.reviewer)] = { result: s.result, detail: s.detail, ...(s.handover ? { handover: s.handover } : {}) };
 			set({ prChase: { ...state.prChase, job, results } });
 		}
 		async function runPrChase() {
@@ -1584,7 +1584,9 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		}
 		/** The status of one action key: { text, retry } from the running job or an earlier result; undefined when it was never acted on. retry: a failed result leaves the checkbox usable. */
 		const CHASE_FAILED = new Set(["failed", "dm-failed", "merge-rejected", "changed", "no-session"]);
-		const chaseResultText = (r) => (CHASE_RESULT[r.result] || String(r.result || "")) + (r.detail ? " (" + String(r.detail) + ")" : "");
+		/** After a merge made here the server reports how the hand-over went: done (PR session archived, "after PR n" session told to start) or failed (say what to do by hand). */
+		const CHASE_HANDOVER = { done: "PR session archived, follow-up started", offered: "a PR session could not be archived, use its Archive card in the queue", retrying: "the follow-up could not be reached yet, it is retried automatically", failed: "archive the PR session and start the follow-up yourself", slow: "still in progress, check the queue before doing anything by hand" };
+		const chaseResultText = (r) => (CHASE_RESULT[r.result] || String(r.result || "")) + (r.detail ? " (" + String(r.detail) + ")" : "") + (r.result === "merged" && Object.hasOwn(CHASE_HANDOVER, r.handover) ? ": " + CHASE_HANDOVER[r.handover] : "");
 		function chaseStatusOf(p, key) {
 			const step = p.job && (p.job.steps || []).find((s) => chaseKey(s.prId, s.kind, s.reviewer) === key);
 			if (step && step.status === "pending") return { text: "Waiting for its turn…", retry: false };
@@ -2777,7 +2779,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 								}) : h("span", { className: "rq-sub" }, "Nothing to do here"),
 								keyed.filter((x) => !acts.some((a) => chaseKey(r.id, a.kind, a.reviewer) === x.k)).map((x) => h("div", { key: x.k, className: "rq-chase-result" }, chaseResultText(x.r)))));
 					}))) : null,
-				gone.length ? h("div", { key: "gone", className: "rq-chase-results" }, h("div", { className: "rq-sub" }, "Results"), gone.map((x) => h("div", { key: x.k, className: "rq-chase-orphan" }, "#" + x.id + " " + (CHASE_KIND[x.kind] || x.kind) + (x.reviewer ? " " + x.reviewer : "") + ": " + (CHASE_RESULT[x.r.result] || String(x.r.result || "")) + (x.r.detail ? " (" + String(x.r.detail) + ")" : "")))) : null];
+				gone.length ? h("div", { key: "gone", className: "rq-chase-results" }, h("div", { className: "rq-sub" }, "Results"), gone.map((x) => h("div", { key: x.k, className: "rq-chase-orphan" }, "#" + x.id + " " + (CHASE_KIND[x.kind] || x.kind) + (x.reviewer ? " " + x.reviewer : "") + ": " + chaseResultText(x.r)))) : null];
 		}
 		/** "12 s" or "1 min 5 s" from milliseconds; empty for anything that is not a finite, non-negative number (no NaN on screen). */
 		const chaseSecs = (ms) => { if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return ""; const s = Math.round(ms / 1000); return s < 60 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60) + " s"; };

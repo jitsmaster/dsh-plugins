@@ -10,7 +10,7 @@ const rev = (name, vote, email) => ({ name, email: email ?? name.toLowerCase().r
 const SHA = 'a'.repeat(40)
 const base = (id, over = {}) => ({ id, repo: 'CTnP-QA', repoId: 'r', title: 't', sourceBranch: 'task/1-x', sourceCommit: SHA, mergeStatus: 'succeeded', autoComplete: false, isDraft: false, reviewers: [rev('Laska Fitzhugh', 10)], ciRounds: 1, newestBuild: null, buildPolicy: null, blockingFailing: [], activeThreads: 0, stuck: null, ...over })
 
-function setup({ rows = [], complete = {}, dmFail = false, sessions = [], workspaces = [], sendFails = false, todoStateOf, now = () => 1_000_000, env = { AZURE_DEVOPS_EXT_PAT: 'secret-pat' }, completeRaw, onComplete, log = () => {}, state = {}, io } = {}) {
+function setup({ rows = [], complete = {}, dmFail = false, sessions = [], workspaces = [], sendFails = false, todoStateOf, now = () => 1_000_000, env = { AZURE_DEVOPS_EXT_PAT: 'secret-pat' }, completeRaw, onComplete, log = () => {}, state = {}, io, afterMerge, afterMergeTimeoutMs } = {}) {
   const calls = []
   const todos = []
   const prompts = []
@@ -26,7 +26,7 @@ function setup({ rows = [], complete = {}, dmFail = false, sessions = [], worksp
     if (script.endsWith('dm.ps1')) return dmFail ? { code: 1, stdout: '' } : { code: 0, stdout: '{"ok":true}' }
     throw new Error('unexpected ' + script)
   }
-  const p = createPrChase({ run, env, scriptsDir: 'S', rcEnvFile: 'E', now, log, io: io ?? { read: () => state.v, write: (v) => { state.v = v } }, sessionsOf: async () => sessions, workspacesOf: () => workspaces, todoStateOf, sleep: async () => {}, pollMs: 1, startWaitMs: 5, sendPrompt: async (sessionId, text, mode, requestId) => { if (sendFails) throw new Error('x'); prompts.push({ sessionId, text, mode, requestId }) }, addTodo: async (text, o) => { todos.push({ text, o }); return { ok: true, id: 't1' } } })
+  const p = createPrChase({ run, env, scriptsDir: 'S', rcEnvFile: 'E', now, log, io: io ?? { read: () => state.v, write: (v) => { state.v = v } }, sessionsOf: async () => sessions, workspacesOf: () => workspaces, todoStateOf, sleep: async () => {}, pollMs: 1, startWaitMs: 5, sendPrompt: async (sessionId, text, mode, requestId) => { if (sendFails) throw new Error('x'); prompts.push({ sessionId, text, mode, requestId }) }, addTodo: async (text, o) => { todos.push({ text, o }); return { ok: true, id: 't1' } }, ...(afterMerge ? { afterMerge } : {}), ...(afterMergeTimeoutMs ? { afterMergeTimeoutMs } : {}) })
   return { p, calls, todos, state, prompts }
 }
 
@@ -606,4 +606,52 @@ test('job status: an address inside any detail (merge error, workspace title, od
   const w = setup({ rows: [base(5, { mergeStatus: 'conflicts' })], workspaces: [{ id: 'w1', title: 'me@x.com', path: 'D:\\CTnP-QA' }], todoStateOf: () => ({ state: 'started' }) })
   w.p.start([{ prId: 5, kind: 'new-session' }]); const wj = await waitDone(w)
   assert.ok(!/@/.test(JSON.stringify(wj.events)), JSON.stringify(wj.events))
+})
+
+// ---- after a merge: the PR session is archived and the "after PR n" session started (handed to the PR poller of dsh-hooks-tts) ----
+
+test('a merge hands over to the follow-up/archive step once per merged PR, with the PR id', async () => {
+  const afterMerge = []
+  const s = setup({ rows: [base(1), base(2)], afterMerge: async (id) => { afterMerge.push(id); return 'done' } })
+  const r = await s.p.act([{ prId: 1, kind: 'merge' }, { prId: 2, kind: 'merge' }])
+  assert.deepEqual(afterMerge, [1, 2])
+  assert.deepEqual(r.results.map((x) => [x.result, x.handover]), [['merged', 'done'], ['merged', 'done']])
+})
+test('no hand-over for a rejected, changed or already-actioned merge, a DM or a prompt', async () => {
+  const afterMerge = []
+  const s = setup({ rows: [base(1), base(2, { mergeStatus: 'conflicts' }), base(3, { reviewers: [rev('Laska Fitzhugh', 0)] })], complete: { 1: { id: 1, status: 'active', mergeCommit: '', mergeStatus: 'conflicts', error: null } }, afterMerge: async (id) => { afterMerge.push(id); return 'done' } })
+  await s.p.act([{ prId: 1, kind: 'merge' }, { prId: 2, kind: 'merge' }, { prId: 3, kind: 'dm', reviewer: 'laska.fitzhugh@ingeniux.com' }])
+  assert.deepEqual(afterMerge, [])
+})
+test('a hand-over that throws or answers false leaves the merge reported as merged and says so', async () => {
+  for (const afterMerge of [async () => { throw new Error('boom') }, async () => false, async () => true, async () => 'weird']) {
+    const s = setup({ rows: [base(1)], afterMerge })
+    const r = await s.p.act([{ prId: 1, kind: 'merge' }])
+    assert.deepEqual([r.results[0].result, r.results[0].detail, r.results[0].handover], ['merged', 'abc1234', 'failed'])
+  }
+})
+test('without a hand-over service the merge works and no handover field is reported', async () => {
+  const s = setup({ rows: [base(1)] })
+  const r = await s.p.act([{ prId: 1, kind: 'merge' }])
+  assert.equal(r.results[0].result, 'merged'); assert.equal(r.results[0].handover, undefined)
+})
+test('a slow hand-over does not hold the job past its timeout: the merge is reported with handover failed', async () => {
+  const s = setup({ rows: [base(1)], afterMerge: () => new Promise(() => {}), afterMergeTimeoutMs: 20 })
+  const r = await s.p.act([{ prId: 1, kind: 'merge' }])
+  assert.deepEqual([r.results[0].result, r.results[0].handover], ['merged', 'slow'])
+})
+test('a hand-over that throws, times out or answers failed is logged', async () => {
+  for (const afterMerge of [async () => { throw new Error('boom') }, () => new Promise(() => {}), async () => 'failed']) {
+    const lines = []
+    const s = setup({ rows: [base(1)], afterMerge, afterMergeTimeoutMs: 20, log: (l) => lines.push(l) })
+    await s.p.act([{ prId: 1, kind: 'merge' }])
+    assert.ok(lines.some((l) => /merge-handover PR 1 -> (failed|slow)/.test(l)), lines.join('\n'))
+  }
+})
+test('the hand-over outcome (done, offered, retrying, failed) is passed through to the merge result', async () => {
+  for (const outcome of ['done', 'offered', 'retrying', 'failed', 'slow']) {
+    const s = setup({ rows: [base(1)], afterMerge: async () => outcome })
+    const r = await s.p.act([{ prId: 1, kind: 'merge' }])
+    assert.deepEqual([r.results[0].result, r.results[0].handover], ['merged', outcome])
+  }
 })
