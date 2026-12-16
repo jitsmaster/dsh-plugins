@@ -34,7 +34,7 @@ test('only user messages and the last assistant message of each turn are kept; t
   assert.deepEqual(s.turns.map((t) => `${t.role}:${t.text}`), ['user:first question', 'assistant:final answer one', 'user:second question', 'assistant:final answer two'])
   assert.doesNotMatch(s.text, /tool output|thinking aloud/)
   assert.equal(s.title, 'My title')
-  assert.match(renderSession(s), /### Session a - My title/)
+  assert.match(renderSession(s), /### Session a \[1970-01-01\] - My title/)
   assert.match(renderSession(s), /USER: first question/)
 })
 

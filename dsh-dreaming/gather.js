@@ -78,7 +78,9 @@ export async function gatherSessions({ query, since = 0, maxSessions = 20, maxCh
 
 /** The session rendered for the model. */
 export function renderSession(s) {
-  const lines = [`### Session ${s.id}${s.title ? ` - ${s.title}` : ''}${s.cwd ? ` (${s.cwd})` : ''}`]
+  const d = s.startedAt ? new Date(s.startedAt) : undefined
+  const date = d && Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : ''
+  const lines = [`### Session ${s.id}${date ? ` [${date}]` : ''}${s.title ? ` - ${s.title}` : ''}${s.cwd ? ` (${s.cwd})` : ''}`]
   for (const t of s.turns) lines.push(`${t.role === 'user' ? 'USER' : 'ASSISTANT'}: ${t.text}`)
   return lines.join('\n')
 }
