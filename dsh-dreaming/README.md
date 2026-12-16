@@ -70,6 +70,17 @@ Two values can be tuned at runtime, without a restart. They are saved in `state.
 | `autoMinSessions` | 5 | New sessions needed for an automatic dream |
 | `autoMinHours` | 24 | Hours since the last proposal needed for an automatic dream (`/dream auto every` overrides and is saved) |
 
+## Try a dream offline
+
+`node scripts/try-dream.mjs --days 3 --cwd dsh-plugins --max-sessions 8` runs the real pipeline (gather, prompt, model, validate, report) outside DSH, so a prompt change can be tried without a restart. It reads `~/.dsh/sessions` directly, calls headless `claude -p` (`CLAUDE_BIN` overrides `~/.local/bin/claude.exe`) and writes only to a temp state dir; nothing is applied and your memory store is untouched. Other flags: `--model`, `--memory <dir>`, `--instructions`, `--state-dir`, `--print-prompt`, `--timeout-ms`.
+
+## Memory file conventions
+
+- Every fact line ends with `(user YYYY-MM-DD)` (a USER message of that session date states it) or `(inferred)`. A `(user ...)` line is dropped only when a newer user-tagged line replaces it.
+- Session headings shown to the model carry the start date, so relative dates become absolute.
+- When an update or delete corrects a wrong fact, the old phrasing is recorded as a stale phrase; if a later session repeats it, the next dream is told the correction did not hold.
+- The prompt treats task briefs, session-start scripts and resume prompts as one-off jobs, not preferences.
+
 ## Install
 
 `dsh plugin --profile <p> add "link:D:/dev/ai/dsh-plugins/dsh-dreaming"`, then restart DSH and refresh the browser tab. The plugin has no dependencies and imports no DSH package.
