@@ -4,6 +4,7 @@ import { propose } from './propose.js'
 import { renderReport, reportName } from './report.js'
 import { join } from 'node:path'
 import { applyChanges } from './apply.js'
+import { findRecurrences, stalePhrases } from './stale.js'
 
 const DAY = 86_400_000
 
@@ -35,7 +36,8 @@ export async function runDream({ query, llm, store, lock, config = {}, instructi
     const gate = checkGates({ lastDreamAt: Number.isFinite(lastAt) ? lastAt : undefined, sessionsSince: gathered.sessions.length, now: startedAt, ...(gates ?? {}) })
     if (gates && !gate.ok) return { ok: true, gated: true, text: `Automatic dream skipped: ${gate.reason}.` }
     const existing = store.listFiles()
-    const result = await propose({ llm, sessions: gathered.sessions, existing, instructions, model: config.model, timeoutMs: config.timeoutMs, maxTokens: config.maxTokens, signal })
+    const recurred = findRecurrences({ checks: state.staleChecks, sessions: gathered.sessions })
+    const result = await propose({ llm, sessions: gathered.sessions, existing, instructions, recurred, model: config.model, timeoutMs: config.timeoutMs, maxTokens: config.maxTokens, signal })
     const name = reportName(startedAt)
     const runId = name.replace(/\.md$/, '')
     const sessions = gathered.sessions.map((s) => s.id)
@@ -46,7 +48,7 @@ export async function runDream({ query, llm, store, lock, config = {}, instructi
       ok: true,
       reportPath,
       proposal: { runId, startedAt, changes: result.changes, existing, sessions },
-      text: `Dream: read ${gathered.sessions.length} session(s), ${result.changes.length} change(s) proposed, ${result.dropped.length} dropped. Nothing is applied yet. Report: ${reportPath}`,
+      text: `Dream: read ${gathered.sessions.length} session(s), ${result.changes.length} change(s) proposed, ${result.dropped.length} dropped${recurred.length ? `, ${recurred.length} earlier correction(s) did not hold` : ''}. Nothing is applied yet. Report: ${reportPath}`,
     }
   } finally {
     handle.release()
@@ -81,7 +83,12 @@ export async function applyDream({ store, lock, proposal, now = Date.now, config
   if (!handle) return { ok: false, text: 'Another dream holds the lock; nothing was applied. Run /dream again.' }
   try {
     const { applied, skipped, failed, notAttempted } = applyChanges({ store, changes: proposal.changes, existing: proposal.existing, runId: proposal.runId, now })
-    if (applied.length) store.writeState({ lastDreamAt: proposal.startedAt })
+    if (applied.length) {
+      const done = new Set(applied.map((a) => a?.file ?? a))
+      const fresh = proposal.changes.filter((c) => done.has(c.file)).flatMap((c) => stalePhrases(c)).map((phrase) => ({ phrase, appliedAt: proposal.startedAt }))
+      const kept = Array.isArray(store.readState().staleChecks) ? store.readState().staleChecks : []
+      store.writeState({ lastDreamAt: proposal.startedAt, staleChecks: [...kept, ...fresh].slice(-50) })
+    }
     store.writeRun(`${proposal.runId}-applied.json`, { appliedAt: now(), applied, skipped, failed, notAttempted, sessions: proposal.sessions })
     const backups = join(store.dir, 'backups', proposal.runId)
     const skippedText = skipped.length ? ` Skipped ${skipped.length}: ${skipped.map((s) => `${s.file} (${s.reason})`).join('; ')}.` : ''

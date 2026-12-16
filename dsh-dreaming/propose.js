@@ -1,6 +1,7 @@
 import { redact } from './redact.js'
 import { SYSTEM, buildUserPrompt } from './prompt.js'
 import { SAFE_FILE } from './store.js'
+import { stalePhrases } from './stale.js'
 
 export { SAFE_FILE }
 export const MIN_QUOTE = 8
@@ -54,6 +55,17 @@ export function parseChanges(raw) {
 const norm = (s) => String(s).replace(/\s+/g, ' ').trim()
 const oneLine = (s, n) => norm(s).slice(0, n)
 
+const USER_TAG = /\(user \d{4}-\d{2}-\d{2}\)$/
+const userLines = (text) => String(text ?? '').split('\n').map((l) => l.trim()).filter((l) => USER_TAG.test(l))
+/** Provenance rule: a line tagged `(user YYYY-MM-DD)` may leave a file only when the new content carries at least as many new user-tagged lines (an edit under the user's newer words). */
+export function removesUserLines(oldText, newText) {
+  const before = new Set(String(oldText ?? '').split('\n').map((l) => l.trim()))
+  const after = new Set(String(newText ?? '').split('\n').map((l) => l.trim()))
+  const lost = userLines(oldText).filter((l) => !after.has(l)).length
+  const added = userLines(newText).filter((l) => !before.has(l)).length
+  return lost > added
+}
+
 /**
  * Keeps only the changes the code can stand behind. A change is dropped when its op or file name is unsafe, its target does not exist (update, delete) or
  * already exists (add), it repeats an earlier change's file, its content is missing or too long, or none of its evidence quotes appears verbatim inside a
@@ -81,6 +93,7 @@ export function validateChanges({ changes, sessions, existing = [] }) {
       content = redact(c.content).trim()
       if (content.length > MAX_FILE_CHARS) { drop(`content longer than ${MAX_FILE_CHARS} characters`, c); continue }
     }
+    if (c.op === 'update' && removesUserLines(existing.find((f) => f.file === c.file)?.content, content)) { drop(`update of ${c.file} removes a user-stated line without a newer user-tagged one`, c); continue }
     // Evidence binds to the user: a quote counts only when it sits inside ONE user-role turn (not an assistant or unknown turn, not spanning turns).
     const evidence = []
     for (const e of Array.isArray(c.evidence) ? c.evidence : []) {
@@ -100,6 +113,7 @@ export function validateChanges({ changes, sessions, existing = [] }) {
       content,
       reason: oneLine(typeof c.reason === 'string' ? redact(c.reason) : '', 400),
       evidence,
+      stale: stalePhrases(c).map((s) => oneLine(redact(s), 80)),
     })
   }
   return { accepted, dropped }
@@ -109,7 +123,7 @@ export function validateChanges({ changes, sessions, existing = [] }) {
  * One model call: the memory and the gathered sessions go in, validated changes come out. Never writes anything.
  * @returns {Promise<{ model: string, changes: object[], dropped: object[], raw: string }>}
  */
-export async function propose({ llm, sessions, existing = [], instructions = '', model: override, timeoutMs = 180000, maxTokens = 8000, signal }) {
+export async function propose({ llm, sessions, existing = [], instructions = '', recurred = [], model: override, timeoutMs = 180000, maxTokens = 8000, signal }) {
   if (!llm) throw new Error('no LLM service')
   const m = await pickModel(llm, override)
   if (!m) throw new Error('no model available')
@@ -123,7 +137,7 @@ export async function propose({ llm, sessions, existing = [], instructions = '',
       for await (const chunk of prepared.stream({
         ...prepared.config,
         system: SYSTEM,
-        messages: [{ role: 'user', content: [{ type: 'text', text: buildUserPrompt({ sessions, existing, instructions }) }] }],
+        messages: [{ role: 'user', content: [{ type: 'text', text: buildUserPrompt({ sessions, existing, instructions, recurred }) }] }],
         signal: ac.signal,
       })) {
         if (chunk.type === 'text-delta') out += chunk.text
