@@ -28,6 +28,13 @@ The index is injected only if its SHA-256 matches the hash recorded in `state.js
 
 `/dream auto on` lets DSH dream in its spare time; `/dream auto off` stops it; `/dream auto status` shows the setting (saved in `state.json`, off by default).
 
+Two values can be tuned at runtime, without a restart. They are saved in `state.json`, win over the config, and the config is only the default:
+
+- `/dream auto idle <dur>`: idle time before a dream starts (`10s` to `24h`, units `s`, `m`, `h`; e.g. `/dream auto idle 5m`).
+- `/dream auto every <dur>`: minimum gap since the last dream (`15m` to `30d`, units `m`, `h`, `d`; e.g. `/dream auto every 20h`).
+- Add `reset` (e.g. `/dream auto idle reset`) to drop the saved value. A bad value answers "Not changed" and saves nothing.
+- Recommended gate: 20 h gap and 5 min idle. There is no time-of-day window (quiet hours); the gap and idle time are the only controls.
+
 - **Starts** after `idleSeconds` (default 60) with no model call in flight and no session activity in any DSH session. A session waiting for your answer is not busy.
 - **Pauses** when a session becomes busy again: the dream's model call is aborted at once. An aborted try does not count against the cooldown, so the next idle window starts a fresh one. (A model call cannot be resumed, only restarted.)
 - **Gates:** an automatic dream is skipped, with no model call, unless at least `autoMinSessions` (5) new sessions and `autoMinHours` (24) hours have passed since the last proposal (applied or rejected). After a finished or skipped try it waits an hour before checking again, after a failure 30 minutes.
@@ -59,9 +66,9 @@ The index is injected only if its SHA-256 matches the hash recorded in `state.js
 | `maxTokens` | 8000 | Output token limit for the model call |
 | `applyLockWaitMs` | 10000 | How long Apply waits for the dream lock if another dream holds it |
 | `autoDream` | false | Idle dreaming on at start (`/dream auto on\|off` overrides and is saved) |
-| `idleSeconds` | 60 | Idle time before an automatic dream starts |
+| `idleSeconds` | 60 | Idle time before an automatic dream starts (`/dream auto idle` overrides and is saved) |
 | `autoMinSessions` | 5 | New sessions needed for an automatic dream |
-| `autoMinHours` | 24 | Hours since the last proposal needed for an automatic dream |
+| `autoMinHours` | 24 | Hours since the last proposal needed for an automatic dream (`/dream auto every` overrides and is saved) |
 
 ## Install
 

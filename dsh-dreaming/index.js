@@ -13,6 +13,18 @@ export const inject = ['commands']
 
 const expand = (p) => (typeof p === 'string' && p.startsWith('~') ? join(homedir(), p.slice(1)) : p)
 const AUTO_COMMAND = /^(?:auto(?:\s+(on|off|status))?|(on|off|status))$/i // a bare `/dream on` means `/dream auto on`, not a dream steered by the word "on"
+const AUTO_TUNE = /^auto\s+(idle|every)(?:\s+(\S+))?$/i // `/dream auto idle 5m`, `/dream auto every 20h`, `... reset`
+const RANGES = { idle: { min: 10, max: 86400, units: { s: 1, m: 60, h: 3600 }, hint: '10 s to 24 h, e.g. 90s, 5m, 1h' }, every: { min: 900, max: 30 * 86400, units: { m: 60, h: 3600, d: 86400 }, hint: '15 min to 30 d, e.g. 90m, 20h, 2d' } }
+/** `<number><unit>` to seconds, or null when malformed or outside the range of the setting. */
+function parseDuration(text, kind) {
+  const m = /^(\d+(?:\.\d+)?)([a-z])$/i.exec(String(text ?? ''))
+  const r = RANGES[kind]
+  const mult = m && r.units[m[2].toLowerCase()]
+  if (!mult) return null
+  const seconds = Number(m[1]) * mult
+  return Number.isFinite(seconds) && seconds >= r.min && seconds <= r.max ? Math.round(seconds) : null
+}
+const fmtIdle = (s) => (s >= 120 && s % 60 === 0 ? `${s / 60} min` : `${s} s`)
 
 /**
  * `/dream [steering instructions]`: reads recent sessions, writes a report of proposed memory changes and asks for approval on a card (Apply / Reject).
@@ -70,15 +82,18 @@ export function apply(ctx, config = {}) {
 
   // ---- idle (automatic) dreaming ----
   const autoOn = () => { const s = store.readState().autoDream; return typeof s === 'boolean' ? s : config.autoDream === true }
-  const idleMs = (Number.isFinite(config.idleSeconds) && config.idleSeconds > 0 ? config.idleSeconds : 60) * 1000
-  const gates = { minHours: config.autoMinHours ?? 24, minSessions: config.autoMinSessions ?? 5 }
+  // `idleSeconds` is saved in seconds, `minHours` in hours (scale converts to seconds for the range check).
+  const saved = (key, kind, scale = 1) => { const v = store.readState()[key]; const r = RANGES[kind]; return Number.isFinite(v) && v * scale >= r.min && v * scale <= r.max ? v : undefined }
+  const idleSeconds = () => saved('idleSeconds', 'idle') ?? (Number.isFinite(config.idleSeconds) && config.idleSeconds > 0 ? config.idleSeconds : 60)
+  const minHours = () => saved('minHours', 'every', 3600) ?? (config.autoMinHours ?? 24)
+  const gates = () => ({ minHours: minHours(), minSessions: config.autoMinSessions ?? 5 })
   let cardPending = false // an automatic proposal waits for the user: no second one meanwhile
   async function autoRun({ signal }) {
     if (cardPending) return
     const query = get('sessionQuery')
     const llm = get('llm')
     if (!query || !llm) return
-    const r = await runDream({ query, llm, store, lock, config, instructions: '', excludeIds: [], now: config.now, signal, gates })
+    const r = await runDream({ query, llm, store, lock, config, instructions: '', excludeIds: [], now: config.now, signal, gates: gates() })
     if (!r.ok) throw new Error('dream not run')
     if (!r.proposal?.changes.length) return
     // The model call is done: the card wait is not tied to the idle signal, so later activity does not cancel it.
@@ -86,17 +101,31 @@ export function apply(ctx, config = {}) {
     void approveAndApply({ r, agent: undefined, signal: undefined }).catch(() => {}).finally(() => { cardPending = false })
   }
   const scheduler = typeof ctx.on === 'function'
-    ? createIdleScheduler({ idleMs, enabled: autoOn, run: autoRun, log: config.log ?? log, ...(config.schedulerOptions ?? {}) })
+    ? createIdleScheduler({ idleMs: () => idleSeconds() * 1000, enabled: autoOn, run: autoRun, log: config.log ?? log, ...(config.schedulerOptions ?? {}) })
     : undefined
   if (scheduler) installIdleScheduler(ctx, scheduler)
-  const autoStatus = () => `Automatic dreaming is ${autoOn() ? 'on' : 'off'}. It starts after ${Math.round(idleMs / 1000)} s with no model call in any session, needs ${gates.minSessions} new session(s) and ${gates.minHours} h since the last dream, and only proposes: nothing is written until you press Apply. Switch with /dream auto on|off.`
+  const autoStatus = () => `Automatic dreaming is ${autoOn() ? 'on' : 'off'}. It starts after ${fmtIdle(idleSeconds())} with no model call in any session, needs ${gates().minSessions} new session(s) and ${+minHours().toFixed(2)} h since the last dream, and only proposes: nothing is written until you press Apply. Switch with /dream auto on|off; tune with /dream auto idle <5m> and /dream auto every <20h> (or reset).`
 
   ctx.commands.register({
     name: 'dream',
-    description: 'Read recent sessions, propose memory changes with evidence, and apply them only after you approve. `/dream auto on|off|status` controls idle dreaming',
-    input: { hint: '[steering instructions | auto on|off|status]' },
+    description: 'Read recent sessions, propose memory changes with evidence, and apply them only after you approve. `/dream auto on|off|status|idle <dur>|every <dur>` controls idle dreaming',
+    input: { hint: '[steering instructions | auto on|off|status | auto idle <5m> | auto every <20h>]' },
     async handler(invocation) {
       const raw = String(invocation.rawInput ?? '').trim()
+      const tune = AUTO_TUNE.exec(raw)
+      if (tune) {
+        const kind = tune[1].toLowerCase()
+        const key = kind === 'idle' ? 'idleSeconds' : 'minHours'
+        const arg = tune[2]
+        if (arg?.toLowerCase() === 'reset') store.writeState({ [key]: undefined })
+        else if (arg !== undefined) {
+          const s = parseDuration(arg, kind)
+          if (s === null) return { kind: 'error', text: `Not changed: "${arg}" is not a valid ${kind === 'idle' ? 'idle time' : 'gap'} (${RANGES[kind].hint}).` }
+          store.writeState({ [key]: kind === 'idle' ? s : s / 3600 })
+        }
+        if (kind === 'idle') scheduler?.poke()
+        return { kind: 'success', text: autoStatus() }
+      }
       const auto = AUTO_COMMAND.exec(raw)
       if (auto) {
         const choice = (auto[1] ?? auto[2])?.toLowerCase()

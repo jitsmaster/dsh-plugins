@@ -423,3 +423,57 @@ test('an automatic dream below the session gate is skipped without a model call'
   assert.equal(await a.live().at(-1).fn(), 'ran')
   assert.equal(services.llm.calls.length, 0)
 })
+
+// ---- /dream auto idle <duration> and /dream auto every <duration>: saved runtime settings that win over the config ----
+test('/dream auto idle and every are saved, validated, win over the config and survive a reload', async () => {
+  const dir = tempDir()
+  const mk = (config = {}) => { const defs = []; apply({ commands: { register: (d) => defs.push(d) }, on() {}, get: () => undefined }, { store: createStore(dir), now: () => NOW, idleSeconds: 60, autoMinHours: 1, ...config }); return defs[0] }
+  const def = mk()
+  const say = async (rawInput) => (await def.handler(invocation({ rawInput }))).text
+  assert.match(await say('auto status'), /after 60 s/)
+  assert.match(await say('auto idle 5m'), /after 5 min/)
+  assert.equal(createStore(dir).readState().idleSeconds, 300)
+  assert.match(await say('auto every 20h'), /20 h since the last dream/)
+  assert.equal(createStore(dir).readState().minHours, 20)
+  assert.match(await say('auto idle 90s'), /after 90 s/)
+  for (const bad of ['auto idle abc', 'auto idle 5', 'auto idle 1s', 'auto idle 2d', 'auto every 10s', 'auto every 9999h']) {
+    const text = await say(bad)
+    assert.match(text, /Not changed/, bad)
+  }
+  assert.equal(createStore(dir).readState().idleSeconds, 90, 'a refused value changes nothing')
+  assert.equal(createStore(dir).readState().minHours, 20)
+  const reloaded = mk({ idleSeconds: 60, autoMinHours: 1 })
+  assert.match((await reloaded.handler(invocation({ rawInput: 'auto status' }))).text, /after 90 s.*20 h since the last dream/)
+  assert.match(await say('auto idle reset'), /after 60 s/)
+  assert.match(await say('auto every reset'), /1 h since the last dream/)
+  assert.equal(createStore(dir).readState().idleSeconds, undefined)
+  assert.equal(createStore(dir).readState().minHours, undefined)
+})
+
+test('a saved idle time moves the idle timer without a restart', async () => {
+  const a = loadAuto(goodServices())
+  await a.def.handler(invocation({ rawInput: 'auto idle 5m' }))
+  await a.def.handler(invocation({ rawInput: 'auto on' }))
+  a.advance(60_000)
+  assert.equal(await a.live().at(-1).fn(), 'not-idle')
+  a.advance(240_000)
+  assert.equal(await a.live().at(-1).fn(), 'ran')
+})
+
+test('a saved gap (auto every) gates an automatic dream, the config value is only the default', async () => {
+  const gated = goodServices()
+  const a = loadAuto(gated, { autoMinHours: 1 })
+  a.store.writeState({ lastDryRunAt: 1_000_000 })
+  await a.def.handler(invocation({ rawInput: 'auto every 20h' }))
+  await a.def.handler(invocation({ rawInput: 'auto on' }))
+  a.advance(60_000)
+  assert.equal(await a.live().at(-1).fn(), 'ran')
+  assert.equal(gated.llm.calls.length, 0, '2.5 h since the last proposal is below the saved 20 h')
+  const open = goodServices()
+  const b = loadAuto(open, { autoMinHours: 1 })
+  b.store.writeState({ lastDryRunAt: 1_000_000 })
+  await b.def.handler(invocation({ rawInput: 'auto on' }))
+  b.advance(60_000)
+  assert.equal(await b.live().at(-1).fn(), 'ran')
+  assert.equal(open.llm.calls.length, 1, 'without the saved value the 1 h config passes')
+})

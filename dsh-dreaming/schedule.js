@@ -18,19 +18,21 @@ export function createIdleScheduler({
   let controller = null
   let timer = null
   const on = () => { try { return enabled() === true } catch { return false } }
+  // idleMs may be a function, so a setting saved at runtime (/dream auto idle) applies without a restart.
+  const idle = () => { const v = typeof idleMs === 'function' ? idleMs() : idleMs; return Number.isFinite(v) && v > 0 ? v : DEFAULTS.idleMs }
 
   function arm(ms) {
     if (timer) { clearTimer(timer); timer = null }
     if (!on()) return
     timer = setTimer(() => { timer = null; return tick() }, Math.max(0, ms))
   }
-  const remainingIdle = () => Math.max(0, idleMs - (now() - lastActivity))
+  const remainingIdle = () => Math.max(0, idle() - (now() - lastActivity))
 
   /** Any session activity: restarts the idle clock and stops a dream that is thinking. */
   function busyNow() {
     lastActivity = now()
     if (controller) controller.abort()
-    arm(idleMs)
+    arm(idle())
   }
 
   async function tick() {
@@ -39,18 +41,18 @@ export function createIdleScheduler({
     const t = now()
     for (const [id, at] of [...inFlight]) if (t - at > staleMs) inFlight.delete(id)
     if (t < nextAllowed) { arm(nextAllowed - t); return 'cooldown' }
-    if (inFlight.size > 0) { arm(idleMs); return 'busy' }
-    if (t - lastActivity < idleMs) { arm(remainingIdle()); return 'not-idle' }
+    if (inFlight.size > 0) { arm(idle()); return 'busy' }
+    if (t - lastActivity < idle()) { arm(remainingIdle()); return 'not-idle' }
     const mine = new AbortController()
     controller = mine
     try {
       await run({ signal: mine.signal })
-      if (mine.signal.aborted) { arm(idleMs); return 'aborted' }
+      if (mine.signal.aborted) { arm(idle()); return 'aborted' }
       nextAllowed = now() + recheckMs
       arm(recheckMs)
       return 'ran'
     } catch {
-      if (mine.signal.aborted) { arm(idleMs); return 'aborted' }
+      if (mine.signal.aborted) { arm(idle()); return 'aborted' }
       nextAllowed = now() + retryMs
       try { log('dreaming: automatic dream failed; trying again later') } catch { /* never throws */ }
       arm(retryMs)
@@ -66,7 +68,7 @@ export function createIdleScheduler({
     poke() { arm(remainingIdle()) },
     noteActivity() { busyNow() },
     noteStart(id = 'unknown') { inFlight.set(String(id), now()); busyNow() },
-    noteEnd(id = 'unknown') { inFlight.delete(String(id)); lastActivity = now(); arm(idleMs) },
+    noteEnd(id = 'unknown') { inFlight.delete(String(id)); lastActivity = now(); arm(idle()) },
     stop() { if (timer) { clearTimer(timer); timer = null } controller?.abort() },
   }
 }

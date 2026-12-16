@@ -12,7 +12,7 @@
         maxCharsPerSession: 6000
         maxTotalChars: 60000
         # Idle dreaming: starts after idleSeconds without any model call in any session, aborts when a session gets busy, only proposes.
-        # Switch at runtime with /dream auto on|off (saved, wins over this).
+        # Switch at runtime with /dream auto on|off, /dream auto idle <5m>, /dream auto every <20h> (saved, wins over these defaults).
         # autoDream: false
         # idleSeconds: 60
         # autoMinSessions: 5
