@@ -13,7 +13,19 @@ try {
     $project = 'Ingeniux'
     if (-not $env:AZURE_DEVOPS_EXT_PAT) { throw 'AZURE_DEVOPS_EXT_PAT is not set' }
     $h = @{ Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(":$($env:AZURE_DEVOPS_EXT_PAT)")) }
-    function Get-Ado([string]$Url) { Invoke-RestMethod -Headers $h -TimeoutSec 20 -Uri $Url }
+    # Transient failures (timeouts, 429, 5xx, dropped connections) are retried up to 3 times; a 4xx other than 429 is a real error and is not.
+    function Get-Ado([string]$Url) {
+        for ($try = 1; ; $try++) {
+            try { return Invoke-RestMethod -Headers $h -TimeoutSec 20 -Uri $Url }
+            catch {
+                $code = 0
+                try { $code = [int]$_.Exception.Response.StatusCode } catch { }
+                $transient = ($code -eq 0) -or ($code -eq 429) -or ($code -ge 500)
+                if ($try -ge 3 -or -not $transient) { throw }
+                Start-Sleep -Seconds (2 * $try)
+            }
+        }
+    }
 
     $me = (Get-Ado "$org/_apis/connectionData?api-version=7.1-preview").authenticatedUser
     $projId = (Get-Ado "$org/_apis/projects/$($project)?api-version=7.1").id
@@ -71,4 +83,10 @@ try {
 
     ConvertTo-Json -InputObject @($rows) -Depth 6 -Compress
 }
-catch { [Console]::Error.WriteLine('pr-chase scan: failed'); exit 1 }
+catch {
+    # Only the exception type and HTTP status are printed (never the message, which can carry a URL).
+    $code = 0
+    try { $code = [int]$_.Exception.Response.StatusCode } catch { }
+    [Console]::Error.WriteLine('pr-chase scan: failed (' + $_.Exception.GetType().Name + ', http ' + $code + ')')
+    exit 1
+}

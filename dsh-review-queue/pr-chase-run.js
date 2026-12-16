@@ -38,8 +38,8 @@ function marksOf(st) {
 /** Runs a PowerShell script with no shell; the child is killed at the timeout. Resolves { code, stdout } and never rejects. */
 export function defaultRun(script, args, { env = process.env, timeoutMs = 90_000, input } = {}) {
   return new Promise((resolve) => {
-    const child = execFile('pwsh', ['-NoProfile', '-File', script, ...args], { env, timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }, (error, stdout) => {
-      resolve({ code: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stdout: String(stdout ?? '') })
+    const child = execFile('pwsh', ['-NoProfile', '-File', script, ...args], { env, timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }, (error, stdout, stderr) => {
+      resolve({ code: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '').slice(0, 200), timedOut: !!error?.killed })
     })
     child.stdin?.on('error', () => {}) // a child that dies first must not crash the host with EPIPE/EOF
     if (input !== undefined) child.stdin?.end(input, 'utf8'); else child.stdin?.end()
@@ -64,7 +64,7 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
     if (!env?.AZURE_DEVOPS_EXT_PAT) return { ok: false, error: 'no-pat' }
     let res
     try { res = await run(script('scan.ps1'), ['-StuckMinutes', String(Math.max(1, Math.floor(stuckMinutes)))], { env, timeoutMs: scanTimeoutMs }) } catch { return { ok: false, error: 'scan-failed' } }
-    if (res?.code !== 0) { log('pr-chase: scan failed (exit ' + res?.code + ')'); return { ok: false, error: 'scan-failed' } }
+    if (res?.code !== 0) { log('pr-chase: scan failed (exit ' + res?.code + (res?.timedOut ? ', timed out' : '') + (res?.stderr ? ', ' + String(res.stderr).replace(/\s+/g, ' ').trim() : '') + ')'); return { ok: false, error: 'scan-failed' } }
     let rows
     try { rows = JSON.parse(res.stdout) } catch { return { ok: false, error: 'scan-failed' } }
     if (!Array.isArray(rows)) return { ok: false, error: 'scan-failed' }
