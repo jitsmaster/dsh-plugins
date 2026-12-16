@@ -786,7 +786,7 @@ export function installPrPoller(ctx, _config, { settings, skip = () => false, fe
    */
   async function handleMerged(prId, knownPrSessionIds = []) {
     const id = String(prId)
-    if (mergedDone.has(id)) return
+    if (mergedDone.has(id)) return 'done'
     const titles = await sessionTitles()
     const prSessions = new Set(knownPrSessionIds)
     const followUps = new Set([...waitMap].filter(([, p]) => p === id).map(([s]) => s))
@@ -810,14 +810,32 @@ export function installPrPoller(ctx, _config, { settings, skip = () => false, fe
       }
     }
     saveWaits()
-    if (failed) { armWaits(); return }
+    if (failed) { armWaits(); return 'retrying' }
     mergedDone.add(id)
     saveMerged()
     const named = (sid) => ({ id: sid, title: titles.get(sid) ?? '' })
     // The PR sessions are archived at once; only a session that could not be archived is reported, so the task list offers its archive button.
     const { archived: gone, failed: notArchived } = await archivePrSessions(id, [...prSessions])
-    if (gone.length && !notArchived.length) return
+    if (gone.length && !notArchived.length) return 'done'
     try { await onPrMerged?.({ prId: id, prSessions: notArchived.map(named), followUps: started.map(named) }) } catch (error) { trace(`merged report for PR ${id} failed: ${scrub(error)}`) }
+    return notArchived.length ? 'offered' : 'done'
+  }
+
+  /**
+   * A merge done outside the poller (the review queue's PR chase tab): the same hand-over as a merge the poller saw. The PR is marked
+   * finished, its poll entries and tasks go, the "PR n" sessions are archived and the "... - after PR n" session is told to start.
+   * Once per PR (a repeat, or a later sighting by the poller, does nothing). Resolves the outcome: 'done' (hand-over complete), 'offered' (a PR session could not be archived: the task list offers its Archive button),
+   * 'retrying' (a follow-up could not be reached: the wait timer retries, nothing archived yet) or 'failed' (bad id or an unexpected error).
+   */
+  async function prMerged(prId) {
+    const id = String(prId ?? '')
+    if (!/^\d{1,9}$/.test(id)) return 'failed'
+    markFinished(id)
+    const known = []
+    for (const [eid, e] of [...entries]) if (e.prId === id) { known.push(eid); stop(eid, 'PR merged (reported by the PR chase tab)'); dropTasks(eid) }
+    let outcome
+    await serial(async () => { outcome = await handleMerged(id, known) })
+    return outcome ?? 'failed'
   }
 
   /** The PR is approved: tell the waiting session to start, once. Recorded only after the queue accepted the message, so a failed hand-over is retried. */
@@ -1007,6 +1025,7 @@ export function installPrPoller(ctx, _config, { settings, skip = () => false, fe
     restore,
     addWait,
     checkWaits,
+    prMerged,
     waits: () => [...waitMap],
     poll,
     stopAll,

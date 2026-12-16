@@ -343,6 +343,8 @@ export function apply(ctx, baseConfig = {}) {
   // A session that just created a PR is handing it over (neither polling nor titled "PR <n>" yet): the cap knows it (lazy, installed below), so it is protected as well.
   const archiveGuard = withHandover(prPoller.archiveGuard, { handoverOf: (sessionId) => contextCap?.handingOver(sessionId), enabled: () => settings.get().protectPrSessions !== false })
   try { ctx.provide?.('prArchiveGuard', archiveGuard) } catch { /* optional */ }
+  // The review queue's PR chase tab merges PRs itself: it hands each merged PR here, for the same archive-the-PR-session and start-the-after-PR-session step a merge the poller saw gets.
+  try { ctx.provide?.('prMergedHandover', { prMerged: (prId) => prPoller.prMerged(prId) }) } catch { /* optional */ }
   // The review queue's Follow handoff button: the latest note of a session and the same follow-up as the session menu's. Provided after contextCap exists; calls are lazy.
   try { ctx.provide?.('handoffFollowUp', { latest: (id) => handoffs.latest(id), followUp: (id) => contextCap.followUp(id) }) } catch { /* optional */ }
   contextCap = installContextCap(ctx, config, { skip, makeMessage, settings, prHandoff: (agent) => prPoller.handoffLines(agent.id), groups, handoffs, waitForPr: (sessionId, prId) => prPoller.addWait(sessionId, prId), archiveGuard: (sessionId) => archiveGuard.check(sessionId), onHandedOver: (agent) => prPoller.forgetCreated(agent.id) })

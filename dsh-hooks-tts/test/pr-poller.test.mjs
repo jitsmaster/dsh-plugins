@@ -1020,3 +1020,62 @@ test('the merge report survives a restart: a PR handled before is not announced 
   assert.equal(again.length, 0)
   second.stopAll()
 })
+
+// ---- a merge done outside the poller (the PR chase tab): same hand-over as a merge the poller saw ----
+
+test('prMerged: archives the PR sessions, starts the follow-up and stops the poll, without the poller having seen the merge', async () => {
+  const h = harness()
+  h.state.known = { p1: 'PR 5', f1: 'feature - after PR 5', unrelated: 'PR 55' }
+  h.state.archives = []
+  h.poller.register(h.agent, '5')
+  assert.equal(await h.poller.prMerged('5'), 'done')
+  assert.deepEqual(h.state.archives.map(([id]) => id).sort(), ['a1', 'p1'])
+  assert.ok(h.state.archives.every(([, opts]) => opts?.stopActivity === true))
+  assert.deepEqual(h.calls.prompt.map((p) => p.sessionId), ['f1'])
+  assert.match(h.calls.prompt[0].content[0].text, /Start the remaining work now/)
+  assert.equal(h.poller.has('a1'), false)
+  assert.equal(h.merged.length, 0, 'archived at once: no archive offer')
+})
+
+test('prMerged: handled once, a repeat or a later poller sighting starts and archives nothing again', async () => {
+  const h = harness()
+  h.state.known = { p1: 'PR 5', f1: 'feature - after PR 5' }
+  h.state.archives = []
+  assert.equal(await h.poller.prMerged('5'), 'done')
+  assert.equal(await h.poller.prMerged('5'), 'done')
+  h.poller.register(h.agent, '5')
+  h.state.prStatus = 'completed'
+  await h.poller.poll('a1')
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(h.calls.prompt.length, 1)
+  assert.equal(h.state.archives.filter(([id]) => id === 'p1').length, 1)
+})
+
+test('prMerged: a PR session that cannot be archived is reported so the task list offers the archive button (offered); a bad id does nothing', async () => {
+  const h = harness()
+  h.state.known = { p1: 'PR 5' }
+  h.state.archives = []
+  h.state.archiveFails = new Set(['p1'])
+  assert.equal(await h.poller.prMerged('5; calc'), 'failed')
+  assert.equal(await h.poller.prMerged('5'), 'offered')
+  assert.deepEqual(h.merged[0].prSessions.map((s) => s.id), ['p1'])
+})
+
+test('prMerged: a follow-up that cannot be reached is retried by the wait timer (retrying), nothing is archived yet', async () => {
+  const h = harness()
+  h.state.known = { p1: 'PR 5', f1: 'feature - after PR 5' }
+  h.state.archives = []
+  const sc = h.ctx.get('sessionController')
+  const original = sc.prompt
+  sc.prompt = async () => { throw new Error('queue down') }
+  assert.equal(await h.poller.prMerged('5'), 'retrying')
+  assert.deepEqual(h.state.archives, [])
+  assert.deepEqual(h.poller.waits(), [['f1', '5']])
+  sc.prompt = original
+  h.state.prStatus = 'completed' // the wait timer sees the merge and retries the hand-over
+  await h.poller.checkWaits()
+  assert.equal(h.calls.prompt.length, 1)
+  assert.deepEqual(h.state.archives.map(([id]) => id), ['p1'])
+  assert.equal(await h.poller.prMerged('5'), 'done')
+  h.poller.stopAll()
+})
