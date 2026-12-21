@@ -357,6 +357,7 @@ export function createLimitSignIn(o = {}) {
         } catch { note += ' The default ~/.claude login was not switched.' }
       }
     } else if (!o.accounts) note += needsActive
+    r.clean = note === `Signed in as ${r.email}.` // no warning appended above: sessions will really run on the new login
     return note
   }
 
@@ -426,7 +427,7 @@ export function createLimitSignIn(o = {}) {
         // Auto-resume hook: after the run is over (the resume refuses while a run is live), only on a verified sign-in, never awaited (a hook that hangs must not hold the run).
         if (!error && typeof o.onSignedIn === 'function') {
           // clean: the card note carries no warning (activeAccount / default login switched), so sessions will really run on the new login
-          const clean = note === `Signed in as ${r.email}.`
+          const clean = r.clean === true
           void Promise.resolve().then(() => o.onSignedIn({ email: r.email, clean })).catch((e) => log('limit-signin: onSignedIn hook failed: ' + String(e?.message ?? e).slice(0, 200)))
         }
       })()

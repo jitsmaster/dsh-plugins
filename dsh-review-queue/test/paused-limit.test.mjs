@@ -90,3 +90,52 @@ test('tracker: the item payload carries limitResetText, updates when it changes,
   cands = []
   assert.equal((await tracker.scan()).resolved, 1)
 })
+
+// ---- scan({ fresh: true }) ------------------------------------------------------------------------------------------
+
+const memStore = () => {
+  const items = []
+  return {
+    list: () => items.filter((i) => i.status === 'open'),
+    add: (i) => { items.push({ ...i, id: 'i' + (items.length + 1), status: 'open' }) },
+    update: (id, p) => { Object.assign(items.find((i) => i.id === id), p) },
+    resolve: (id) => { items.find((i) => i.id === id).status = 'done'; return true },
+  }
+}
+
+test('scan fresh: with no scan in flight it runs exactly one scan', async () => {
+  let calls = 0
+  const tracker = createPausedTracker({ store: memStore(), scan: async () => { calls++; return { ok: true, candidates: [] } }, dismissals: createDismissals() })
+  assert.equal((await tracker.scan({ fresh: true })).ok, true)
+  assert.equal(calls, 1)
+})
+
+test('scan fresh: concurrent fresh calls wait for the in-flight scan and share one follow-up scan', async () => {
+  let calls = 0
+  let release
+  const gate = new Promise((r) => { release = r })
+  const scan = async () => { calls++; if (calls === 1) await gate; return { ok: true, candidates: [] } }
+  const tracker = createPausedTracker({ store: memStore(), scan, dismissals: createDismissals() })
+  const first = tracker.scan()
+  const a = tracker.scan({ fresh: true })
+  const b = tracker.scan({ fresh: true })
+  assert.equal(calls, 1)
+  release()
+  const results = await Promise.all([first, a, b])
+  assert.equal(calls, 2)
+  assert.ok(results.every((r) => r.ok))
+})
+
+test('scan fresh: a failing in-flight scan does not block the follow-up scan', async () => {
+  let calls = 0
+  let release
+  const gate = new Promise((r) => { release = r })
+  const scan = async () => { calls++; if (calls === 1) { await gate; throw new Error('boom') } return { ok: true, candidates: [] } }
+  const tracker = createPausedTracker({ store: memStore(), scan, dismissals: createDismissals() })
+  const first = tracker.scan()
+  const fresh = tracker.scan({ fresh: true })
+  release()
+  assert.equal((await first).ok, false)
+  assert.equal((await fresh).ok, true)
+  assert.equal(calls, 2)
+})

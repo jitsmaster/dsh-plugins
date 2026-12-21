@@ -56,7 +56,7 @@ function setup(config = {}, { accounts = true } = {}) {
     return h
   }
   const plugin = createReviewQueuePlugin(ctx, {
-    hub: false, stateDir: join(tmp, 'state'), taskbarBadge: false, ...config,
+    hub: false, stateDir: join(tmp, 'state'), taskbarBadge: false, pausedScan: async () => ({ ok: true, candidates: [cand('lim-1'), cand('lim-2')] }), pausedStartMs: 100_000_000, pausedRescanMs: 0, ...config,
     limitSignInDeps: {
       spawn, claudeExecutable: 'claude', dshHome: join(tmp, 'dsh'), homeDir: home, pidAlive: () => false,
       defaultPaths: { credentials: join(defaultDir, '.credentials.json'), settings: join(home, '.claude.json') },
@@ -166,10 +166,13 @@ test('a scan already in flight at sign-in time is awaited and then a fresh one r
   const t = setup({ pausedScan, pausedStartMs: 1, pausedRescanMs: 0 })
   try {
     await until(() => scans === 1) // the startup scan is in flight and blocked
-    const p = signIn(t, 'GOOD-code')
-    await sleep(900)
+    assert.equal((await t.plugin.queue.limitSignInStart({ email: 'new@x.com' })).ok, true)
+    await until(() => t.plugin.limitSignIn.state().state === 'awaiting-code')
+    assert.deepEqual(await t.plugin.queue.limitSignInCode({ code: 'GOOD-code' }), { ok: true })
+    await t.plugin.limitSignIn.whenDone() // signed in while the startup scan is still blocked
+    assert.equal(t.prompts.length, 0, 'nothing resumed while the shared scan is pending')
+    assert.equal(scans, 1)
     release()
-    await p
     await until(() => t.logs.some((l) => /auto-resume after sign-in/.test(l)))
     assert.equal(scans, 2)
   } finally { t.cleanup() }
