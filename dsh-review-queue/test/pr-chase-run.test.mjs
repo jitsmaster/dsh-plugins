@@ -42,10 +42,10 @@ test('scan: rows come back decorated; bad JSON and a failing script give scan-fa
   const crash = createPrChase({ run: async () => ({ code: 1, stdout: '' }), env: { AZURE_DEVOPS_EXT_PAT: 'x' }, scriptsDir: 'S', log() {} })
   assert.deepEqual(await crash.scan(), { ok: false, error: 'scan-failed' })
 })
-test('scan: PRs with an action to take come first; each group is newest id first', async () => {
+test('scan: PRs with an action to take come first; each group is oldest id first', async () => {
   const s = setup({ rows: [base(1), base(2, { isDraft: true }), base(3, { mergeStatus: 'conflicts' }), base(4, { isDraft: true }), base(5)] })
   const r = await s.p.scan()
-  assert.deepEqual(r.rows.map((x) => x.id), [5, 3, 1, 4, 2])
+  assert.deepEqual(r.rows.map((x) => x.id), [1, 3, 5, 2, 4])
   assert.deepEqual(r.rows.map((x) => x.actions.length > 0), [true, true, true, false, false])
 })
 test('scan: single flight, one script run for two overlapping calls', async () => {
@@ -422,7 +422,7 @@ test('actioned: a corrupt state file is ignored, not fatal', async () => {
 test('actioned: rows whose actions are all actioned sort like rows with nothing to do', async () => {
   const s = setup({ rows: [dmRow(), base(2), base(3, { isDraft: true })] })
   await s.p.act([dmAct])
-  assert.deepEqual((await s.p.scan()).rows.map((r) => r.id), [2, 3, 1])
+  assert.deepEqual((await s.p.scan()).rows.map((r) => r.id), [2, 1, 3])
 })
 test('actioned: a second try is refused as already-actioned and the log line carries no address', async () => {
   const lines = []

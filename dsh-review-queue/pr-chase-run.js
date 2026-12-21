@@ -70,10 +70,10 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
     let rows
     try { rows = JSON.parse(res.stdout) } catch { return { ok: false, error: 'scan-failed' } }
     if (!Array.isArray(rows)) return { ok: false, error: 'scan-failed' }
-    // Rows that offer an action come first; within each group the newest PR id first.
+    // Rows that offer an action come first; within each group the oldest PR id first.
     const sessions = await sessionList()
     const full = rows.length >= SCAN_PAGE
-    const clean = applyMarks(full, rows.filter((r) => r && isPrId(r.id) && REPO.test(String(r.repo ?? ''))).map((r) => { const s = sessions ? sessionFor(sessions, r.id) : undefined; return decorate(r, sessions ? !!s : true, s) })).sort((a, b) => takeable(b) - takeable(a) || b.id - a.id)
+    const clean = applyMarks(full, rows.filter((r) => r && isPrId(r.id) && REPO.test(String(r.repo ?? ''))).map((r) => { const s = sessions ? sessionFor(sessions, r.id) : undefined; return decorate(r, sessions ? !!s : true, s) })).sort((a, b) => takeable(b) - takeable(a) || a.id - b.id)
     return { ok: true, scannedAt: now(), rows: clean }
   }
   // Whatever goes wrong inside (a malformed row, decorate, log) is a scan-failed: scan() and act() never reject.
