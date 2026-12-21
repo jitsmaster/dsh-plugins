@@ -325,6 +325,8 @@ export function createLimitSignIn(o = {}) {
 
     // 6. Mode A: the staging folder becomes this account's own folder
     let note = `Signed in as ${r.email}.`
+    let warned = false // any suffix appended to the note below is a warning: the login is not fully switched
+    const warn = (text) => { note += text; warned = true }
     const needsActive = ` Set activeAccount to ${r.email}.`
     if (folder) {
       if (!await fs.exists(join(r.staging, CREDENTIALS_FILE))) throw new Error('the login wrote no credentials file in the account folder')
@@ -347,17 +349,17 @@ export function createLimitSignIn(o = {}) {
       if (o.setActiveAccount) {
         try {
           const res = await bounded(o.setActiveAccount(r.email))
-          if (res?.ok === false) note += needsActive // a Remote call resolves { ok: false } instead of throwing
-        } catch { note += needsActive }
-      } else note += needsActive
+          if (res?.ok === false) warn(needsActive) // a Remote call resolves { ok: false } instead of throwing
+        } catch { warn(needsActive) }
+      } else warn(needsActive)
       if (o.accounts?.makeDefault) {
         try {
           const res = await bounded(o.accounts.makeDefault(r.email))
-          if (res?.ok === false) note += ` The default ~/.claude login was not switched: ${clipText(String(res.reason ?? 'refused'), 90)}`
-        } catch { note += ' The default ~/.claude login was not switched.' }
+          if (res?.ok === false) warn(` The default ~/.claude login was not switched: ${clipText(String(res.reason ?? 'refused'), 90)}`)
+        } catch { warn(' The default ~/.claude login was not switched.') }
       }
-    } else if (!o.accounts) note += needsActive
-    r.clean = note === `Signed in as ${r.email}.` // no warning appended above: sessions will really run on the new login
+    } else if (!o.accounts) warn(needsActive)
+    r.clean = !warned // no warning appended above: sessions will really run on the new login
     return note
   }
 
