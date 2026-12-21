@@ -183,6 +183,7 @@ Set in the plugin's `config` (see `cordis.patch.yml`); all optional.
 | `onHoldCheckMs` | `600000` | How often the tickets of held sessions are read (0 = never; off in `node --test` runs unless set). See *On hold*. |
 | `onHoldStartMs` | `60000` | The first ticket check after the start. |
 | `onHoldCommands` | `true` | `false` turns off the typed `/onhold` and the `ONHOLD` marker line (the Hold button stays). |
+| `autoResumeAfterSignIn` | `true` | `false` keeps **Resume all (N)** manual after a verified session-limit sign-in. |
 | `onHoldDeps` | none | `{ ticketStateOf }`, a replacement for the ticket read (tests). |
 | `prChase` | `true` | `false` turns the PR chase tab's routes off (see *PR chase*). Needs `AZURE_DEVOPS_EXT_PAT` in the DSH server's environment and `pwsh` on PATH. |
 | `prChaseRcEnvFile` | `~/.claude/skills/ado-monitor/.env` (the user-folder file) | The RingCentral env file the PR chase DM uses (same keys as `aiReport.rcEnvFile`). |

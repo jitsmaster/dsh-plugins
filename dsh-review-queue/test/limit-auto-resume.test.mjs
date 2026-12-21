@@ -79,8 +79,7 @@ test('a verified limit sign-in resumes only the limit sessions by itself, with t
   const t = setup()
   try {
     await signIn(t, 'GOOD-code')
-    await until(() => t.prompts.length >= 2)
-    await sleep(50)
+    await until(() => t.logs.some((l) => /auto-resume after sign-in/.test(l)))
     assert.deepEqual(t.prompts.map((p) => p.sessionId).sort(), ['lim-1', 'lim-2'])
     for (const p of t.prompts) assert.equal(p.content[0].text, RESUME_PROMPT)
     assert.ok(t.logs.some((l) => /auto-resume after sign-in as new@x\.com: 2 resumed, 0 failed/.test(l)), t.logs.join('\n'))

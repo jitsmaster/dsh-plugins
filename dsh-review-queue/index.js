@@ -21,6 +21,8 @@
  *
  * `taskbarBadge` (default on, Windows only; env DSH_RQ_TASKBAR=0 turns it off): the number of waiting items as a badge on the app's taskbar button (taskbar.js).
  *
+ * `autoResumeAfterSignIn` (default true): a verified session-limit sign-in resumes the sessions the limit stopped by itself; `false` keeps the pinned card's Resume all (N) manual.
+ *
  * Config (all optional): `sparcCommandPath` (the modes:sparc command file a "Use SPARC" todo inlines, default ~/.claude/commands/modes/sparc.md), `sparcLean` (false keeps the full text instead of the DSH-lean one), `sparcLeanScript` (absolute path of a shared lean .cjs, see lean-lookup.js), `stateDir` (where queue.json lives), `ttsClient` (path of dsh-hooks-tts's tts-client.ps1, default the
  * sibling plugin folder), `voice` ('male' default, or 'female') for the play button, `dev` (true, or env DSH_REVIEW_QUEUE_DEV=1, enables the
  * /v1/dev/ask route that creates fake questions, permissions and completions for testing the UI), `pushSubject` (the mailto: or https: contact

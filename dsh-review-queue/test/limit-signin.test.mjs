@@ -1073,7 +1073,7 @@ test('limit-signin 30c: an onSignedIn that throws or rejects is logged and the s
       await awaitCode(t)
       await t.sut.code('GOOD-code')
       await t.sut.whenDone()
-      await until(() => t.logs.some((l) => /auto-resume.*boom/.test(l)))
+      await until(() => t.logs.some((l) => /onSignedIn hook failed.*boom/.test(l)))
       assert.equal(t.sut.state().state, 'signed-in')
     } finally { t.cleanup() }
   }

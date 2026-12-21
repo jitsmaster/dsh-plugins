@@ -425,7 +425,7 @@ export function createLimitSignIn(o = {}) {
         }
         // Auto-resume hook: after the run is over (the resume refuses while a run is live), only on a verified sign-in, never awaited (a hook that hangs must not hold the run).
         if (!error && typeof o.onSignedIn === 'function') {
-          void Promise.resolve().then(() => o.onSignedIn({ email: r.email })).catch((e) => log('limit-signin: auto-resume failed: ' + String(e?.message ?? e).slice(0, 200)))
+          void Promise.resolve().then(() => o.onSignedIn({ email: r.email })).catch((e) => log('limit-signin: onSignedIn hook failed: ' + String(e?.message ?? e).slice(0, 200)))
         }
       })()
       return { ok: true, email }
