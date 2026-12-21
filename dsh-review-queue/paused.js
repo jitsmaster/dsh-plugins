@@ -355,7 +355,9 @@ export function createPausedTracker({ store, scan, dismissals, heldIds = () => n
       if (note !== undefined) next.note = clip(String(note), 300)
       return store.update(pinned.id, { payload: next })
     },
-    scan() {
+    /** { fresh: true }: a scan already in flight may predate the caller's event, so wait for it and then run one more (a single run when none is in flight). */
+    scan(opts) {
+      if (opts?.fresh === true && running) { const prior = running; return prior.then(() => this.scan(), () => this.scan()) }
       running ??= run().finally(() => { running = undefined })
       return running
     },

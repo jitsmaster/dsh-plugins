@@ -115,7 +115,7 @@ test('the paused scan runs before the auto-resume: a card of a session that alre
   try {
     await signIn(t, 'GOOD-code')
     await until(() => t.logs.some((l) => /auto-resume after sign-in/.test(l)))
-    assert.equal(scans, 2, 'a second scan runs after the first settles: a scan already in flight at sign-in time is shared and may be stale')
+    assert.equal(scans, 1, 'one fresh scan when none is in flight')
     assert.deepEqual(t.prompts.map((p) => p.sessionId), ['lim-1'])
   } finally { t.cleanup() }
 })
@@ -156,5 +156,21 @@ test('after the auto-resume the pinned card says how many sessions were resumed'
     await until(() => t.logs.some((l) => /auto-resume after sign-in/.test(l)))
     const pinned = t.plugin.store.list({ status: 'open' }).find((i) => i.payload?.kinds?.includes(LIMIT_SIGNIN))
     assert.match(String(pinned.payload.note), /Resumed 2 sessions/)
+  } finally { t.cleanup() }
+})
+test('a scan already in flight at sign-in time is awaited and then a fresh one runs (the shared result may predate the sign-in)', async () => {
+  let scans = 0
+  let release
+  const gate = new Promise((r) => { release = r })
+  const pausedScan = async () => { scans++; if (scans === 1) await gate; return { ok: true, candidates: [cand('lim-1')] } }
+  const t = setup({ pausedScan, pausedStartMs: 1, pausedRescanMs: 0 })
+  try {
+    await until(() => scans === 1) // the startup scan is in flight and blocked
+    const p = signIn(t, 'GOOD-code')
+    await sleep(900)
+    release()
+    await p
+    await until(() => t.logs.some((l) => /auto-resume after sign-in/.test(l)))
+    assert.equal(scans, 2)
   } finally { t.cleanup() }
 })

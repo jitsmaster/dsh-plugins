@@ -655,7 +655,7 @@ export function createReviewQueue({ store, capture, controllerOf, modelsOf = () 
     /** Takes a session off hold and prompts it to continue. */
     continueHold: async (id) => (onHold ? onHold.continueNow(String(id)) : { ok: false, error: 'no-onhold' }),
     /** Looks for sessions cut off by a restart now (the agent also does at startup): { ok, added, updated, resolved, total }. */
-    scanPaused: async () => (paused ? paused.scan() : { ok: false, error: 'no-scanner' }),
+    scanPaused: async (opts) => (paused ? paused.scan(opts) : { ok: false, error: 'no-scanner' }),
     /** Todo (the TODO function): addTodo(text, { workspaceId?, sparc?, followUp?, sessions?, mode? ('queue'|'steer'), excludeSessionIds?, source? ({ sessionId, title }) — these three are for trusted plugins only, never from a browser/phone body (follow-up-shared.js stripLinkOptions) }) -> { ok, id, state }; confirmTodo(id, { workspaceId?, sessionId? }) also retries a failed one; cancelTodo(id). Background work: todoIdle(). followUp (words) makes it a message for an existing session; sessions (the hub's union) are its candidates. */
     addTodo: (text, opts) => todos.add(text, opts),
     modelEfforts: () => todos.efforts(),
