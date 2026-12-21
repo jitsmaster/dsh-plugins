@@ -115,7 +115,7 @@ test('the paused scan runs before the auto-resume: a card of a session that alre
   try {
     await signIn(t, 'GOOD-code')
     await until(() => t.logs.some((l) => /auto-resume after sign-in/.test(l)))
-    assert.equal(scans, 1)
+    assert.equal(scans, 2, 'a second scan runs after the first settles: a scan already in flight at sign-in time is shared and may be stale')
     assert.deepEqual(t.prompts.map((p) => p.sessionId), ['lim-1'])
   } finally { t.cleanup() }
 })
@@ -148,4 +148,13 @@ test('autoResumeAfterSignIn off also for the strings false and 0 (env-templated 
       assert.equal(t.prompts.length, 0, 'value ' + JSON.stringify(off))
     } finally { t.cleanup() }
   }
+})
+test('after the auto-resume the pinned card says how many sessions were resumed', async () => {
+  const t = setup({ pausedScan: async () => ({ ok: true, candidates: [cand('lim-1'), cand('lim-2')] }), pausedStartMs: 100_000_000, pausedRescanMs: 0 }) // a scan makes the paused tracker (and so the pinned card updates) exist
+  try {
+    await signIn(t, 'GOOD-code')
+    await until(() => t.logs.some((l) => /auto-resume after sign-in/.test(l)))
+    const pinned = t.plugin.store.list({ status: 'open' }).find((i) => i.payload?.kinds?.includes(LIMIT_SIGNIN))
+    assert.match(String(pinned.payload.note), /Resumed 2 sessions/)
+  } finally { t.cleanup() }
 })

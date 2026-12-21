@@ -254,10 +254,12 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
         if (clean === false) { log(`limit-signin: auto-resume skipped after sign-in as ${email}: the card carries a warning (login not fully switched); use Resume all (N) once it is fixed`); return }
         // The limit cards come from the paused scan, which may be minutes old: rescan first so a session continued by hand is not prompted again and a newly stopped one is not missed.
         let scan
-        try { scan = await queue.scanPaused() } catch (error) { scan = { ok: false, error: String(error?.message ?? error).replaceAll(/\s+/gu, ' ').slice(0, 120) } }
+        // A scan already in flight (startup / timed rescan) is shared by scanPaused() and may be older than the sign-in: run it twice so the second one is fresh.
+        try { await queue.scanPaused(); scan = await queue.scanPaused() } catch (error) { scan = { ok: false, error: String(error?.message ?? error).replaceAll(/\s+/gu, ' ').slice(0, 120) } }
         if (!scan?.ok && scan?.error !== 'no-scanner') { log(`limit-signin: auto-resume skipped after sign-in as ${email}: rescan failed (${String(scan?.error ?? 'unknown').slice(0, 120)}); use Resume all (N)`); return }
         const r = await queue.limitResume()
         log(`limit-signin: auto-resume after sign-in as ${email}: ${r?.ok ? `${r.resumed} resumed, ${r.failed} failed` : `not resumed (${r?.error ?? 'unknown'})`}`)
+        if (r?.ok) paused?.setPinned({ note: `Resumed ${r.resumed} ${r.resumed === 1 ? 'session' : 'sessions'}${r.failed ? ` (${r.failed} failed, use Resume all)` : ''}.` })
       },
     }),
     ...(config.limitSignInDeps ?? {}),
