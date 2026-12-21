@@ -261,7 +261,7 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
         if (!scan?.ok) { log(`limit-signin: auto-resume skipped after sign-in as ${email}: rescan failed (${String(scan?.error ?? 'unknown').replaceAll(/\s+/gu, ' ').slice(0, 120)}); use Resume all (N)`); return }
         const r = await queue.limitResume()
         log(`limit-signin: auto-resume after sign-in as ${email}: ${r?.ok ? `${r.resumed} resumed, ${r.failed} failed` : `not resumed (${r?.error ?? 'unknown'})`}`)
-        if (r?.ok) paused?.setPinned({ note: `Resumed ${r.resumed} ${r.resumed === 1 ? 'session' : 'sessions'}${r.failed ? ` (${r.failed} failed, use Resume all)` : ''}.` })
+        if (r?.ok && !paused?.setPinned({ note: `Resumed ${r.resumed} ${r.resumed === 1 ? 'session' : 'sessions'}${r.failed ? ` (${r.failed} failed, use Resume all)` : ''}.` })) log("limit-signin: auto-resume result note not shown: the pinned card is already closed")
       },
     }),
     ...(config.limitSignInDeps ?? {}),
