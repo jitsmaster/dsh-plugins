@@ -248,12 +248,14 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
     pinned: { set: (p) => paused?.setPinned(p) ?? false },
     dshHome, log, claudeExecutable: config.claudeExecutable,
     // Auto-resume: a verified sign-in resumes the sessions the limit stopped (same path as the card's Resume all; `queue` is created below and only read when a sign-in ends).
-    // config.autoResumeAfterSignIn: false turns it off (the pinned card still offers Resume all (N)).
-    ...(config.autoResumeAfterSignIn === false ? {} : {
+    // config.autoResumeAfterSignIn: false (also 'false', 0, '0') turns it off (the pinned card still offers Resume all (N)).
+    ...([false, 'false', 0, '0'].includes(config.autoResumeAfterSignIn) ? {} : {
       onSignedIn: async ({ email, clean }) => {
         if (clean === false) { log(`limit-signin: auto-resume skipped after sign-in as ${email}: the card carries a warning (login not fully switched); use Resume all (N) once it is fixed`); return }
         // The limit cards come from the paused scan, which may be minutes old: rescan first so a session continued by hand is not prompted again and a newly stopped one is not missed.
-        try { await queue.scanPaused() } catch (error) { log('limit-signin: rescan before auto-resume failed: ' + String(error?.message ?? error)) }
+        let scan
+        try { scan = await queue.scanPaused() } catch (error) { scan = { ok: false, error: String(error?.message ?? error).replaceAll(/\s+/gu, ' ').slice(0, 120) } }
+        if (!scan?.ok && scan?.error !== 'no-scanner') { log(`limit-signin: auto-resume skipped after sign-in as ${email}: rescan failed (${String(scan?.error ?? 'unknown').slice(0, 120)}); use Resume all (N)`); return }
         const r = await queue.limitResume()
         log(`limit-signin: auto-resume after sign-in as ${email}: ${r?.ok ? `${r.resumed} resumed, ${r.failed} failed` : `not resumed (${r?.error ?? 'unknown'})`}`)
       },

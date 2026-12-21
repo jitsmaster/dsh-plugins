@@ -129,3 +129,23 @@ test('a sign-in that finished with a warning on the card resumes nothing by itse
     assert.equal(t.prompts.length, 0)
   } finally { t.cleanup() }
 })
+test('a failed rescan resumes nothing by itself and says so in the log (Resume all (N) stays manual)', async () => {
+  const t = setup({ pausedScan: async () => ({ ok: false, error: 'scan-failed' }), pausedStartMs: 100_000_000, pausedRescanMs: 0 })
+  try {
+    await signIn(t, 'GOOD-code')
+    await until(() => t.logs.some((l) => /auto-resume skipped.*rescan failed/.test(l)))
+    await sleep(100)
+    assert.equal(t.prompts.length, 0)
+  } finally { t.cleanup() }
+})
+
+test('autoResumeAfterSignIn off also for the strings false and 0 (env-templated config)', async () => {
+  for (const off of ['false', 0, '0']) {
+    const t = setup({ autoResumeAfterSignIn: off })
+    try {
+      await signIn(t, 'GOOD-code')
+      await sleep(120)
+      assert.equal(t.prompts.length, 0, 'value ' + JSON.stringify(off))
+    } finally { t.cleanup() }
+  }
+})
