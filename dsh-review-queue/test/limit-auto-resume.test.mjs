@@ -45,10 +45,11 @@ function setup(config = {}, { accounts = true } = {}) {
   const prompts = []
   const handles = []
   const logs = []
+  const effects = []
   const ctx = {
     on: () => {},
     get: (name) => (name === 'sessionController' ? { prompt: async (r) => { prompts.push(r) } } : name === 'claudeAccounts' && accounts ? { status: async () => ({ accounts: [], defaultAccount: { email: 'old@x.com' } }), makeDefault: async () => ({ ok: true }) } : undefined),
-    effect: () => {}, provide() {}, logger: { warn() {}, info: (l) => logs.push(String(l)) }, inject: () => {},
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') effects.push(d) }, provide() {}, logger: { warn() {}, info: (l) => logs.push(String(l)) }, inject: () => {},
   }
   const spawn = (spec) => {
     const h = spawnProcess({ ...spec, file: process.execPath, args: [script, ...spec.args], env: { ...spec.env, FAKE_DEFAULT_DIR: defaultDir } })
@@ -67,7 +68,7 @@ function setup(config = {}, { accounts = true } = {}) {
   add('', [LIMIT_SIGNIN]) // the pinned card (its payload carries state/count; the run only needs it to exist)
   add('lim-1', ['limit']); add('lim-2', ['limit']); add('rst-1', ['disposed'])
   const cleanup = () => { handles.forEach((h) => h.kill()); rmSync(tmp, { recursive: true, force: true }) }
-  return { plugin, prompts, logs, cleanup }
+  return { plugin, prompts, logs, effects, cleanup }
 }
 
 async function signIn(t, code) {
@@ -175,5 +176,24 @@ test('a scan already in flight at sign-in time is awaited and then a fresh one r
     release()
     await until(() => t.logs.some((l) => /auto-resume after sign-in/.test(l)))
     assert.equal(scans, 2)
+  } finally { t.cleanup() }
+})
+
+test('a plugin stop while the hook waits for the rescan resumes nothing (no prompts after dispose)', async () => {
+  let scans = 0
+  let release
+  const gate = new Promise((r) => { release = r })
+  const pausedScan = async () => { scans++; if (scans === 1) await gate; return { ok: true, candidates: [cand('lim-1')] } }
+  const t = setup({ pausedScan, pausedStartMs: 1, pausedRescanMs: 0 })
+  try {
+    await until(() => scans === 1)
+    assert.equal((await t.plugin.queue.limitSignInStart({ email: 'new@x.com' })).ok, true)
+    await until(() => t.plugin.limitSignIn.state().state === 'awaiting-code')
+    assert.deepEqual(await t.plugin.queue.limitSignInCode({ code: 'GOOD-code' }), { ok: true })
+    await t.plugin.limitSignIn.whenDone()
+    for (const dispose of t.effects) await dispose()
+    release()
+    await until(() => t.logs.some((l) => /auto-resume skipped.*shut/.test(l)))
+    assert.equal(t.prompts.length, 0)
   } finally { t.cleanup() }
 })

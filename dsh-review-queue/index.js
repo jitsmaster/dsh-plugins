@@ -242,6 +242,7 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
   // server-side settings service (ctx.get('settings').mutate; else the card tells the user to set it). config.limitSignInDeps replaces parts (tests).
   const claudeAccountsOf = () => { try { return ctx.get?.('claudeAccounts') ?? undefined } catch { return undefined } }
   const settingsOf = () => { try { return ctx.get?.('settings') ?? undefined } catch { return undefined } }
+  let stopped = false // set by the stop effect: the sign-in hook must not prompt sessions after that
   const limitSignIn = createLimitSignIn({
     get accounts() { return claudeAccountsOf() },
     get setActiveAccount() { return activeAccountSetter(settingsOf()) },
@@ -256,6 +257,7 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
         let scan
         // fresh: a scan already in flight (startup / timed rescan) may be older than the sign-in, so it is awaited and one more runs; with none in flight it is a single scan.
         try { scan = await queue.scanPaused({ fresh: true }) } catch (error) { scan = { ok: false, error: String(error?.message ?? error).replaceAll(/\s+/gu, ' ').slice(0, 120) } }
+        if (stopped) { log(`limit-signin: auto-resume skipped after sign-in as ${email}: the plugin is shutting down`); return }
         if (!scan?.ok) { log(`limit-signin: auto-resume skipped after sign-in as ${email}: rescan failed (${String(scan?.error ?? 'unknown').replaceAll(/\s+/gu, ' ').slice(0, 120)}); use Resume all (N)`); return }
         const r = await queue.limitResume()
         log(`limit-signin: auto-resume after sign-in as ${email}: ${r?.ok ? `${r.resumed} resumed, ${r.failed} failed` : `not resumed (${r?.error ?? 'unknown'})`}`)
@@ -485,7 +487,7 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
   const sessionsTimer = setInterval(() => { void queue.refreshSessions() }, config.sessionsRefreshMs ?? 5000)
   sessionsTimer.unref?.()
   let wiring
-  ctx.effect?.(() => async () => { clearInterval(autoClearTimer); clearInterval(pruneTimer); clearInterval(sessionsTimer); triage?.stop(); questionMerge?.stop(); aiReporter?.stop(); queue.stopTipSurvey?.(); pausedTimers.forEach(clearTimeout); try { let cancelTimer; await Promise.race([(async () => { await limitSignIn.cancel(); await limitSignIn.whenDone() })(), new Promise((resolve) => { cancelTimer = setTimeout(() => { log('limit-signin: cancel at shutdown timed out'); resolve() }, config.limitCancelTimeoutMs ?? 10_000); cancelTimer.unref?.() })]).finally(() => clearTimeout(cancelTimer)) } catch (error) { log('limit-signin: cancel at shutdown failed: ' + String(error?.message ?? error)) } idleTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); askTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); holdTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); prStatusTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); capture.dispose(); reader.stop(); await taskbar?.dispose(); await wiring?.dispose() }, 'review-queue: stop')
+  ctx.effect?.(() => async () => { stopped = true; clearInterval(autoClearTimer); clearInterval(pruneTimer); clearInterval(sessionsTimer); triage?.stop(); questionMerge?.stop(); aiReporter?.stop(); queue.stopTipSurvey?.(); pausedTimers.forEach(clearTimeout); try { let cancelTimer; await Promise.race([(async () => { await limitSignIn.cancel(); await limitSignIn.whenDone() })(), new Promise((resolve) => { cancelTimer = setTimeout(() => { log('limit-signin: cancel at shutdown timed out'); resolve() }, config.limitCancelTimeoutMs ?? 10_000); cancelTimer.unref?.() })]).finally(() => clearTimeout(cancelTimer)) } catch (error) { log('limit-signin: cancel at shutdown failed: ' + String(error?.message ?? error)) } idleTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); askTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); holdTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); prStatusTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); capture.dispose(); reader.stop(); await taskbar?.dispose(); await wiring?.dispose() }, 'review-queue: stop')
 
   // Dev route: drive the real handlers with a fake agent so the whole path (item, card answer, expiry) can be tried
   // without a model. Off unless asked for.
