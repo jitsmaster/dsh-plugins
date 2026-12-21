@@ -245,6 +245,14 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
     get setActiveAccount() { return activeAccountSetter(settingsOf()) },
     pinned: { set: (p) => paused?.setPinned(p) ?? false },
     dshHome, log, claudeExecutable: config.claudeExecutable,
+    // Auto-resume: a verified sign-in resumes the sessions the limit stopped (same path as the card's Resume all; `queue` is created below and only read when a sign-in ends).
+    // config.autoResumeAfterSignIn: false turns it off (the pinned card still offers Resume all (N)).
+    ...(config.autoResumeAfterSignIn === false ? {} : {
+      onSignedIn: async ({ email }) => {
+        const r = await queue.limitResume()
+        log(`limit-signin: auto-resume after sign-in as ${email}: ${r?.ok ? `${r.resumed} resumed, ${r.failed} failed` : `not resumed (${r?.error ?? 'unknown'})`}`)
+      },
+    }),
     ...(config.limitSignInDeps ?? {}),
   })
   // A sign-in run that died (crash, kill, power loss) after the logout left the user signed out with the token backup on disk: undo it now. Never blocks or breaks the start.

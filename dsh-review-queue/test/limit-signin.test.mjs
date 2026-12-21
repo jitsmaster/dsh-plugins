@@ -97,6 +97,7 @@ function make(opts = {}) {
     browserExists: opts.browserExists ?? ((p) => p.endsWith('chrome.exe')),
     ...(opts.budgetMs ? { budgetMs: opts.budgetMs } : {}),
     ...(opts.commitStepMs ? { commitStepMs: opts.commitStepMs } : {}),
+    ...(opts.onSignedIn ? { onSignedIn: opts.onSignedIn } : {}),
     codeReplyMs: 3000,
   })
   const read = (p) => readFileSync(p, 'utf8')
@@ -1029,5 +1030,64 @@ test('limit-signin 19: on Windows an allowed path in another letter case is stil
     assert.equal((await t.sut.recoverStranded()).recovered, 1)
     assert.equal(JSON.parse(t.read(join(t.defaultDir, '.credentials.json'))).email, OLD)
     assert.equal(existsSync(dir), false)
+  } finally { t.cleanup() }
+})
+
+// ---- auto-resume hook: runs once, after a successful sign-in, never on failure --------------------------------------------------------------
+test('limit-signin 30: onSignedIn runs once after a good sign-in, with the email, when the run is already over (limitResume refuses while running)', async () => {
+  const seen = []
+  let t
+  t = make({ onSignedIn: async (a) => { seen.push({ ...a, state: t.sut.state().state, running: t.sut.state().running }) } })
+  try {
+    await t.sut.start({ email: NEW })
+    await awaitCode(t)
+    await t.sut.code('GOOD-code')
+    await t.sut.whenDone()
+    await until(() => seen.length > 0)
+    assert.deepEqual(seen, [{ email: 'new@x.com', state: 'signed-in', running: false }])
+  } finally { t.cleanup() }
+})
+
+test('limit-signin 30b: onSignedIn does not run when the sign-in fails or is cancelled', async () => {
+  let calls = 0
+  const t = make({ onSignedIn: async () => { calls++ } })
+  try {
+    await t.sut.start({ email: NEW })
+    await awaitCode(t)
+    await t.sut.code('BAD-code')
+    await t.sut.whenDone()
+    assert.equal(t.sut.state().state, 'failed')
+    await t.sut.start({ email: NEW })
+    await awaitCode(t)
+    await t.sut.cancel()
+    await new Promise((r) => setTimeout(r, 50))
+    assert.equal(calls, 0)
+  } finally { t.cleanup() }
+})
+
+test('limit-signin 30c: an onSignedIn that throws or rejects is logged and the sign-in stays signed-in', async () => {
+  for (const hook of [() => { throw new Error('boom-sync') }, async () => { throw new Error('boom-async') }]) {
+    const t = make({ onSignedIn: hook })
+    try {
+      await t.sut.start({ email: NEW })
+      await awaitCode(t)
+      await t.sut.code('GOOD-code')
+      await t.sut.whenDone()
+      await until(() => t.logs.some((l) => /auto-resume.*boom/.test(l)))
+      assert.equal(t.sut.state().state, 'signed-in')
+    } finally { t.cleanup() }
+  }
+})
+
+test('limit-signin 30d: an onSignedIn that never settles does not hold the run: another start is accepted', async () => {
+  const t = make({ onSignedIn: () => new Promise(() => {}) })
+  try {
+    await t.sut.start({ email: NEW })
+    await awaitCode(t)
+    await t.sut.code('GOOD-code')
+    await t.sut.whenDone()
+    assert.equal(t.sut.state().running, false)
+    assert.equal((await t.sut.start({ email: NEW })).ok, true)
+    await t.sut.cancel()
   } finally { t.cleanup() }
 })

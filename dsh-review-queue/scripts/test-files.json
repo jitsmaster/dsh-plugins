@@ -333,7 +333,7 @@
   "test/limit-routes.test.mjs",
   "test/limit-card-ui.test.mjs",
   "test/limit-shutdown.test.mjs",
-  "test/limit-recover.test.mjs",
+  "test/limit-recover.test.mjs", "test/limit-auto-resume.test.mjs",
   "test/archive-offer-switch.test.mjs",
   "test/dream-card.test.mjs",
   "test/dream-ui-client.test.mjs",

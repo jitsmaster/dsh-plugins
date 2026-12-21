@@ -119,7 +119,8 @@ export function activeAccountSetter(settings) {
 /**
  * @param {object} o seams (all optional): spawn, fs, now, claudeExecutable, accounts ({ status(), makeDefault(email) }), setActiveAccount(email),
  *   pinned ({ set({ state, note }) }), log, dshHome, defaultPaths ({ credentials, settings }), baseEnv, platform, launcherEnv, browserExists,
- *   budgetMs (default 10 minutes), codeReplyMs (silence allowed after the code, default 60 s).
+ *   budgetMs (default 10 minutes), codeReplyMs (silence allowed after the code, default 60 s),
+ *   onSignedIn({ email }) (called once, not awaited, after a verified sign-in when the run is over; its errors are logged, never fail the run).
  * @returns {{ start, code, cancel, state, whenDone }}
  */
 export function createLimitSignIn(o = {}) {
@@ -421,6 +422,10 @@ export function createLimitSignIn(o = {}) {
           await releaseLock()
           if (!error) { setState('signed-in', note); log('limit-signin: signed in') }
           run = undefined
+        }
+        // Auto-resume hook: after the run is over (the resume refuses while a run is live), only on a verified sign-in, never awaited (a hook that hangs must not hold the run).
+        if (!error && typeof o.onSignedIn === 'function') {
+          void Promise.resolve().then(() => o.onSignedIn({ email: r.email })).catch((e) => log('limit-signin: auto-resume failed: ' + String(e?.message ?? e).slice(0, 200)))
         }
       })()
       return { ok: true, email }
