@@ -256,7 +256,7 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
         let scan
         // fresh: a scan already in flight (startup / timed rescan) may be older than the sign-in, so it is awaited and one more runs; with none in flight it is a single scan.
         try { scan = await queue.scanPaused({ fresh: true }) } catch (error) { scan = { ok: false, error: String(error?.message ?? error).replaceAll(/\s+/gu, ' ').slice(0, 120) } }
-        if (!scan?.ok) { log(`limit-signin: auto-resume skipped after sign-in as ${email}: rescan failed (${String(scan?.error ?? 'unknown').slice(0, 120)}); use Resume all (N)`); return }
+        if (!scan?.ok) { log(`limit-signin: auto-resume skipped after sign-in as ${email}: rescan failed (${String(scan?.error ?? 'unknown').replaceAll(/\s+/gu, ' ').slice(0, 120)}); use Resume all (N)`); return }
         const r = await queue.limitResume()
         log(`limit-signin: auto-resume after sign-in as ${email}: ${r?.ok ? `${r.resumed} resumed, ${r.failed} failed` : `not resumed (${r?.error ?? 'unknown'})`}`)
         if (r?.ok) paused?.setPinned({ note: `Resumed ${r.resumed} ${r.resumed === 1 ? 'session' : 'sessions'}${r.failed ? ` (${r.failed} failed, use Resume all)` : ''}.` })
