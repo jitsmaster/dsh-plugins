@@ -120,7 +120,7 @@ export function activeAccountSetter(settings) {
  * @param {object} o seams (all optional): spawn, fs, now, claudeExecutable, accounts ({ status(), makeDefault(email) }), setActiveAccount(email),
  *   pinned ({ set({ state, note }) }), log, dshHome, defaultPaths ({ credentials, settings }), baseEnv, platform, launcherEnv, browserExists,
  *   budgetMs (default 10 minutes), codeReplyMs (silence allowed after the code, default 60 s),
- *   onSignedIn({ email }) (called once, not awaited, after a verified sign-in when the run is over; its errors are logged, never fail the run).
+ *   onSignedIn({ email, clean }) (clean: no warning on the card note; called once, not awaited, after a verified sign-in when the run is over; its errors are logged, never fail the run).
  * @returns {{ start, code, cancel, state, whenDone }}
  */
 export function createLimitSignIn(o = {}) {
@@ -425,7 +425,9 @@ export function createLimitSignIn(o = {}) {
         }
         // Auto-resume hook: after the run is over (the resume refuses while a run is live), only on a verified sign-in, never awaited (a hook that hangs must not hold the run).
         if (!error && typeof o.onSignedIn === 'function') {
-          void Promise.resolve().then(() => o.onSignedIn({ email: r.email })).catch((e) => log('limit-signin: onSignedIn hook failed: ' + String(e?.message ?? e).slice(0, 200)))
+          // clean: the card note carries no warning (activeAccount / default login switched), so sessions will really run on the new login
+          const clean = note === `Signed in as ${r.email}.`
+          void Promise.resolve().then(() => o.onSignedIn({ email: r.email, clean })).catch((e) => log('limit-signin: onSignedIn hook failed: ' + String(e?.message ?? e).slice(0, 200)))
         }
       })()
       return { ok: true, email }

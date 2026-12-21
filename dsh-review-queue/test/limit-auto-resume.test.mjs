@@ -7,6 +7,8 @@ import { createReviewQueuePlugin } from '../index.js'
 import { spawnProcess } from '../limit-signin.js'
 import { LIMIT_SIGNIN, RESUME_PROMPT } from '../paused.js'
 
+const cand = (id, over = {}) => ({ sessionId: id, cwd: 'D:/w', title: 'T ' + id, lastWrite: 1000, kinds: ['limit'], reason: 'Stopped by the Claude usage limit', turn: 1, danglingCalls: [], pending: 0, lastUser: '', lastAssistant: '', ...over })
+
 // Plugin wiring: a verified limit sign-in resumes the sessions the limit stopped (the same path as the card's Resume all), by itself.
 // `autoResumeAfterSignIn: false` keeps it manual. A failed sign-in resumes nothing.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -31,7 +33,7 @@ if (args[0] === 'auth' && args[1] === 'login') {
 } else process.exit(2)
 `
 
-function setup(config = {}) {
+function setup(config = {}, { accounts = true } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'rq-autoresume-'))
   const script = join(tmp, 'fake-claude.js')
   writeFileSync(script, FAKE)
@@ -45,7 +47,7 @@ function setup(config = {}) {
   const logs = []
   const ctx = {
     on: () => {},
-    get: (name) => (name === 'sessionController' ? { prompt: async (r) => { prompts.push(r) } } : undefined),
+    get: (name) => (name === 'sessionController' ? { prompt: async (r) => { prompts.push(r) } } : name === 'claudeAccounts' && accounts ? { status: async () => ({ accounts: [], defaultAccount: { email: 'old@x.com' } }), makeDefault: async () => ({ ok: true }) } : undefined),
     effect: () => {}, provide() {}, logger: { warn() {}, info: (l) => logs.push(String(l)) }, inject: () => {},
   }
   const spawn = (spec) => {
@@ -101,6 +103,29 @@ test('a failed sign-in resumes nothing', async () => {
     await signIn(t, 'BAD-code')
     await sleep(150)
     assert.equal(t.plugin.limitSignIn.state().state, 'failed')
+    assert.equal(t.prompts.length, 0)
+  } finally { t.cleanup() }
+})
+
+test('the paused scan runs before the auto-resume: a card of a session that already recovered is closed, not prompted again', async () => {
+  let scans = 0
+  // by the time of the sign-in only lim-1 is still stopped by the limit; lim-2 was continued by hand and rst-1 is not a limit stop
+  const pausedScan = async () => { scans++; return { ok: true, candidates: [cand('lim-1')] } }
+  const t = setup({ pausedScan, pausedStartMs: 100_000_000, pausedRescanMs: 0 })
+  try {
+    await signIn(t, 'GOOD-code')
+    await until(() => t.logs.some((l) => /auto-resume after sign-in/.test(l)))
+    assert.equal(scans, 1)
+    assert.deepEqual(t.prompts.map((p) => p.sessionId), ['lim-1'])
+  } finally { t.cleanup() }
+})
+
+test('a sign-in that finished with a warning on the card resumes nothing by itself and says why in the log', async () => {
+  const t = setup({}, { accounts: false }) // no claudeAccounts service: the card says "Set activeAccount to ..."
+  try {
+    await signIn(t, 'GOOD-code')
+    await until(() => t.logs.some((l) => /auto-resume.*skipped/.test(l)))
+    await sleep(100)
     assert.equal(t.prompts.length, 0)
   } finally { t.cleanup() }
 })

@@ -1044,7 +1044,7 @@ test('limit-signin 30: onSignedIn runs once after a good sign-in, with the email
     await t.sut.code('GOOD-code')
     await t.sut.whenDone()
     await until(() => seen.length > 0)
-    assert.deepEqual(seen, [{ email: 'new@x.com', state: 'signed-in', running: false }])
+    assert.deepEqual(seen, [{ email: 'new@x.com', clean: true, state: 'signed-in', running: false }])
   } finally { t.cleanup() }
 })
 
@@ -1090,4 +1090,19 @@ test('limit-signin 30d: an onSignedIn that never settles does not hold the run: 
     assert.equal((await t.sut.start({ email: NEW })).ok, true)
     await t.sut.cancel()
   } finally { t.cleanup() }
+})
+
+test('limit-signin 30e: onSignedIn says clean: false when the card note carries a warning (activeAccount or default login not switched)', async () => {
+  for (const opts of [{ noAccounts: true }, { modeA: true, makeDefaultResult: { ok: false, reason: 'refused' } }]) {
+    const seen = []
+    const t = make({ ...opts, onSignedIn: async (a) => { seen.push(a) } })
+    try {
+      await t.sut.start({ email: NEW })
+      await awaitCode(t)
+      await t.sut.code('GOOD-code')
+      await t.sut.whenDone()
+      await until(() => seen.length > 0)
+      assert.deepEqual(seen, [{ email: 'new@x.com', clean: false }])
+    } finally { t.cleanup() }
+  }
 })
