@@ -323,6 +323,23 @@ test('the Paused strip shows only on the Paused tab of the Waiting view, with Re
   assert.equal(part(T, 'PausedStrip'), null, 'not in the Resolved view even with the type set')
 })
 
+test('the Paused strip\'s Resume all (N) is for restart cards only: cards stopped by the limit or a sign-in error keep their own pinned-card Resume all', async () => {
+  const { T, calls } = load()
+  T.state.snap = snap({ open: [item('p1', 'paused', { payload: { kinds: ['open-turn'] } }), item('p2', 'paused', { payload: { kinds: ['limit'] } }), item('p3', 'paused', { payload: { kinds: ['limit'], limitCause: 'auth' } }), item('p4', 'paused', { payload: { kinds: ['interrupted'] } })] })
+  T.set({ filter: { type: 'paused', query: '', resolvedBy: 'all' } })
+  const buttons = findAll(part(T, 'PausedStrip'), (n) => n.type === 'button')
+  assert.deepEqual(buttons.map((b) => textOf(b)), ['Resume all (2)', 'Find paused'])
+  buttons[0].props.onClick()
+  assert.equal(T.state.resumeAll.total, 2)
+  await tick()
+  assert.deepEqual(calls.filter((c) => c[0] === '/v1/paused-resume').map((c) => c[1].id).sort(), ['p1', 'p4'])
+  // only limit cards: the tab lists them, but there is nothing for this button
+  const only = load()
+  only.T.state.snap = snap({ open: [item('p2', 'paused', { payload: { kinds: ['limit'] } })] })
+  only.T.set({ filter: { type: 'paused', query: '', resolvedBy: 'all' } })
+  assert.deepEqual(findAll(part(only.T, 'PausedStrip'), (n) => n.type === 'button').map((b) => textOf(b)), ['Find paused'])
+})
+
 test('the scan note and the Resume all bar still show (ResumeAllBar)', () => {
   const { T } = load()
   T.set({ scanNote: 'No new paused sessions.' })

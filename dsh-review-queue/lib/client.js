@@ -1959,7 +1959,10 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			runningCall = call;
 			return call.promise;
 		}
-		const pausedOpen = () => (state.snap ? state.snap.open.filter((i) => i.type === "paused" && isSessionItem(i)) : []);
+		/** The cards the Paused tab's Resume all prompts: restart cards. A card stopped by the usage limit or a sign-in error (kind "limit") has its own Resume all on the pinned card (and the account watch). */
+		const isRestartPaused = (i) => !!i && i.type === "paused" && isSessionItem(i) && !(i.payload && Array.isArray(i.payload.kinds) && i.payload.kinds.indexOf("limit") >= 0);
+		const restartPausedCount = (open) => (open || []).filter(isRestartPaused).length;
+		const pausedOpen = () => (state.snap ? state.snap.open.filter(isRestartPaused) : []);
 		const closeResumeAll = () => set({ resumeAll: null });
 		let resumeAbort;
 		/** Resumes every paused session at once (no confirm step), a few at a time; each place is held until its session reports back. A second click while a run is open does nothing. */
@@ -2726,9 +2729,10 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const st = useStore();
 			if (viewOf(st) !== "waiting" || st.filter.type !== "paused") return null;
 			const paused = snapCounts(snap).paused;
+			const restart = restartPausedCount(snap.open); // cards of the limit / sign-in stops are not prompted by this button
 			return h("div", { className: "rq-strip" },
-				h("span", { className: "rq-sub rq-grow" }, paused ? paused + " paused session" + (paused === 1 ? "" : "s") + ": cut off by a restart." : "No paused session."),
-				paused ? h("button", { className: "rq-btn pri", title: "Resume every paused session, " + RESUME_AT_A_TIME + " at a time", disabled: !!st.resumeAll, onClick: startResumeAll }, "Resume all (" + paused + ")") : null,
+				h("span", { className: "rq-sub rq-grow" }, paused ? paused + " paused session" + (paused === 1 ? "" : "s") + (restart === paused ? ": cut off by a restart." : ", " + restart + " cut off by a restart (the others stopped by the limit or a sign-in error: use the Resume all of the pinned card).") : "No paused session."),
+				restart ? h("button", { className: "rq-btn pri", title: "Resume every session a restart cut off, " + RESUME_AT_A_TIME + " at a time", disabled: !!st.resumeAll, onClick: startResumeAll }, "Resume all (" + restart + ")") : null,
 				h("button", { className: "rq-btn", title: "Look for sessions a restart cut off", disabled: st.scanning, onClick: scanPaused }, st.scanning ? "Looking…" : "Find paused"));
 		}
 
