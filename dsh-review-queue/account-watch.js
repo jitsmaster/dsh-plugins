@@ -15,7 +15,7 @@
  * a session is recorded as resumed only when it was prompted. A stop is prompted automatically at most once (not again while resumed[session] >= its lastWrite, and not for COOLDOWN_MS),
  * and a stop that happens after the trigger is never freed by it, so a session that fails again on the new account is not prompted again (no loop).
  * A look that does not settle within timeoutMs is cut off (logged); a late answer of it prompts nothing.
- * Nothing secret is read: only the emails the DSH service reports and file times; the state file holds the account email and times, and no log line carries an email.
+ * Nothing secret is read: only the emails the DSH service reports and file times; the state file holds the account email, times and the ids of the prompted sessions; no log line carries an email.
  */
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -73,6 +73,7 @@ export function createAccountWatch({ statusOf, credentialsMtime, stopsOf, rescan
   let mem
   let pending // { email, at }: a new email seen on one look, not yet on a second
   let attempts = { key: '', n: 0 }
+  let unreadable = false // logged once until a login can be read again
 
   function load() {
     try {
@@ -104,7 +105,12 @@ export function createAccountWatch({ statusOf, credentialsMtime, stopsOf, rescan
     let account
     try { account = effectiveAccount(await statusOf()) } catch { account = undefined }
     if (live.dead) return { action: 'timeout' }
-    if (!account) return { action: 'unknown' }
+    if (!account) {
+      if (!unreadable) log('account watch: no Claude login can be read; a switch is not detected until one can')
+      unreadable = true
+      return { action: 'unknown' }
+    }
+    unreadable = false
     const first = mem === undefined // the first look of this run: an email that differs from the one on disk was changed while the app was closed
     let state = mem ?? load()
     if (!state) {
@@ -119,6 +125,7 @@ export function createAccountWatch({ statusOf, credentialsMtime, stopsOf, rescan
       } else pending = { email: account.email, at: now() }
     } else pending = undefined
     mem = state
+    if (pending) return { action: 'none' } // not confirmed yet: its login file must not free anything either
     let credentialsAt = 0
     try { credentialsAt = finite(Number(await credentialsMtime(account))) } catch { /* no time known: only an account change counts */ }
     if (live.dead) return { action: 'timeout' }

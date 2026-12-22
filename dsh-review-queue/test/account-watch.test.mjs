@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createAccountWatch, effectiveAccount } from '../account-watch.js'
+import { createAccountWatch, credentialsMtimeReader, effectiveAccount } from '../account-watch.js'
 
 // The switch trigger of the auto-resume: which Claude account runs now (the effective one), and which stops that a switch or a renewed login frees.
 const A = 'a@x.com'
@@ -498,4 +498,41 @@ test('the logs never carry an account email', async () => {
   const text = t.logs.join('\n')
   assert.ok(text.length > 0)
   assert.doesNotMatch(text, /a@x\.com|b@x\.com|@/)
+})
+
+test('a new account seen on one look only prompts nothing, not even an auth stop its login file is newer than', async () => {
+  const t = make({ credAt: 100 })
+  await t.watch.check() // baseline: account A
+  t.clock += 1000
+  t.stops = [stop('auth', 500, 'auth')]
+  t.status = { accounts: [], defaultAccount: { email: B } } // one odd read
+  t.credAt = t.clock
+  assert.equal((await t.watch.check()).action, 'none')
+  t.status = { accounts: [], defaultAccount: { email: A } }
+  t.credAt = 100
+  assert.equal((await t.watch.check()).action, 'none')
+  assert.equal(t.resumeCalls.length, 0)
+})
+
+test('an account that cannot be read is logged once, and again only after it was readable in between', async () => {
+  const t = make({ status: { accounts: [], defaultAccount: {} } })
+  const lines = () => t.logs.filter((l) => /no Claude login can be read/.test(l)).length
+  await t.watch.check()
+  await t.watch.check()
+  assert.equal(lines(), 1)
+  t.status = { accounts: [], defaultAccount: { email: A } }
+  await t.watch.check()
+  t.status = undefined
+  await t.watch.check()
+  assert.equal(lines(), 2)
+})
+
+test('credentialsMtimeReader: the effective login file time; undefined for a missing file or an unsafe account id', async () => {
+  const seen = []
+  const read = credentialsMtimeReader({ accountsDir: 'acc', defaultCredentials: 'def', stat: async (f) => { seen.push(f); if (f === 'def') return { mtimeMs: 12.6 }; if (f.includes('ok-1')) return { mtimeMs: 7 }; throw new Error('ENOENT') } })
+  assert.equal(await read({ source: 'default' }), 13)
+  assert.equal(await read({ source: 'account', id: 'ok-1' }), 7)
+  assert.equal(await read({ source: 'account', id: 'gone' }), undefined)
+  for (const id of ['..', '../x', 'a\\b', undefined]) assert.equal(await read({ source: 'account', id }), undefined)
+  assert.equal(seen.length, 3, 'an unsafe id is never looked up')
 })

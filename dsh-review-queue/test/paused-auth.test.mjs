@@ -101,7 +101,7 @@ test('reasonText: an auth stop says so, with no usage-limit wording', () => {
 
 // ---- live sessions ---------------------------------------------------------------------------------------------------
 
-test('scan: a live session is listed when its last turn ended on a limit or auth error, never for the other kinds, never while running or fresh', async (t) => {
+test('scan: a live session is listed when its last turn ended on a limit or auth error, never for the other kinds, never while running', async (t) => {
   const root = tmpRoot(t)
   const now = 10_000_000_000
   const old = { mtimeMs: now - STALE_MS - 5000 }
@@ -118,7 +118,7 @@ test('scan: a live session is listed when its last turn ended on a limit or auth
   const r = await scanSessionLogs({
     root, now, startedAt: now - 3_600_000, liveIds: new Set(ids), runningIds: () => new Set(['live-running']), skipIds: new Set(['live-archived']),
   })
-  assert.deepEqual(r.candidates.map((c) => c.sessionId).sort(), ['live-auth', 'live-inbox', 'live-limit'])
+  assert.deepEqual(r.candidates.map((c) => c.sessionId).sort(), ['live-auth', 'live-fresh', 'live-inbox', 'live-limit'])
   const by = Object.fromEntries(r.candidates.map((c) => [c.sessionId, c]))
   assert.deepEqual(by['live-limit'].kinds, ['limit'])
   assert.equal(by['live-limit'].limitCause, undefined)
@@ -243,4 +243,19 @@ test('tracker: the pinned card is titled for what stopped the sessions (usage li
   cands = [cand('s2', { limitResetText: '1pm' })]
   await tracker.scan()
   assert.equal(title(), 'Session limit reached')
+})
+
+// ---- a stop just before an account switch ----------------------------------------------------------------------------
+
+test('scan: a turn that just ended on a limit or sign-in error is listed at once (it is over); other fresh logs still wait', async (t) => {
+  const root = tmpRoot(t)
+  const now = 10_000_000_000
+  const fresh = { mtimeMs: now - 1000 }
+  writeLog(root, 'limit', [ended(errEnd(SESSION_MSG))], fresh)
+  writeLog(root, 'auth-queued', [[...ended(errEnd(OAUTH_MSG)), log.splice('next-turn', 0, 0, [log.queued('later')])]], fresh)
+  writeLog(root, 'open', cutOff(), fresh)
+  writeLog(root, 'inbox', [[log.head(), log.turnStart(1), log.turnEnd(1), log.splice('next-turn', 0, 0, [log.queued('x')])]], fresh)
+  const r = await scanSessionLogs({ root, now, startedAt: now - 3_600_000 })
+  assert.deepEqual(r.candidates.map((c) => c.sessionId).sort(), ['auth-queued', 'limit'])
+  for (const c of r.candidates) { assert.deepEqual(c.kinds, ['limit']); assert.equal(c.pending, 0) }
 })

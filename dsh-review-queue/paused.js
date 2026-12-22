@@ -212,7 +212,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve))
  *   startedAt: when this app started; a log last written before it was written by a process that is gone.
  *   liveIds: sessions this app has seen or has loaded; skipIds: archived sessions.
  *   A live session is listed only for a limit / auth stop (its last turn ended on that error; a live open turn is work, not a cut) and only as that kind;
- *   runningIds() (the sessions working right now) are never listed, and a log written less than staleMs ago is skipped like any other. A live session's log
+ *   runningIds() (the sessions working right now) are never listed. A log written less than staleMs ago is listed only for a limit / auth stop. A live session's log
  *   is read only up to maxLiveLogBytes (the whole log is decoded synchronously); a larger one is not checked for a stop.
  *   cache: a Map the caller keeps between scans; a log whose size and last-write time did not change is not read or decoded again.
  * @returns {Promise<{ ok: true, scanned: number, candidates: object[] } | { ok: false, error: string }>}
@@ -243,7 +243,7 @@ export async function scanSessionLogs({
       const lastWrite = Math.round(info.mtimeMs)
       if (now - lastWrite > maxAgeMs || info.size > (liveIds.has(id) ? Math.min(maxLogBytes, maxLiveLogBytes) : maxLogBytes)) { cache?.delete(file); continue }
       const restarted = startedAt !== undefined && lastWrite < startedAt
-      if (!restarted && now - lastWrite < staleMs) continue
+      const fresh = !restarted && now - lastWrite < staleMs
       let c = cache?.get(file)
       if (c?.lastWrite !== lastWrite || c.size !== info.size) {
         let parsed
@@ -256,9 +256,10 @@ export async function scanSessionLogs({
       if (!c.head || c.head.origin === 'subagent') continue
       // A live session is shown for the stop alone: a queued message or a half-written tail is normal while it runs.
       const live = liveIds.has(id)
-      const kinds = live ? c.kinds.filter((k) => k === 'limit') : c.kinds
+      // A fresh log may still be written to, except after a limit / auth stop: that turn is over. Listed at once, so an account switch right after the stop finds it.
+      const kinds = live || fresh ? c.kinds.filter((k) => k === 'limit') : c.kinds
       if (!kinds.length) continue
-      const shown = { ...c, kinds, pending: live ? 0 : c.pending }
+      const shown = { ...c, kinds, pending: live || fresh ? 0 : c.pending }
       candidates.push({
         sessionId: id, cwd: c.head.cwd ?? '', title: c.title ?? '', lastWrite, kinds, limitResetText: c.limitResetText, reason: reasonText(shown),
         ...(c.limitCause ? { limitCause: c.limitCause } : {}),
