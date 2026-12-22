@@ -259,3 +259,23 @@ test('scan: a turn that just ended on a limit or sign-in error is listed at once
   assert.deepEqual(r.candidates.map((c) => c.sessionId).sort(), ['auth-queued', 'limit'])
   for (const c of r.candidates) { assert.deepEqual(c.kinds, ['limit']); assert.equal(c.pending, 0) }
 })
+
+test('auth: a low credit balance and Claude Code\'s organization refusals are account stops too', () => {
+  const messages = [
+    ['Claude Code failed (success: Credit balance is too low)', 'PROVIDER_ERROR'],
+    ['Claude Code failed (success: API Error: 400 {"type":"error","error":{"message":"Your credit balance is too low to access the Anthropic API."}})', 'PROVIDER_ERROR'],
+    ['Claude Code failed (success: API Error: 403 OAuth authentication is currently not allowed for this organization)', 'AUTH'],
+    ['Claude Code failed (success: Your organization has disabled Claude subscription access for Claude Code · Use an Anthropic API key instead)', 'PROVIDER_ERROR'],
+    ['Claude Code failed (success: Your organization has disabled API key authentication · Sign in again with your claude.ai account)', 'AUTH'],
+    ['Claude Code failed (success: API Error: 400 This organization has been disabled.)', 'PROVIDER_ERROR'],
+    ['Claude Code failed (success: API Error: 403 {"error":{"type":"permission_error","message":"Your organization does not have access to Claude."}})', 'AUTH'],
+  ]
+  for (const [message, code] of messages) {
+    const c = classifyLog(ended(errEnd(message, code)))
+    assert.deepEqual(c.kinds, ['limit'], message)
+    assert.equal(c.limitCause, 'auth', message)
+  }
+  for (const message of ['Claude Code failed (success: API Error: 403 Forbidden)', 'Claude Code exited with code 1: GET https://api.github.com/orgs/x 403: organization SSO required', '403: your organization has been disabled']) {
+    assert.ok(!classifyLog(ended(errEnd(message, 'AUTH'))).kinds.includes('limit'), message)
+  }
+})

@@ -91,12 +91,13 @@ const LIMIT_MESSAGE = /session limit|usage limit reached|weekly limit|5-hour lim
 /**
  * The sign-in / token failures of Claude Code, by Claude Code's own phrases only: "Failed to authenticate. API Error: 401", "Failed to authenticate: OAuth session expired
  * and could not be refreshed", "OAuth token has expired / revoked", "Please run /login" (also behind "Not logged in" and "Invalid API key"), "Invalid API key", "API Error: 401".
+ * Also counted, because another account cures them: "Credit balance is too low" and the organization refusals (OAuth not allowed, access or API key authentication disabled, a 403 naming the organization).
  * A bare /login path, "session expired", "not logged in", "authentication" or a "401 Unauthorized" can come from a tool, an MCP server or stderr text and is not enough.
  * The adapter (llm-claude-code adapter.ts classify()) gives some of these code AUTH and others PROVIDER_ERROR, so the text decides, but only for these two codes
  * (AUTH_CODES): a timeout, a 429 rate limit, an overload or an abort is something else. Only a message of Claude Code itself counts: another provider's rejected key is
  * not fixed by switching the Claude account.
  */
-const AUTH_MESSAGE = /failed to authenticate|oauth (?:session|token) (?:has |is )?(?:expired|been revoked|revoked|invalid)|please run \/login|invalid api key|api error:? 401\b/i
+const AUTH_MESSAGE = /failed to authenticate|oauth (?:session|token) (?:has |is )?(?:expired|been revoked|revoked|invalid)|please run \/login|invalid api key|api error:? 401\b|credit balance is too low|oauth authentication is currently not allowed for this organization|organization has (?:been disabled|disabled (?:claude subscription access|api key authentication))|api error:? 403\b[^\n]{0,200}\borganization\b/i
 const AUTH_CODES = ['AUTH', 'PROVIDER_ERROR']
 
 /**
