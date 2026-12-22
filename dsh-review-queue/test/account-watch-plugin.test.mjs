@@ -27,7 +27,7 @@ if (args[0] === 'auth' && args[1] === 'login') {
 } else process.exit(2)
 `
 
-function setup(config = {}) {
+function setup(config = {}, { port, profile } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'rq-watch-'))
   const script = join(tmp, 'fake-claude.js')
   writeFileSync(script, FAKE)
@@ -40,6 +40,8 @@ function setup(config = {}) {
   const ctx = {
     on: () => {},
     get: (name) => {
+      if (name === 'webServer') return port ? { port } : undefined
+      if (name === 'profileContext') return profile ? { name: profile } : undefined
       if (name === 'sessionController') return { prompt: async (r) => { env.prompts.push(r) } }
       if (name === 'claudeAccounts') return { status: async () => ({ accounts: [], defaultAccount: { email: env.email }, ...(env.active ? { activeAccount: env.active } : {}) }), makeDefault: async () => ({ ok: true }) }
       return undefined
@@ -165,4 +167,14 @@ test('the state file path is per app and sits in the plugin state folder', async
     await until(() => t.stateFile())
     assert.ok(existsSync(join(t.tmp, 'state', t.stateFile())))
   } finally { await t.cleanup() }
+})
+
+test('the state file is named by the profile, never by the web port (which changes at every DSH start)', async () => {
+  for (const [profile, file] of [['web', 'account-watch-web.json'], ['desktop', 'account-watch-desktop.json'], ['..\\od/d', 'account-watch-.._od_d.json'], [undefined, 'account-watch-default.json']]) {
+    const t = setup({}, { port: 51625, profile })
+    try {
+      await until(() => t.stateFile())
+      assert.equal(t.stateFile(), file)
+    } finally { await t.cleanup() }
+  }
 })

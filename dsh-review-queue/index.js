@@ -411,7 +411,9 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
   const watchEvery = Number.isFinite(config.accountWatchMs) ? config.accountWatchMs : (process.env.NODE_TEST_CONTEXT === undefined ? 30_000 : 0)
   if (paused && watchEvery > 0 && ![false, 'false', 0, '0'].includes(config.autoResumeAfterSignIn)) {
     const seam = config.accountWatchDeps ?? {}
-    const watchFile = () => join(stateDir, 'account-watch-' + (portNow() ? instanceKeyOf({ dshHome, port: portNow() }) : 'noport') + '.json') // one per app: each app resumes its own sessions
+    // Named by the profile: the web port changes at every DSH start, so a port in the name would lose the remembered account. One per profile: web and desktop can run different accounts.
+    const profileOf = () => { try { return String(ctx.get?.('profileContext')?.name ?? '').replace(/[^A-Za-z0-9._-]/gu, '_').slice(0, 64) || 'default' } catch { return 'default' } }
+    const watchFile = () => join(stateDir, 'account-watch-' + profileOf() + '.json')
     const watch = createAccountWatch({
       statusOf: () => claudeAccountsOf()?.status?.(),
       credentialsMtime: seam.credentialsMtime ?? credentialsMtimeReader({ accountsDir: join(dshHome, 'claude-code', 'accounts'), defaultCredentials: join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), '.credentials.json') }),
