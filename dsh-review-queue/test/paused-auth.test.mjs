@@ -60,6 +60,34 @@ test('auth: transient 429 rate limits, overload, other providers and ordinary en
   }
 })
 
+test('auth: only Claude Code\'s own sign-in phrases count: a /login path, "session expired", "not logged in", "authentication" or a 401 from a tool, MCP server or stderr is not a stop', () => {
+  const none = [
+    'Claude Code exited with code 1: GET https://example.com/login 404 Not Found',
+    'Claude Code exited with code 1: MCP server "github": 401 Unauthorized',
+    'Claude Code failed (success: the tool returned 401 Unauthorized for https://api.example.com)',
+    'Claude Code exited with code 1: Your web session expired, please reload',
+    'Claude Code exited with code 1: Not logged in to the Docker registry',
+    'Claude Code exited with code 1: authentication failed for remote origin',
+    'Claude Code failed (success: tool error: authentication_error from the staging API)',
+    'Claude Code failed (success: Invalid authentication for npm publish)',
+    'Claude Code exited with code 1: token has expired for the artifact feed',
+  ]
+  for (const message of none) {
+    for (const code of ['PROVIDER_ERROR', 'AUTH']) {
+      const c = classifyLog(ended(errEnd(message, code)))
+      assert.ok(!c.kinds.includes('limit'), message)
+    }
+  }
+})
+
+test('auth: the turn end must carry a code Claude Code sets for these failures (AUTH or PROVIDER_ERROR), not a timeout, rate limit or abort', () => {
+  for (const code of ['TIMEOUT', 'RATE_LIMIT', 'SERVER', 'ABORTED', 'CONTEXT_WINDOW_EXCEEDED']) {
+    const c = classifyLog(ended(errEnd(OAUTH_MSG, code)))
+    assert.ok(!c.kinds.includes('limit'), code)
+  }
+  assert.deepEqual(classifyLog(ended(errEnd(OAUTH_MSG, 'AUTH'))).kinds, ['limit'])
+})
+
 test('auth: an earlier auth error followed by a later successful turn, or an open turn, is not a stop', () => {
   const first = ended(errEnd(OAUTH_MSG))
   assert.deepEqual(classifyLog([...first, log.turnStart(2), log.turnEnd(2)]).kinds, [])
@@ -115,6 +143,23 @@ test('scan: runningIds that throws or is missing lists no live session as runnin
   writeLog(root, 's1', [ended(errEnd(OAUTH_MSG))], { mtimeMs: now - STALE_MS - 5000 })
   const r = await scanSessionLogs({ root, now, startedAt: now - 3_600_000, liveIds: new Set(['s1']), runningIds: () => { throw new Error('boom') } })
   assert.deepEqual(r.candidates.map((c) => c.sessionId), ['s1'])
+})
+
+test('scan: a loaded session is decoded only up to maxLiveLogBytes (a huge log is not read at all); a normal one still is, and a log that is not loaded keeps the large cap', async (t) => {
+  const { randomBytes } = await import('node:crypto')
+  const { readFile } = await import('node:fs/promises')
+  const root = tmpRoot(t)
+  const now = 10_000_000_000
+  const old = { mtimeMs: now - STALE_MS - 5000 }
+  const big = [[log.head(), log.turnStart(1), log.user(randomBytes(30_000).toString('hex')), log.assistant('hello'), log.turnEnd(1, errEnd(OAUTH_MSG))]]
+  writeLog(root, 'normal', [ended(errEnd(OAUTH_MSG))], old)
+  writeLog(root, 'huge-live', big, old)
+  writeLog(root, 'huge-idle', big, old)
+  const reads = []
+  const fs = { readFile: async (p) => { reads.push(p); return readFile(p) } }
+  const r = await scanSessionLogs({ root, now, startedAt: now - 3_600_000, liveIds: new Set(['normal', 'huge-live']), maxLiveLogBytes: 20_000, fs })
+  assert.deepEqual(r.candidates.map((c) => c.sessionId).sort(), ['huge-idle', 'normal'])
+  assert.equal(reads.some((p) => p.includes('huge-live')), false, 'the huge loaded log is never read or decoded')
 })
 
 // ---- cheap rescans ---------------------------------------------------------------------------------------------------

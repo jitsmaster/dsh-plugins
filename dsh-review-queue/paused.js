@@ -25,6 +25,8 @@ export const MAX_AGE_MS = 3 * 24 * 3600 * 1000
 /** Resume all keeps this many sessions working at a time. */
 export const RESUME_CONCURRENCY = 3
 export const MAX_LOG_BYTES = 64 * 1024 * 1024
+/** A log of a session this app has loaded is decoded in one go (about 100 ms per MB), so a loaded session is read only up to this size. */
+export const MAX_LIVE_LOG_BYTES = 8 * 1024 * 1024
 const DISMISS_RETENTION_MS = 7 * 24 * 3600 * 1000
 export const SESSION_LOG = 'session.v4.jsonl.zstd'
 /** The first bytes of every zstd frame. */
@@ -87,11 +89,15 @@ export function parseLogFrames(bytes, { unzip = zlib.zstdDecompressSync } = {}) 
 
 const LIMIT_MESSAGE = /session limit|usage limit reached|weekly limit|5-hour limit|opus limit/i
 /**
- * The sign-in / token failures of Claude Code (llm-claude-code adapter.ts classify() gives them code AUTH, but "Failed to authenticate: OAuth session expired
- * and could not be refreshed" and "OAuth token revoked" come as PROVIDER_ERROR, so the text decides). Only a message of Claude Code itself counts: another
- * provider's rejected key is not fixed by switching the Claude account. A 429 rate limit has none of these words.
+ * The sign-in / token failures of Claude Code, by Claude Code's own phrases only: "Failed to authenticate. API Error: 401", "Failed to authenticate: OAuth session expired
+ * and could not be refreshed", "OAuth token has expired / revoked", "Please run /login" (also behind "Not logged in" and "Invalid API key"), "Invalid API key", "API Error: 401".
+ * A bare /login path, "session expired", "not logged in", "authentication" or a "401 Unauthorized" can come from a tool, an MCP server or stderr text and is not enough.
+ * The adapter (llm-claude-code adapter.ts classify()) gives some of these code AUTH and others PROVIDER_ERROR, so the text decides, but only for these two codes
+ * (AUTH_CODES): a timeout, a 429 rate limit, an overload or an abort is something else. Only a message of Claude Code itself counts: another provider's rejected key is
+ * not fixed by switching the Claude account.
  */
-const AUTH_MESSAGE = /failed to authenticate|authentication[_ ]error|invalid authentication|oauth (?:session|token)|not logged in|\/login\b|invalid api key|api error:? 401|\b401\b.{0,40}unauthori[sz]ed|token (?:has )?(?:expired|been revoked)|session expired/i
+const AUTH_MESSAGE = /failed to authenticate|oauth (?:session|token) (?:has |is )?(?:expired|been revoked|revoked|invalid)|please run \/login|invalid api key|api error:? 401\b/i
+const AUTH_CODES = ['AUTH', 'PROVIDER_ERROR']
 
 /**
  * Is a turn/end reason a stop by the Claude subscription limit (not a transient 429 rate limit), or by a Claude sign-in / token error (cause 'auth')? The code is
@@ -103,7 +109,7 @@ function limitStop(reason) {
   if (reason?.kind !== 'error') return null
   const message = String(reason.error?.message ?? '')
   if (reason.error?.code !== 'QUOTA' && !LIMIT_MESSAGE.test(message)) {
-    return /^Claude Code\b/.test(message) && AUTH_MESSAGE.test(message) ? { cause: 'auth' } : null
+    return AUTH_CODES.includes(reason.error?.code) && /^Claude Code\b/.test(message) && AUTH_MESSAGE.test(message) ? { cause: 'auth' } : null
   }
   const epoch = /usage limit reached\s*\|\s*(\d{9,13})/i.exec(message)
   if (epoch) {
@@ -202,17 +208,18 @@ const tick = () => new Promise((resolve) => setImmediate(resolve))
 /**
  * Finds the cut-off top-level sessions under root (the sessions folder).
  * @param {{ root: string, now?: number, startedAt?: number, staleMs?: number, maxAgeMs?: number, liveIds?: Set<string>,
- *   skipIds?: Set<string>, maxLogBytes?: number, unzip?: Function | null, fs?: object }} opts
+ *   skipIds?: Set<string>, maxLogBytes?: number, maxLiveLogBytes?: number, unzip?: Function | null, fs?: object }} opts
  *   startedAt: when this app started; a log last written before it was written by a process that is gone.
  *   liveIds: sessions this app has seen or has loaded; skipIds: archived sessions.
  *   A live session is listed only for a limit / auth stop (its last turn ended on that error; a live open turn is work, not a cut) and only as that kind;
- *   runningIds() (the sessions working right now) are never listed, and a log written less than staleMs ago is skipped like any other.
+ *   runningIds() (the sessions working right now) are never listed, and a log written less than staleMs ago is skipped like any other. A live session's log
+ *   is read only up to maxLiveLogBytes (the whole log is decoded synchronously); a larger one is not checked for a stop.
  *   cache: a Map the caller keeps between scans; a log whose size and last-write time did not change is not read or decoded again.
  * @returns {Promise<{ ok: true, scanned: number, candidates: object[] } | { ok: false, error: string }>}
  */
 export async function scanSessionLogs({
   root, now = Date.now(), startedAt, staleMs = STALE_MS, maxAgeMs = MAX_AGE_MS, liveIds = new Set(),
-  skipIds = new Set(), runningIds, cache, maxLogBytes = MAX_LOG_BYTES, unzip = zlib.zstdDecompressSync, fs: over = {},
+  skipIds = new Set(), runningIds, cache, maxLogBytes = MAX_LOG_BYTES, maxLiveLogBytes = MAX_LIVE_LOG_BYTES, unzip = zlib.zstdDecompressSync, fs: over = {},
 }) {
   if (typeof unzip !== 'function') return { ok: false, error: 'no-zstd' }
   const io = { readFile, readdir, stat, ...over }
@@ -234,7 +241,7 @@ export async function scanSessionLogs({
       let info
       try { info = await io.stat(file) } catch { continue }
       const lastWrite = Math.round(info.mtimeMs)
-      if (now - lastWrite > maxAgeMs || info.size > maxLogBytes) { cache?.delete(file); continue }
+      if (now - lastWrite > maxAgeMs || info.size > (liveIds.has(id) ? Math.min(maxLogBytes, maxLiveLogBytes) : maxLogBytes)) { cache?.delete(file); continue }
       const restarted = startedAt !== undefined && lastWrite < startedAt
       if (!restarted && now - lastWrite < staleMs) continue
       let c = cache?.get(file)
