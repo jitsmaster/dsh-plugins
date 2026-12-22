@@ -159,10 +159,11 @@ export function createIdleJudge({ llm, timeoutMs = 30_000, maxTokens = 300, log 
 /**
  * @param {{ controllerOf: () => any, registryOf?: () => any, readLog: (id: string) => Promise<{ records: object[], torn?: boolean } | undefined>,
  *   judge: (c: object) => Promise<object>, unsure?: (c: object) => void, resumed?: (c: object) => void, now?: () => number, startedAt?: number,
- *   idleMs?: number, maxAgeMs?: number, maxPerPass?: number, io?: { read: () => string | undefined, write: (text: string) => void }, log?: (line: string) => void }} deps
+ *   idleMs?: number, maxAgeMs?: number, maxPerPass?: number, io?: { read: () => string | undefined, write: (text: string) => void }, heldIds?: () => Set<string>,
+ *   limitIds?: () => Set<string>, log?: (line: string) => void }} deps heldIds: sessions on hold; limitIds: sessions with an open limit / sign-in card (both are never looked at)
  */
 export function createIdleResumer({ controllerOf, registryOf = () => undefined, readLog, judge, unsure = () => {}, resumed = () => {}, now = Date.now, startedAt = 0,
-  idleMs = IDLE_MS, maxAgeMs = MAX_AGE_MS, maxPerPass = MAX_PER_PASS, io, heldIds = () => new Set(), log = () => {} }) {
+  idleMs = IDLE_MS, maxAgeMs = MAX_AGE_MS, maxPerPass = MAX_PER_PASS, io, heldIds = () => new Set(), limitIds = () => new Set(), log = () => {} }) {
   const busy = createBusyTracker({ now, startedAt }) // the idle clock starts at the last moment a session was busy
   let state = {} // sessionId -> { updatedAt, at, resumes: [ms] }
   try {
@@ -217,8 +218,11 @@ export function createIdleResumer({ controllerOf, registryOf = () => undefined, 
     const t = now()
     busy.observe(items)
     const held = heldIds() // a session on hold is parked on purpose: never resumed by the idle check
+    // A session with an open limit / sign-in card is stopped by a cause that may still hold: the account switch (account watch) or the card's Resume all frees it, not this check.
+    let limited
+    try { limited = limitIds() } catch { limited = undefined }
     const candidates = items
-      .filter((i) => i && typeof i.sessionId === 'string' && !held.has(i.sessionId) && isTopLevel(i) && i.running !== true && i.blank !== true && !archived.has(i.sessionId) && !busyParents.has(i.sessionId)
+      .filter((i) => i && typeof i.sessionId === 'string' && !held.has(i.sessionId) && !limited?.has(i.sessionId) && isTopLevel(i) && i.running !== true && i.blank !== true && !archived.has(i.sessionId) && !busyParents.has(i.sessionId)
         && Number.isFinite(i.updatedAt) && t - busy.sinceOf(i) >= idleMs && t - i.updatedAt <= maxAgeMs && !isHandled(i))
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, maxPerPass)

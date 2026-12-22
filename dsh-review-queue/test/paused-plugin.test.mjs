@@ -69,6 +69,27 @@ test('the scan sees which sessions are working right now even when no UI has loo
   assert.ok(listCalls >= 1)
 })
 
+test('the idle check leaves a session alone while its limit / sign-in card is open', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rq-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const judged = []
+  const hourAgo = Date.now() - 2 * 3600_000
+  const controller = { prompt: async () => {}, list: async () => ({ items: [{ sessionId: 'stopped-1', updatedAt: hourAgo, running: false }, { sessionId: 'plain-1', updatedAt: hourAgo, running: false }] }) }
+  const h = host({ services: { sessionController: controller } })
+  const readLog = async () => ({ records: [{ type: 'session', id: 'x', cwd: 'D:/w' }, { type: 'turn/start', time: hourAgo, data: { turn: 1 } }, { type: 'turn/end', time: hourAgo, data: { turn: 1, reason: { kind: 'completed' } } }], torn: false })
+  const plugin = createReviewQueuePlugin(h.ctx, {
+    hub: false, stateDir: dir, taskbarBadge: false, pausedStartMs: 3_600_000, idleResume: true, idleMinutes: 0.0005,
+    pausedScan: async () => ({ ok: true, candidates: [cand('stopped-1', { kinds: ['limit'], reason: 'Stopped by the Claude usage limit' })] }),
+    idleDeps: { readLog, judge: async (c) => { judged.push(c.sessionId); return { verdict: 'done' } } },
+  })
+  t.after(h.stop)
+  await plugin.queue.scanPaused()
+  await sleep(80)
+  const r = await plugin.idle.check()
+  assert.equal(r.ok, true)
+  assert.deepEqual(judged, ['plain-1'], 'the stopped session is not judged, so it can never be prompted by the idle check')
+})
+
 test('a second scan runs after the quiet time, on demand too, and nothing runs after the plugin stopped', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rq-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

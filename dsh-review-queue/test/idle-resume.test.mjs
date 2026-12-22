@@ -109,6 +109,21 @@ test('a session with a live background process is skipped without asking the mod
   assert.equal(s.judged.length, 0)
 })
 
+test('a session with an open limit / sign-in card is not read, judged or prompted (the cause may still hold); the others are', async () => {
+  const s = setup({ items: [item(1), item(2)], verdict: { verdict: 'resume', reason: 'it stopped' }, over: { limitIds: () => new Set([ID(1)]) } })
+  const r = await (await make(s)).check()
+  assert.equal(r.ok, true)
+  assert.deepEqual(s.judged.map((c) => c.sessionId), [ID(2)])
+  assert.deepEqual(s.prompts.map((p) => p.sessionId), [ID(2)])
+})
+
+test('a limitIds that throws does not stop the idle check', async () => {
+  const s = setup({ items: [item(1)], over: { limitIds: () => { throw new Error('boom') } } })
+  const r = await (await make(s)).check()
+  assert.equal(r.ok, true)
+  assert.equal(s.judged.length, 1)
+})
+
 test('at most maxPerPass sessions are read per check, the most recently idle first', async () => {
   const items = [1, 2, 3, 4, 5].map((n) => item(n, { updatedAt: NOW - (30 + n) * MIN }))
   const s = setup({ items, over: { maxPerPass: 2 } })

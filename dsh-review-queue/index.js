@@ -450,6 +450,7 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
   const idle = idleWanted
     ? createIdleResumer({
       controllerOf, registryOf, startedAt, idleMs, log, heldIds,
+      limitIds: () => new Set(store.list({ status: 'open' }).filter((i) => i.type === 'paused' && !isLimitSignin(i) && Array.isArray(i.payload?.kinds) && i.payload.kinds.includes('limit')).map((i) => i.sessionId)),
       readLog: config.idleDeps?.readLog ?? createLogReader({ root: sessionsRoot }),
       judge: config.idleDeps?.judge ?? createIdleJudge({ llm, log }),
       io: stateDir ? fileIo(join(stateDir, 'idle-resume.json')) : undefined,
