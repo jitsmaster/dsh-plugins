@@ -59,7 +59,7 @@ const ACCOUNTS_PAYLOAD_TYPE = 'claude-code-accounts'
  */
 export function addAccountToRecord(current, entry) {
   let accounts = []
-  if (current !== undefined) {
+  if (current != null) { // the credentials service passes undefined for a missing record; null is treated the same
     const payload = current?.kind === 'grant' ? current.payload : undefined
     if (typeof payload !== 'object' || payload === null || payload.type !== ACCOUNTS_PAYLOAD_TYPE || !Array.isArray(payload.accounts)) return undefined
     accounts = payload.accounts

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { copyFile, readdir as readdirAsync, rename as renameAsync } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { accountId, activeAccountSetter, createLimitSignIn, locateClaude, spawnProcess } from '../limit-signin.js'
+import { accountId, activeAccountSetter, addAccountToRecord, createLimitSignIn, locateClaude, spawnProcess } from '../limit-signin.js'
 
 // A fake `claude` (node script). Behaviour comes from env the spawn wrapper adds (the module's own child env stays minimal).
 const FAKE = `
@@ -391,6 +391,24 @@ test('limit-signin 8g Mode A: signing in again as a listed account replaces its 
     assert.deepEqual(empty.record.payload.accounts.map((a) => a.email), ['new@x.com'])
     assert.equal(empty.record.payload.type, 'claude-code-accounts')
   } finally { u.cleanup() }
+})
+
+test('limit-signin 8g2: a null record is a missing record (the credentials service contract says undefined, but another store may answer null): the list is created', async () => {
+  const entry = { id: accountId('new@x.com'), email: 'new@x.com', signedInAt: '2026-01-01T00:00:00.000Z' }
+  for (const missing of [undefined, null]) {
+    assert.deepEqual(addAccountToRecord(missing, entry), grant([entry]))
+  }
+  assert.equal(addAccountToRecord({ kind: 'api-key', key: 'x' }, entry), undefined, 'a record of another shape is still left alone')
+  assert.equal(addAccountToRecord(0, entry), undefined)
+  const creds = fakeCredentials(null)
+  const t = make({ modeA: true, credentials: creds, makeDefaultImpl: swapNeedsList(creds) })
+  try {
+    await t.sut.start({ email: NEW })
+    await awaitCode(t)
+    await t.sut.code('GOOD')
+    await t.sut.whenDone()
+    assert.deepEqual(creds.record.payload.accounts.map((a) => a.email), ['new@x.com'])
+  } finally { t.cleanup() }
 })
 
 test('limit-signin 8h: a stored record of another shape is left alone, a failing credentials service never fails the sign-in; the card says the default was not switched', async () => {
