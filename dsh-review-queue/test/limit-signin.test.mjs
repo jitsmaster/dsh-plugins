@@ -83,7 +83,7 @@ function make(opts = {}) {
     status: async () => (modeA
       ? { accounts: [{ email: OLD, id: OLD_FOLDER, signedIn: true, active: true }], defaultAccount: { email: OLD }, activeAccount: OLD }
       : { accounts: [], defaultAccount: { email: OLD } }),
-    makeDefault: async (email) => { calls.makeDefault.push(email); return opts.makeDefaultResult ?? { ok: true } },
+    makeDefault: async (email) => { calls.makeDefault.push(email); return opts.makeDefaultImpl ? opts.makeDefaultImpl(email) : (opts.makeDefaultResult ?? { ok: true }) },
   }
   const sut = createLimitSignIn({
     spawn, accounts, ...(opts.fs ? { fs: opts.fs } : {}),
@@ -98,6 +98,7 @@ function make(opts = {}) {
     ...(opts.budgetMs ? { budgetMs: opts.budgetMs } : {}),
     ...(opts.commitStepMs ? { commitStepMs: opts.commitStepMs } : {}),
     ...(opts.onSignedIn ? { onSignedIn: opts.onSignedIn } : {}),
+    ...(opts.credentials ? { credentials: opts.credentials } : {}),
     codeReplyMs: 3000,
   })
   const read = (p) => readFileSync(p, 'utf8')
@@ -326,6 +327,118 @@ test('limit-signin 8d: makeDefault refusing is reported on the card but the sign
     assert.equal(t.sut.state().state, 'signed-in')
     assert.match(t.pins.at(-1).note, /default/i)
   } finally { t.cleanup() }
+})
+
+// DSH's claudeAccounts.makeDefault only accepts an account that is in the stored list `llm-claude-code/claude-account` (its own sign-in writes it, this run only wrote the folder):
+// "The default ~/.claude login was not switched: <email> has not signed in". So the run lists the account first, as DSH's sign-in does (account.ts mergeAccount / accountsRecord).
+const KEY = 'llm-claude-code/claude-account'
+const grant = (accounts) => ({ kind: 'grant', payload: { type: 'claude-code-accounts', accounts } })
+function fakeCredentials(initial, { fail } = {}) {
+  const s = { record: initial, keys: [] }
+  return Object.assign(s, {
+    readRecord: async () => s.record,
+    modifyRecord: async (key, mutate) => {
+      s.keys.push(key)
+      if (fail) throw new Error('credentials disposed')
+      const next = await mutate(s.record)
+      if (next !== undefined) s.record = next
+      return s.record
+    },
+  })
+}
+const swapNeedsList = (creds) => async (email) => (creds.record?.payload?.accounts?.some((a) => a.email === email) ? { ok: true } : { ok: false, reason: `${email} has not signed in; sign in first` })
+
+test('limit-signin 8f Mode A: the account is added to the signed-in list before the default login is switched, so the switch is accepted and the card is clean', async () => {
+  const creds = fakeCredentials(grant([{ id: OLD_FOLDER, email: OLD, signedInAt: '2026-01-01T00:00:00.000Z' }]))
+  const seen = []
+  const t = make({ modeA: true, credentials: creds, makeDefaultImpl: swapNeedsList(creds), onSignedIn: (x) => seen.push(x) })
+  try {
+    await t.sut.start({ email: NEW })
+    await awaitCode(t)
+    await t.sut.code('GOOD')
+    await t.sut.whenDone()
+    assert.equal(t.sut.state().state, 'signed-in')
+    assert.doesNotMatch(t.pins.at(-1).note, /not switched|activeAccount/i, t.pins.at(-1).note)
+    assert.deepEqual(creds.keys, [KEY])
+    const accounts = creds.record.payload.accounts
+    assert.deepEqual(accounts.map((a) => a.email), [OLD, 'new@x.com'], 'the other account stays listed')
+    assert.equal(accounts[1].id, accountId('new@x.com'))
+    assert.ok(Number.isFinite(Date.parse(accounts[1].signedInAt)))
+    assert.deepEqual(t.calls.makeDefault, ['new@x.com'])
+    await until(() => seen.length === 1)
+    assert.equal(seen[0].clean, true)
+  } finally { t.cleanup() }
+})
+
+test('limit-signin 8g Mode A: signing in again as a listed account replaces its entry (no duplicate); an absent list is created', async () => {
+  const creds = fakeCredentials(grant([{ id: accountId('new@x.com'), email: 'new@x.com', signedInAt: '2020-01-01T00:00:00.000Z' }, { id: OLD_FOLDER, email: OLD, signedInAt: '2026-01-01T00:00:00.000Z' }]))
+  const t = make({ modeA: true, credentials: creds, makeDefaultImpl: swapNeedsList(creds) })
+  try {
+    await t.sut.start({ email: NEW })
+    await awaitCode(t)
+    await t.sut.code('GOOD')
+    await t.sut.whenDone()
+    assert.deepEqual(creds.record.payload.accounts.map((a) => a.email), ['new@x.com', OLD])
+    assert.notEqual(creds.record.payload.accounts[0].signedInAt, '2020-01-01T00:00:00.000Z')
+  } finally { t.cleanup() }
+  const empty = fakeCredentials(undefined)
+  const u = make({ modeA: true, credentials: empty, makeDefaultImpl: swapNeedsList(empty) })
+  try {
+    await u.sut.start({ email: NEW })
+    await awaitCode(u)
+    await u.sut.code('GOOD')
+    await u.sut.whenDone()
+    assert.deepEqual(empty.record.payload.accounts.map((a) => a.email), ['new@x.com'])
+    assert.equal(empty.record.payload.type, 'claude-code-accounts')
+  } finally { u.cleanup() }
+})
+
+test('limit-signin 8h: a stored record of another shape is left alone, a failing credentials service never fails the sign-in; the card says the default was not switched', async () => {
+  const other = { kind: 'api-key', key: 'sk-secret-do-not-touch' }
+  const creds = fakeCredentials(other)
+  const t = make({ modeA: true, credentials: creds, makeDefaultImpl: swapNeedsList(creds) })
+  try {
+    await t.sut.start({ email: NEW })
+    await awaitCode(t)
+    await t.sut.code('GOOD')
+    await t.sut.whenDone()
+    assert.equal(t.sut.state().state, 'signed-in')
+    assert.deepEqual(creds.record, other)
+    assert.match(t.pins.at(-1).note, /default ~\/\.claude login was not switched/i)
+    assert.doesNotMatch(everything(t), /sk-secret/)
+  } finally { t.cleanup() }
+  const broken = fakeCredentials(undefined, { fail: true })
+  const u = make({ modeA: true, credentials: broken, makeDefaultImpl: swapNeedsList(broken) })
+  try {
+    await u.sut.start({ email: NEW })
+    await awaitCode(u)
+    await u.sut.code('GOOD')
+    await u.sut.whenDone()
+    assert.equal(u.sut.state().state, 'signed-in')
+    assert.match(u.pins.at(-1).note, /not switched/i)
+    assert.ok(u.logs.some((l) => /signed-in list/i.test(l)), u.logs.join('\n'))
+  } finally { u.cleanup() }
+})
+
+test('limit-signin 8i: no credentials service is skipped silently; Mode D never touches the list', async () => {
+  const t = make({ modeA: true, credentials: undefined })
+  try {
+    await t.sut.start({ email: NEW })
+    await awaitCode(t)
+    await t.sut.code('GOOD')
+    await t.sut.whenDone()
+    assert.equal(t.sut.state().state, 'signed-in')
+  } finally { t.cleanup() }
+  const creds = fakeCredentials(undefined)
+  const d = make({ credentials: creds })
+  try {
+    await d.sut.start({ email: NEW })
+    await awaitCode(d)
+    await d.sut.code('GOOD')
+    await d.sut.whenDone()
+    assert.equal(d.sut.state().state, 'signed-in')
+    assert.deepEqual(creds.keys, [])
+  } finally { d.cleanup() }
 })
 
 test('limit-signin 8e: a setActiveAccount that resolves { ok: false } is reported on the card (the sign-in stands)', async () => {

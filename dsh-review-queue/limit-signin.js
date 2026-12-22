@@ -6,8 +6,8 @@
  * a secret (no code, no link, no token). Everything with a side effect is an injected seam so tests use a fake `claude` and temp dirs.
  *
  * Mode A (an activeAccount that is signed in, from `accounts.status()`): logout runs on that account's folder, the new email logs in to a NEW staging
- * folder that is moved to <accounts>/<accountId(email)> after verification (so a folder never holds another account than its name). Then
- * `setActiveAccount(email)` and `accounts.makeDefault(email)`. Mode D (otherwise): the default ~/.claude login, CLAUDE_CONFIG_DIR not set.
+ * folder that is moved to <accounts>/<accountId(email)> after verification (so a folder never holds another account than its name). Then the account is
+ * listed in DSH's signed-in record (makeDefault refuses an unlisted account), `setActiveAccount(email)` and `accounts.makeDefault(email)`. Mode D (otherwise): the default ~/.claude login, CLAUDE_CONFIG_DIR not set.
  */
 import { spawn as cpSpawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
@@ -47,6 +47,28 @@ export function accountId(email) {
   const slug = lower.replaceAll('@', '-at-').replaceAll(/[^a-z0-9._-]+/gu, '-').replaceAll(/-{2,}/gu, '-').replaceAll(/^[-.]+|[-.]+$/gu, '').slice(0, 64).replaceAll(/[-.]+$/gu, '')
   const hash = createHash('sha256').update(lower).digest('hex').slice(0, 8)
   return slug === lower && slug.length > 0 ? slug : `${slug.length > 0 ? `${slug}-` : ''}${hash}`
+}
+/** The credential record DSH keeps the signed-in accounts in (account.ts ACCOUNT_KEY; its payload holds ids, emails and times only, no token). */
+export const ACCOUNT_RECORD_KEY = 'llm-claude-code/claude-account'
+const ACCOUNTS_PAYLOAD_TYPE = 'claude-code-accounts'
+/**
+ * The record with one account listed (ports of account.ts parseAccounts + mergeAccount + accountsRecord: a re-sign-in replaces the entry of the same id, the others are kept).
+ * DSH's service.ts swap() (claudeAccounts.makeDefault) accepts only an account in this list. undefined when the stored record is not an accounts list (it is then left alone).
+ * @param {object | undefined} current the stored record, if any
+ * @param {{ id: string, email: string, signedInAt: string }} entry
+ */
+export function addAccountToRecord(current, entry) {
+  let accounts = []
+  if (current !== undefined) {
+    const payload = current?.kind === 'grant' ? current.payload : undefined
+    if (typeof payload !== 'object' || payload === null || payload.type !== ACCOUNTS_PAYLOAD_TYPE || !Array.isArray(payload.accounts)) return undefined
+    accounts = payload.accounts
+      .filter((a) => typeof a === 'object' && a !== null && typeof a.id === 'string' && ACCOUNT_FOLDER.test(a.id) && typeof a.email === 'string' && a.email.length > 0 && typeof a.signedInAt === 'string')
+      .map((a) => ({ id: a.id, email: a.email, signedInAt: a.signedInAt }))
+  }
+  const index = accounts.findIndex((a) => a.id === entry.id)
+  const merged = index < 0 ? [...accounts, entry] : accounts.map((a, i) => (i === index ? entry : a))
+  return { kind: 'grant', payload: { type: ACCOUNTS_PAYLOAD_TYPE, accounts: merged } }
 }
 const flatten = (text) => text.replaceAll('\u001b', ' ').replaceAll('\u0007', ' ').replaceAll('\u009c', ' ')
 export function extractAuthorizeUrl(output) {
@@ -118,6 +140,7 @@ export function activeAccountSetter(settings) {
 
 /**
  * @param {object} o seams (all optional): spawn, fs, now, claudeExecutable, accounts ({ status(), makeDefault(email) }), setActiveAccount(email),
+ *   credentials ({ modifyRecord(key, mutate) }: the host credentials service; Mode A lists the new account in DSH's signed-in list before makeDefault, which refuses an unlisted one),
  *   pinned ({ set({ state, note }) }), log, dshHome, defaultPaths ({ credentials, settings }), baseEnv, platform, launcherEnv, browserExists,
  *   budgetMs (default 10 minutes), codeReplyMs (silence allowed after the code, default 60 s),
  *   onSignedIn({ email, clean }) (clean: no warning on the card note; called once, not awaited, after a verified sign-in when the run is over; its errors are logged, never fail the run).
@@ -346,6 +369,17 @@ export function createLimitSignIn(o = {}) {
         r.staging = undefined
       }
       await markCommitted()
+      // DSH lists an account as signed in only through its own sign-in; makeDefault refuses one that is not listed ("has not signed in"), so list it first. Best effort: a failure
+      // is logged and makeDefault below says what it refused (the card warns), it never fails the sign-in.
+      const credentials = o.credentials
+      if (typeof credentials?.modifyRecord === 'function') {
+        let unknownShape = false
+        try {
+          const entry = { id: accountId(r.email), email: r.email, signedInAt: new Date(now()).toISOString() }
+          await bounded(credentials.modifyRecord(ACCOUNT_RECORD_KEY, async (current) => { const next = addAccountToRecord(current, entry); unknownShape = next === undefined; return next }))
+          if (unknownShape) log('limit-signin: the signed-in list has an unknown shape, left unchanged')
+        } catch (e) { log(`limit-signin: could not add the account to the signed-in list (${e?.code ?? 'error'})`) }
+      }
       if (o.setActiveAccount) {
         try {
           const res = await bounded(o.setActiveAccount(r.email))
