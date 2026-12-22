@@ -350,7 +350,10 @@ window.__ModuleLoader__.load({
 			const n = item.payload && Array.isArray(item.payload.changes) ? item.payload.changes.length : 0;
 			return n ? n + " memory change" + (n === 1 ? "" : "s") + " proposed" : "Memory changes proposed";
 		}
-		const cardTitle = (item) => (isLimitSigninItem(item) ? "Session limit reached" : item && item.type === "dream" ? dreamTitle(item) : plainAction(item && (item.title || (isFollowUp(item) ? followUpTitle(item) : item.sessionTitle))) || "Untitled");
+		/** What stopped the sessions of the pinned card (payload count / authCount): "limit", "auth" (every one a sign-in / token error) or "both". */
+		const limitCause = (item) => { const p = (item && item.payload) || {}; const auth = num(p.authCount); return auth > 0 && auth >= num(p.count) ? "auth" : auth > 0 ? "both" : "limit"; };
+		const LIMIT_TITLE = { limit: "Session limit reached", auth: "Sign-in expired", both: "Session limit or sign-in expired" };
+		const cardTitle = (item) => (isLimitSigninItem(item) ? LIMIT_TITLE[limitCause(item)] : item && item.type === "dream" ? dreamTitle(item) : plainAction(item && (item.title || (isFollowUp(item) ? followUpTitle(item) : item.sessionTitle))) || "Untitled");
 
 		/** Id of the item to open once `id` leaves the list: the highest-priority other item (lowest tier number; ties go to the earlier one in the list; no tier ranks last). `exclude` (ids, optional) are other cards the same action resolves too. Undefined when nothing else is open. */
 		function nextByPriority(items, id, exclude) {
@@ -625,8 +628,8 @@ window.__ModuleLoader__.load({
 
 		const TYPE = { question: "Question", permission: "Permission", completed: "Done", "pr-merged": "PR merged", archive: "Archive", todo: "Todo", paused: "Paused", onhold: "On hold", "pr-status": "PR status", dream: "Dreaming" };
 		const typeLabel = (t) => TYPE[t] || t;
-		/** The chip text of one item: the pinned session-limit card says "Session limit", every other item its type's label. */
-		const itemTypeLabel = (item) => (isLimitSigninItem(item) ? "Session limit" : typeLabel(item && item.type));
+		/** The chip text of one item: the pinned session-limit card says "Session limit" ("Sign-in expired" when every stop was a sign-in error, "Limit / sign-in" for a mix), every other item its type's label. */
+		const itemTypeLabel = (item) => (isLimitSigninItem(item) ? { limit: "Session limit", auth: "Sign-in expired", both: "Limit / sign-in" }[limitCause(item)] : typeLabel(item && item.type));
 		const recommended = (q, label) => /\(recommended\)/i.test(label);
 
 		// ---- Todo: start a new session from the list ----------------------------------------------------
@@ -757,7 +760,7 @@ function imageFilesOf(data) {
 				case "completed": return row("review", "Awaiting your review", "user", true);
 				case "pr-merged": case "archive": return row("archive-offer", "Archive offer", "user", true);
 				case "paused":
-						if (isLimitSigninItem(item)) return row("limit-signin", "Session limit reached", "user", true);
+						if (isLimitSigninItem(item)) return row("limit-signin", LIMIT_TITLE[limitCause(item)], "user", true);
 						return row("paused", "Paused by a restart", "session", false);
 				case "onhold": return row("held", "On hold", "ticket", false);
 				case "dream": return row("dream", "Dreaming", "user", false); // a memory proposal has its own tab and never counts as waiting on you

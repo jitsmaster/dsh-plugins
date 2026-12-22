@@ -229,3 +229,18 @@ test('tracker: the item payload carries limitCause for an auth stop, and the pin
   await tracker.scan()
   assert.equal(store.items.find((i) => !i.sessionId).payload.authCount, 0)
 })
+
+test('tracker: the pinned card is titled for what stopped the sessions (usage limit, sign-in error, both), and the title follows the counts', async () => {
+  const store = memStore()
+  let cands = [cand('s1', { limitCause: 'auth' }), cand('s3', { limitCause: 'auth' })]
+  const tracker = createPausedTracker({ store, scan: async () => ({ ok: true, candidates: cands }), dismissals: createDismissals() })
+  const title = () => store.items.find((i) => !i.sessionId).sessionTitle
+  await tracker.scan()
+  assert.equal(title(), 'Sign-in expired')
+  cands = [cand('s1', { limitCause: 'auth' }), cand('s2', { limitResetText: '1pm' })]
+  await tracker.scan()
+  assert.equal(title(), 'Session limit or sign-in expired')
+  cands = [cand('s2', { limitResetText: '1pm' })]
+  await tracker.scan()
+  assert.equal(title(), 'Session limit reached')
+})

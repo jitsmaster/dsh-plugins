@@ -4,7 +4,7 @@
  * the user hears is what is on screen. Also feeds the card summary fallback.
  */
 
-import { isLimitSignin } from './paused.js'
+import { isLimitSignin, limitCardTitle } from './paused.js'
 
 const UNSAFE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\u{E0000}-\u{E007F}\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F]/gu
 
@@ -262,7 +262,7 @@ export function titleFor(item) {
   if (item.type === 'archive') return cleanText(item.sessionTitle, { maxWords: 10 }) || 'Archive this session?'
   if (item.type === 'pr-merged') return 'PR ' + cleanText(String(item.payload?.prId ?? ''), { maxChars: 12 }) + ' merged'
   if (item.type === 'pr-status') return 'PR status'
-  if (item.type === 'paused' && isLimitSignin(item)) return 'Session limit reached'
+  if (item.type === 'paused' && isLimitSignin(item)) return limitCardTitle(Number(item.payload?.count) || 0, Number(item.payload?.authCount) || 0)
   if (item.type === 'paused') return cleanText(item.sessionTitle, { maxWords: 10 }) || 'Paused session'
   if (item.type === 'onhold') return cleanText(item.sessionTitle, { maxWords: 10 }) || 'Session on hold'
   if (item.type === 'todo') {

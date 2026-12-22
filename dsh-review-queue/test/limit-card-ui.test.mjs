@@ -63,6 +63,24 @@ test('limit card phone and voice: the same wording for sign-in errors', async ()
   assert.equal(spokenFor(counted(2, 0), undefined).headline, 'Claude session limit reached, 2 sessions stopped.')
 })
 
+test('limit card: the title, the chip, the queue row and the spoken title say sign-in expired for auth-only stops, as the body does', () => {
+  const { T, mod } = loadClient()
+  const cases = [
+    [counted(3, 3), 'Sign-in expired', 'Sign-in expired'],
+    [counted(1, 1), 'Sign-in expired', 'Sign-in expired'],
+    [counted(3, 1), 'Session limit or sign-in expired', 'Limit / sign-in'],
+    [counted(3, 0), 'Session limit reached', 'Session limit'],
+    [counted(3, undefined), 'Session limit reached', 'Session limit'],
+  ]
+  for (const [item, title, chip] of cases) {
+    assert.equal(T.cardTitle(item), title)
+    assert.equal(T.stageOf(item).label, title)
+    assert.equal(titleFor(item), title)
+    assert.equal(mod.shared.itemTypeLabel(item), chip)
+    assert.equal(T.itemTypeLabel(item), chip)
+  }
+})
+
 test('limit card UI: Resume all (N) on the idle card posts limit-resume at once, with no email and no sign-in', async () => {
   const m = mount(pin('idle'))
   await m.button(m.render(), 'Resume all (3)').props.onClick()

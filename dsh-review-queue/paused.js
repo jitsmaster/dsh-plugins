@@ -306,6 +306,8 @@ export function createDismissals({ io, now = Date.now, retentionMs = DISMISS_RET
 export const LIMIT_SIGNIN = 'limit-signin'
 export const LIMIT_STATES = ['idle', 'awaiting-email', 'opening', 'awaiting-code', 'verifying', 'signed-in', 'failed']
 export const isLimitSignin = (item) => item?.type === 'paused' && Array.isArray(item.payload?.kinds) && item.payload.kinds.includes(LIMIT_SIGNIN)
+/** The title of the pinned card by what stopped the sessions: the usage limit, a sign-in / token error (all of them), or a mix (client.js cardTitle words the same). */
+export const limitCardTitle = (count, authCount) => (authCount > 0 && authCount >= count ? 'Sign-in expired' : authCount > 0 ? 'Session limit or sign-in expired' : 'Session limit reached')
 
 // ---- the list ------------------------------------------------------------------------------------------------------
 
@@ -375,9 +377,10 @@ export function createPausedTracker({ store, scan, dismissals, heldIds = () => n
     if (pinned && limitCount === 0 && runLive) { /* keep the card (code box, Cancel) until the run ends; the next scan resolves it */ }
     else if (pinned && limitCount === 0) store.resolve(pinned.id, { kind: 'recovered', by: 'scan' })
     else if (pinned) {
-      if (pinned.payload?.count !== limitCount || (pinned.payload?.authCount ?? 0) !== authCount) store.update(pinned.id, { payload: { ...pinned.payload, count: limitCount, authCount } })
+      const title = limitCardTitle(limitCount, authCount)
+      if (pinned.payload?.count !== limitCount || (pinned.payload?.authCount ?? 0) !== authCount || pinned.sessionTitle !== title) store.update(pinned.id, { sessionTitle: title, payload: { ...pinned.payload, count: limitCount, authCount } })
     } else if (limitCount > 0 && !pinnedDismissed) {
-      store.add({ type: 'paused', sessionId: '', sessionTitle: 'Session limit reached', workspace: '', payload: { kinds: [LIMIT_SIGNIN], count: limitCount, authCount, state: 'idle', note: '' } })
+      store.add({ type: 'paused', sessionId: '', sessionTitle: limitCardTitle(limitCount, authCount), workspace: '', payload: { kinds: [LIMIT_SIGNIN], count: limitCount, authCount, state: 'idle', note: '' } })
     }
     if (added || resolved) log('paused sessions: ' + added + ' new, ' + resolved + ' no longer cut off')
     return { ok: true, added, updated, resolved, total: wanted.length }
