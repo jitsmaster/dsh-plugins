@@ -5,23 +5,33 @@
  *
  * The effective account is the one DSH's calls really use: the activeAccount when that account has a saved login folder, otherwise the default ~/.claude login
  * (its email is read by DSH from ~/.claude.json oauthAccount). A look every few seconds compares it with the account remembered on disk (a switch made while the app was closed
- * is seen at the next start). What frees a stop (lastWrite = when it stopped):
+ * is seen at the first look after the start). Within a run a new email counts only when two looks in a row show it (one odd status read, an account that briefly looks signed out,
+ * is no switch); the change is dated at the first of the two looks. What frees a stop (lastWrite = when it stopped):
  *   - a usage-limit stop: an account change observed after it (the old account is still limited; a token refresh or a re-login of the same account changes nothing),
  *   - an auth stop: an account change after it, or the effective login's credentials file written after it (a login renewed by anyone; the stop is exactly that login failing).
- * Each trigger (an observed change, a newer credentials time) is handled once: a fresh paused scan, then limitResume of the freed stops only. A stop that happens after the
- * trigger is never freed by it, so a session that fails again on the new account is not prompted again (no loop); a session prompted by us is also left alone for COOLDOWN_MS.
- * Nothing secret is read: only the emails the DSH service reports and file times; the state file holds the account email and times.
+ * The two triggers are tracked apart (the account change by its time, the credentials by their file time being a different one than the handled one, so a file time in the
+ * future or one that moved back cannot block the other trigger for good). A trigger stays open until it is handled: a fresh paused scan, then limitResume of the freed stops only.
+ * A failed rescan, a failed resume or prompts that failed leave it open, and a later look tries again (MAX_ATTEMPTS looks, then the pinned card's Resume all (N) is left to the user);
+ * a session is recorded as resumed only when it was prompted. A stop is prompted automatically at most once (not again while resumed[session] >= its lastWrite, and not for COOLDOWN_MS),
+ * and a stop that happens after the trigger is never freed by it, so a session that fails again on the new account is not prompted again (no loop).
+ * A look that does not settle within timeoutMs is cut off (logged); a late answer of it prompts nothing.
+ * Nothing secret is read: only the emails the DSH service reports and file times; the state file holds the account email and times, and no log line carries an email.
  */
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 /** A session this watch prompted is not prompted again by it for this long, whatever happens to the account. */
 export const COOLDOWN_MS = 10 * 60_000
+/** A trigger is tried this many looks (a failed rescan or resume is retried) before it is dropped. */
+export const MAX_ATTEMPTS = 3
+/** One look (status, rescan, prompts) must be over within this time, else it is cut off. */
+export const CHECK_TIMEOUT_MS = 2 * 60_000
 const RESUMED_KEEP_MS = 7 * 24 * 3600_000
 const SAFE_ID = /^[a-z0-9][a-z0-9._-]*$/u
 const CREDENTIALS_FILE = '.credentials.json'
 const normalize = (email) => String(email).trim().toLowerCase()
 const finite = (n) => (Number.isFinite(n) ? n : 0)
+const oneLine = (text) => String(text ?? 'unknown').replaceAll(/\s+/gu, ' ').slice(0, 120)
 
 /**
  * The account DSH's calls run as, from llm-claude-code's claudeAccounts.status().
@@ -54,13 +64,15 @@ export function credentialsMtimeReader({ accountsDir, defaultCredentials, stat: 
 
 /**
  * @param {object} o seams: statusOf() -> claudeAccounts status, credentialsMtime(account) -> ms | undefined, stopsOf() -> open limit-kind items
- *   [{ id, sessionId, lastWrite, cause: 'limit' | 'auth' }], rescan() -> { ok }, resume(itemIds) -> { ok, resumed, failed }, busy() (a card sign-in run is live),
- *   enabled(), io ({ read, write }: the state text), now, log, cooldownMs.
- * @returns {{ check: () => Promise<{ action: string }> }} action: off | overlap | busy | unknown | none | rescan-failed | resumed | error
+ *   [{ id, sessionId, lastWrite, cause: 'limit' | 'auth' }], rescan() -> { ok }, resume(itemIds) -> { ok, resumed, failed } (a prompted item is closed, so one that is
+ *   still in stopsOf() afterwards was not prompted), busy() (a card sign-in run is live), enabled(), io ({ read, write }: the state text), now, log, cooldownMs, timeoutMs.
+ * @returns {{ check: () => Promise<{ action: string }> }} action: off | overlap | busy | unknown | none | rescan-failed | resumed | timeout | error
  */
-export function createAccountWatch({ statusOf, credentialsMtime, stopsOf, rescan, resume, busy, enabled, io, now = Date.now, log = () => {}, cooldownMs = COOLDOWN_MS }) {
+export function createAccountWatch({ statusOf, credentialsMtime, stopsOf, rescan, resume, busy, enabled, io, now = Date.now, log = () => {}, cooldownMs = COOLDOWN_MS, timeoutMs = CHECK_TIMEOUT_MS }) {
   let running = false
   let mem
+  let pending // { email, at }: a new email seen on one look, not yet on a second
+  let attempts = { key: '', n: 0 }
 
   function load() {
     try {
@@ -68,7 +80,15 @@ export function createAccountWatch({ statusOf, credentialsMtime, stopsOf, rescan
       if (data?.v === 1 && typeof data.email === 'string' && data.email) {
         const resumed = {}
         if (data.resumed && typeof data.resumed === 'object') for (const [id, at] of Object.entries(data.resumed)) if (Number.isFinite(at)) resumed[id] = at
-        return { email: data.email, changedAt: finite(data.changedAt), handledAt: finite(data.handledAt), resumed }
+        const changedAt = finite(data.changedAt)
+        // An older file has one handledAt for both triggers: the account change counts as handled when it is not newer than it; the credentials are judged at the first look (legacyHandledAt).
+        const legacy = !Number.isFinite(data.handledChangeAt)
+        return {
+          email: data.email, changedAt, resumed,
+          handledChangeAt: legacy ? Math.min(changedAt, finite(data.handledAt)) : data.handledChangeAt,
+          credentialsHandled: Number.isFinite(data.credentialsHandled) ? data.credentialsHandled : undefined,
+          ...(legacy ? { legacyHandledAt: finite(data.handledAt) } : {}),
+        }
       }
     } catch { /* a baseline below */ }
     return undefined
@@ -76,47 +96,75 @@ export function createAccountWatch({ statusOf, credentialsMtime, stopsOf, rescan
   function save(state) {
     const resumed = Object.fromEntries(Object.entries(state.resumed).filter(([, at]) => now() - at < RESUMED_KEEP_MS))
     mem = { ...state, resumed }
-    try { io?.write(JSON.stringify({ v: 1, email: mem.email, changedAt: mem.changedAt, handledAt: mem.handledAt, resumed })) } catch (error) { log('account watch: state not saved: ' + String(error?.message ?? error)) }
+    const { email, changedAt, handledChangeAt, credentialsHandled } = mem
+    try { io?.write(JSON.stringify({ v: 1, email, changedAt, handledChangeAt, credentialsHandled: finite(credentialsHandled), resumed })) } catch (error) { log('account watch: state not saved: ' + String(error?.message ?? error)) }
   }
 
-  async function look() {
+  async function look(live) {
     let account
     try { account = effectiveAccount(await statusOf()) } catch { account = undefined }
+    if (live.dead) return { action: 'timeout' }
     if (!account) return { action: 'unknown' }
+    const first = mem === undefined // the first look of this run: an email that differs from the one on disk was changed while the app was closed
     let state = mem ?? load()
     if (!state) {
-      state = { email: account.email, changedAt: 0, handledAt: 0, resumed: {} } // nothing known about the past: the stops before now are not tied to a switch
+      state = { email: account.email, changedAt: 0, handledChangeAt: 0, credentialsHandled: 0, resumed: {} } // nothing known about the past: the stops before now are not tied to a switch
       save(state)
     } else if (state.email !== account.email) {
-      state = { ...state, email: account.email, changedAt: now() }
-      save(state)
-      log(`account watch: the Claude account in use changed (now ${account.email})`)
-    }
+      if (first || pending?.email === account.email) {
+        state = { ...state, email: account.email, changedAt: pending?.email === account.email ? pending.at : now() }
+        pending = undefined
+        save(state)
+        log('account watch: the Claude account in use changed')
+      } else pending = { email: account.email, at: now() }
+    } else pending = undefined
     mem = state
     let credentialsAt = 0
     try { credentialsAt = finite(Number(await credentialsMtime(account))) } catch { /* no time known: only an account change counts */ }
-    const authAt = Math.max(state.changedAt, credentialsAt)
-    if (authAt <= state.handledAt) return { action: 'none' }
+    if (live.dead) return { action: 'timeout' }
+    if (state.credentialsHandled === undefined) {
+      mem = state = { ...state, credentialsHandled: state.legacyHandledAt !== undefined && credentialsAt <= state.legacyHandledAt ? credentialsAt : 0 }
+    }
+    const changeOpen = state.changedAt !== state.handledChangeAt
+    const credentialsOpen = credentialsAt > 0 && credentialsAt !== state.credentialsHandled
+    if (!changeOpen && !credentialsOpen) return { action: 'none' }
 
     // A trigger nobody has handled: look at the sessions as they are now, not as the last scan saw them.
+    const key = `${state.changedAt}|${credentialsOpen ? credentialsAt : 0}`
+    if (attempts.key !== key) attempts = { key, n: 0 }
+    attempts.n++
+    const lastTry = attempts.n >= MAX_ATTEMPTS
+    const handled = (resumed = state.resumed) => save({ ...state, handledChangeAt: state.changedAt, ...(credentialsOpen ? { credentialsHandled: credentialsAt } : {}), resumed })
     let scan
     try { scan = await rescan() } catch (error) { scan = { ok: false, error: String(error?.message ?? error) } }
+    if (live.dead) return { action: 'timeout' }
     if (!enabled()) return { action: 'off' }
     if (!scan?.ok) {
-      log(`account watch: rescan failed (${String(scan?.error ?? 'unknown').replaceAll(/\s+/gu, ' ').slice(0, 120)}); use Resume all (N)`)
-      save({ ...state, handledAt: authAt })
+      log(`account watch: rescan failed (${oneLine(scan?.error)}); ${lastTry ? 'use Resume all (N)' : 'will try again'}`)
+      if (lastTry) handled()
       return { action: 'rescan-failed' }
     }
     if (busy()) return { action: 'busy' } // a card sign-in run started meanwhile: it changes the login and has its own resume; this trigger stays open
     const t = now()
-    const eligible = stopsOf().filter((s) => (s.cause === 'auth' ? authAt : state.changedAt) > s.lastWrite && !(t - (state.resumed[s.sessionId] ?? -Infinity) < cooldownMs))
+    const freedBy = (s) => (changeOpen && state.changedAt > s.lastWrite) || (s.cause === 'auth' && credentialsOpen && Math.min(credentialsAt, t) > s.lastWrite)
+    const prompted = (s) => state.resumed[s.sessionId] !== undefined && (state.resumed[s.sessionId] >= s.lastWrite || t - state.resumed[s.sessionId] < cooldownMs)
+    const eligible = stopsOf().filter((s) => freedBy(s) && !prompted(s))
+    if (!eligible.length) { handled(); return { action: 'none' } }
     const resumed = { ...state.resumed }
     for (const s of eligible) resumed[s.sessionId] = t
-    save({ ...state, handledAt: authAt, resumed }) // before the prompts: at most one automatic resume per stop, even when a prompt fails
-    if (!eligible.length) return { action: 'none' }
+    save({ ...state, resumed }) // before the prompts: at most one automatic resume per stop, even when the app dies in between
     let result
     try { result = await resume(eligible.map((s) => s.id)) } catch (error) { result = { ok: false, error: String(error?.message ?? error) } }
-    log(`account watch: ${eligible.length} stopped session(s) after the account change: ${result?.ok ? `${result.resumed} resumed, ${result.failed} failed` : `not resumed (${String(result?.error ?? 'unknown').replaceAll(/\s+/gu, ' ').slice(0, 120)})`}`)
+    if (live.dead) return { action: 'timeout' }
+    // A prompted stop is closed; one still open afterwards was not prompted: it is not recorded as resumed, and the trigger stays open for it.
+    let left = []
+    if (!(result?.ok && !result.failed)) {
+      try { const open = new Set(stopsOf().map((s) => s.id)); left = eligible.filter((s) => open.has(s.id)) } catch { /* unknown: they stay recorded, no second prompt */ }
+    }
+    for (const s of left) { if (state.resumed[s.sessionId] === undefined) delete resumed[s.sessionId]; else resumed[s.sessionId] = state.resumed[s.sessionId] }
+    if (!left.length || lastTry) handled(resumed)
+    else save({ ...state, resumed })
+    log(`account watch: ${eligible.length} stopped session(s) after the account change: ${result?.ok ? `${result.resumed} resumed, ${result.failed} failed` : `not resumed (${oneLine(result?.error)})`}${left.length ? (lastTry ? '; use Resume all (N)' : '; will try again') : ''}`)
     return { action: 'resumed', eligible: eligible.length, result }
   }
 
@@ -126,10 +174,17 @@ export function createAccountWatch({ statusOf, credentialsMtime, stopsOf, rescan
       if (running) return { action: 'overlap' }
       if (busy()) return { action: 'busy' }
       running = true
-      try { return await look() } catch (error) {
-        log('account watch: check failed: ' + String(error?.message ?? error).slice(0, 200))
+      const live = { dead: false }
+      let timer
+      const limit = new Promise((resolve) => {
+        timer = setTimeout(() => { live.dead = true; log(`account watch: check timed out (no answer within ${Math.ceil(timeoutMs / 1000)} s)`); resolve({ action: 'timeout' }) }, timeoutMs)
+        timer.unref?.()
+      })
+      const run = look(live).catch((error) => {
+        if (!live.dead) log('account watch: check failed: ' + String(error?.message ?? error).slice(0, 200))
         return { action: 'error' }
-      } finally { running = false }
+      })
+      try { return await Promise.race([run, limit]) } finally { clearTimeout(timer); running = false }
     },
   }
 }

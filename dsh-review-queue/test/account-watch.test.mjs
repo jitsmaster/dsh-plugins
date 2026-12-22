@@ -19,18 +19,23 @@ function make(over = {}) {
     scans: 0,
     logs: [],
     file: undefined,
+    statusFn: undefined, // replaces statusOf
+    rescanFn: undefined, // replaces rescan
+    resumeFn: undefined, // (ids) -> result, replaces the default that succeeds for every id
+    timeoutMs: undefined,
     ...over,
   }
   const io = { read: () => env.file, write: (text) => { env.file = text } }
   const build = () => createAccountWatch({
-    statusOf: async () => env.status,
+    statusOf: async () => (env.statusFn ? env.statusFn() : env.status),
     credentialsMtime: async () => env.credAt,
     stopsOf: () => env.stops,
-    rescan: async () => { env.scans++; return env.rescan },
-    resume: async (ids) => { env.resumeCalls.push([...ids]); return { ok: true, resumed: ids.length, failed: 0 } },
+    rescan: async () => { env.scans++; return env.rescanFn ? env.rescanFn() : env.rescan },
+    resume: async (ids) => { env.resumeCalls.push([...ids]); return env.resumeFn ? env.resumeFn(ids) : { ok: true, resumed: ids.length, failed: 0 } },
     busy: () => env.busy,
     enabled: () => env.enabled,
     io, now: () => env.clock, log: (l) => env.logs.push(l),
+    ...(env.timeoutMs === undefined ? {} : { timeoutMs: env.timeoutMs }),
   })
   env.watch = build()
   env.restart = () => { env.watch = build() }
@@ -63,6 +68,7 @@ test('a switch to another account resumes the stops that predate it, once; stops
   t.clock += 1000
   t.status = { accounts: [], defaultAccount: { email: B } } // switched by any route
   t.stops = [stop('old', t.clock - 500), stop('older-auth', t.clock - 900, 'auth'), stop('after', t.clock + 1)]
+  assert.equal((await t.watch.check()).action, 'none', 'the new email must be seen on a second look')
   const r = await t.watch.check()
   assert.equal(r.action, 'resumed')
   assert.equal(t.scans, 1, 'a fresh scan first')
@@ -81,6 +87,7 @@ test('a stop caused by the account that is in use now is not resumed (no loop): 
   t.clock += 1000
   t.status = { accounts: [], defaultAccount: { email: B } }
   t.stops = [stop('s1', t.clock - 500)]
+  await t.watch.check()
   await t.watch.check()
   assert.equal(t.resumeCalls.length, 1)
   // s1 resumes, hits the limit of B too: its log is written after the switch
@@ -162,6 +169,8 @@ test('while a card sign-in run is live nothing happens and nothing is marked han
   assert.equal(t.scans, 0)
   t.busy = false
   t.clock += 1000
+  await t.watch.check() // the second look of the new account
+  t.clock += 1000
   assert.equal((await t.watch.check()).action, 'resumed')
   assert.deepEqual(t.resumeCalls, [['item-s1']])
 })
@@ -196,21 +205,6 @@ test('disabled (autoResumeAfterSignIn false / plugin stopping): nothing is read 
   assert.equal(t.file, undefined)
 })
 
-test('a failed rescan resumes nothing and is not retried every tick', async () => {
-  const t = make()
-  await t.watch.check()
-  t.clock += 1000
-  t.status = { accounts: [], defaultAccount: { email: B } }
-  t.stops = [stop('s1', t.clock - 500)]
-  t.rescan = { ok: false, error: 'scan-failed' }
-  assert.equal((await t.watch.check()).action, 'rescan-failed')
-  assert.match(t.logs.join('\n'), /rescan failed/)
-  t.clock += 30_000
-  assert.equal((await t.watch.check()).action, 'none')
-  assert.equal(t.scans, 1)
-  assert.equal(t.resumeCalls.length, 0)
-})
-
 test('an account that cannot be read (no login at all, service throws) changes nothing', async () => {
   const t = make()
   await t.watch.check()
@@ -242,15 +236,20 @@ test('the same session is not resumed twice within the cooldown even when the ac
   t.status = { accounts: [], defaultAccount: { email: B } }
   t.stops = [stop('s1', t.clock - 500)]
   await t.watch.check()
+  await t.watch.check()
   assert.equal(t.resumeCalls.length, 1)
   t.clock += 60_000 // s1 stopped again right after, then the user flips back at once
   t.status = { accounts: [], defaultAccount: { email: A } }
   t.stops = [stop('s1', t.clock - 30_000)]
+  await t.watch.check()
+  t.clock += 1000
   assert.equal((await t.watch.check()).action, 'none')
   assert.equal(t.resumeCalls.length, 1)
   t.clock += 30 * 60_000 // long after: a new switch is a new chance
   t.status = { accounts: [], defaultAccount: { email: B } }
   t.stops = [stop('s1', t.clock - 5 * 60_000)]
+  await t.watch.check()
+  t.clock += 1000
   assert.equal((await t.watch.check()).action, 'resumed')
   assert.equal(t.resumeCalls.length, 2)
 })
@@ -265,5 +264,238 @@ test('state on disk holds the account email and times only, nothing else', async
   const t = make({ credAt: 5 })
   await t.watch.check()
   const saved = JSON.parse(t.file)
-  assert.deepEqual(Object.keys(saved).sort(), ['changedAt', 'email', 'handledAt', 'resumed', 'v'])
+  assert.deepEqual(Object.keys(saved).sort(), ['changedAt', 'credentialsHandled', 'email', 'handledChangeAt', 'resumed', 'v'])
+})
+
+// ---- review fixes: retries, separate triggers, one resume per stop, flicker, deadline, no email in logs --------------------------------------------------
+
+const withB = (t) => { t.status = { accounts: [], defaultAccount: { email: B } } }
+/** The account in use became B and has been seen on two looks; the first look and the stops are made at the current clock. */
+async function switchedToB(t, stops) {
+  await t.watch.check() // baseline A
+  t.clock += 1000
+  withB(t)
+  t.stops = stops(t.clock)
+  assert.equal((await t.watch.check()).action, 'none', 'one look of a new email is not yet a change')
+  t.clock += 30_000
+}
+
+test('a failed resume ({ ok: false }) keeps the trigger open: the next look prompts again, and nothing is recorded as resumed meanwhile', async () => {
+  const t = make({ resumeFn: () => ({ ok: false, error: 'sign-in-running' }) })
+  await switchedToB(t, (c) => [stop('s1', c - 500)])
+  assert.equal((await t.watch.check()).action, 'resumed')
+  assert.deepEqual(JSON.parse(t.file).resumed, {}, 'a session that was not prompted is not recorded as resumed')
+  t.resumeFn = undefined
+  t.clock += 30_000
+  assert.equal((await t.watch.check()).action, 'resumed')
+  assert.equal(t.resumeCalls.length, 2)
+  assert.deepEqual(t.resumeCalls[1], ['item-s1'])
+  t.clock += 30_000
+  assert.equal((await t.watch.check()).action, 'none')
+  assert.equal(t.resumeCalls.length, 2)
+})
+
+test('a resume that throws is retried on a later look', async () => {
+  let n = 0
+  const t = make({ resumeFn: () => { if (n++ === 0) throw new Error('boom'); return { ok: true, resumed: 1, failed: 0 } } })
+  await switchedToB(t, (c) => [stop('s1', c - 500)])
+  await t.watch.check()
+  assert.deepEqual(JSON.parse(t.file).resumed, {})
+  t.clock += 30_000
+  await t.watch.check()
+  assert.equal(t.resumeCalls.length, 2)
+  t.clock += 30_000
+  assert.equal((await t.watch.check()).action, 'none')
+})
+
+test('prompts that failed for some sessions are retried for those only; a session that was prompted is never prompted twice', async () => {
+  const t = make()
+  t.resumeFn = (ids) => { // s1 is prompted (its card closes), s2 fails and stays open
+    t.stops = t.stops.filter((s) => s.id !== 'item-s1')
+    return { ok: true, resumed: 1, failed: ids.length - 1 }
+  }
+  await switchedToB(t, (c) => [stop('s1', c - 500), stop('s2', c - 400)])
+  await t.watch.check()
+  assert.deepEqual(Object.keys(JSON.parse(t.file).resumed), ['s1'])
+  t.resumeFn = (ids) => { t.stops = []; return { ok: true, resumed: ids.length, failed: 0 } }
+  t.clock += 30_000
+  await t.watch.check()
+  assert.deepEqual(t.resumeCalls, [['item-s1', 'item-s2'], ['item-s2']])
+  t.clock += 30_000
+  assert.equal((await t.watch.check()).action, 'none')
+})
+
+test('a failed rescan is retried on later looks, up to a small cap, then left to Resume all', async () => {
+  const t = make({ rescan: { ok: false, error: 'scan-failed' } })
+  await switchedToB(t, (c) => [stop('s1', c - 500)])
+  const actions = []
+  for (let i = 0; i < 6; i++) { actions.push((await t.watch.check()).action); t.clock += 30_000 }
+  assert.deepEqual(actions.slice(0, 3), ['rescan-failed', 'rescan-failed', 'rescan-failed'])
+  assert.deepEqual(actions.slice(3), ['none', 'none', 'none'])
+  assert.equal(t.scans, 3)
+  assert.match(t.logs.join('\n'), /rescan failed/)
+  assert.equal(t.resumeCalls.length, 0)
+})
+
+test('a rescan that works after a failed one resumes (the trigger was kept open)', async () => {
+  let n = 0
+  const t = make({ rescanFn: () => (n++ === 0 ? { ok: false, error: 'x' } : { ok: true }) })
+  await switchedToB(t, (c) => [stop('s1', c - 500)])
+  assert.equal((await t.watch.check()).action, 'rescan-failed')
+  t.clock += 30_000
+  assert.equal((await t.watch.check()).action, 'resumed')
+  assert.deepEqual(t.resumeCalls, [['item-s1']])
+})
+
+test('a rescan that throws is a failed rescan, retried', async () => {
+  let n = 0
+  const t = make({ rescanFn: () => { if (n++ === 0) throw new Error('disk'); return { ok: true } } })
+  await switchedToB(t, (c) => [stop('s1', c - 500)])
+  assert.equal((await t.watch.check()).action, 'rescan-failed')
+  t.clock += 30_000
+  assert.equal((await t.watch.check()).action, 'resumed')
+})
+
+test('a credentials time in the future (clock skew, restored folder) fires once, not on every look', async () => {
+  const t = make({ credAt: 2_000_000_000, stops: [stop('auth', 500, 'auth')] })
+  assert.equal((await t.watch.check()).action, 'resumed') // the credentials time is new: one trigger
+  assert.deepEqual(t.resumeCalls, [['item-auth']])
+  t.clock += 30_000
+  t.stops = [stop('auth-later', t.clock - 100, 'auth')] // stopped after: the same file time is not a new trigger
+  assert.equal((await t.watch.check()).action, 'none')
+  t.restart()
+  t.clock += 30_000
+  assert.equal((await t.watch.check()).action, 'none')
+  assert.equal(t.resumeCalls.length, 1)
+})
+
+test('a switch after a future credentials time is still seen, also after a restart (the two triggers are tracked apart)', async () => {
+  const t = make({ credAt: 2_000_000_000 })
+  await t.watch.check()
+  t.restart()
+  t.clock += 3_600_000
+  withB(t)
+  t.stops = [stop('lim', t.clock - 5000)]
+  assert.equal((await t.watch.check()).action, 'resumed')
+  assert.deepEqual(t.resumeCalls, [['item-lim']])
+})
+
+test('an old state file (one handledAt for both triggers) with a future handledAt does not block a later switch', async () => {
+  const t = make({ file: JSON.stringify({ v: 1, email: A, changedAt: 0, handledAt: 4_000_000_000_000, resumed: { old: 5 } }) })
+  t.clock += 3_600_000
+  withB(t)
+  t.stops = [stop('lim', t.clock - 5000)]
+  assert.equal((await t.watch.check()).action, 'resumed')
+  assert.deepEqual(t.resumeCalls, [['item-lim']])
+  const saved = JSON.parse(t.file)
+  assert.equal(saved.email, B)
+  assert.ok(saved.resumed.lim)
+})
+
+test('an old state file whose handledAt already covers the changed account and the credentials stays handled (no resume at the first look)', async () => {
+  const t = make({ credAt: 700, stops: [stop('auth', 500, 'auth')], file: JSON.stringify({ v: 1, email: A, changedAt: 600, handledAt: 800, resumed: {} }) })
+  assert.equal((await t.watch.check()).action, 'none')
+  assert.equal(t.resumeCalls.length, 0)
+})
+
+test('credentials are compared for being different, not newer: an older file time (a restored login) is a trigger too', async () => {
+  const t = make({ credAt: 5000, stops: [stop('auth', 3000, 'auth')] })
+  t.clock = 10_000
+  assert.equal((await t.watch.check()).action, 'resumed')
+  t.stops = [stop('auth2', 1000, 'auth')]
+  t.credAt = 2000 // restored from a backup: older than before, newer than the stop
+  t.clock += 30_000
+  assert.equal((await t.watch.check()).action, 'resumed')
+  assert.deepEqual(t.resumeCalls, [['item-auth'], ['item-auth2']])
+})
+
+test('at most one automatic resume per stop: a stop already prompted (resumed time >= its last write) is skipped even after the cooldown', async () => {
+  const t = make({ file: JSON.stringify({ v: 1, email: A, changedAt: 0, handledChangeAt: 0, credentialsHandled: 0, resumed: { s1: 900_000 } }) })
+  t.clock = 1_000_000_000
+  withB(t)
+  t.stops = [stop('s1', 800_000), stop('s2', 800_000)] // s1 was prompted at 900000 for this very stop; long ago (past the cooldown)
+  assert.equal((await t.watch.check()).action, 'resumed')
+  assert.deepEqual(t.resumeCalls, [['item-s2']])
+})
+
+test('one odd status read does not fake an account change: the new email must show on two looks in a row', async () => {
+  const t = make({ stops: [stop('s1', 10)] })
+  await t.watch.check() // A
+  t.clock += 30_000
+  withB(t) // a flicker
+  assert.equal((await t.watch.check()).action, 'none')
+  t.clock += 30_000
+  t.status = { accounts: [], defaultAccount: { email: A } } // back
+  assert.equal((await t.watch.check()).action, 'none')
+  t.clock += 30_000
+  withB(t) // and again: still one look at a time
+  assert.equal((await t.watch.check()).action, 'none')
+  t.clock += 30_000
+  t.status = { accounts: [], defaultAccount: { email: A } }
+  assert.equal((await t.watch.check()).action, 'none')
+  assert.equal(t.resumeCalls.length, 0)
+  assert.equal(JSON.parse(t.file).email, A)
+})
+
+test('an unreadable look between two looks of the new email does not reset the count', async () => {
+  const t = make()
+  await t.watch.check()
+  t.clock += 1000
+  withB(t)
+  t.stops = [stop('s1', t.clock - 500)]
+  await t.watch.check()
+  t.status = { accounts: [], defaultAccount: {} }
+  assert.equal((await t.watch.check()).action, 'unknown')
+  withB(t)
+  t.clock += 30_000
+  assert.equal((await t.watch.check()).action, 'resumed')
+})
+
+test('a stop that stopped between the first and the second look of a new account counts as before the switch', async () => {
+  const t = make()
+  await t.watch.check()
+  t.clock += 1000
+  withB(t)
+  await t.watch.check() // first look at the new account: the switch happened at about now
+  const switchAt = t.clock
+  t.clock += 30_000
+  t.stops = [stop('before', switchAt - 10), stop('after', switchAt + 10_000)]
+  await t.watch.check()
+  assert.deepEqual(t.resumeCalls, [['item-before']])
+})
+
+test('a check that never settles is cut off with a log line, and the next check runs', async () => {
+  const t = make({ timeoutMs: 20, statusFn: () => new Promise(() => {}) })
+  const r = await t.watch.check()
+  assert.equal(r.action, 'timeout')
+  assert.match(t.logs.join('\n'), /timed out/)
+  t.statusFn = undefined
+  assert.equal((await t.watch.check()).action, 'none') // not stuck on running
+})
+
+test('a rescan that never settles is cut off too, and a late answer does not prompt anything', async () => {
+  let release
+  const t = make({ timeoutMs: 20, rescanFn: () => new Promise((resolve) => { release = () => resolve({ ok: true }) }) })
+  await t.watch.check()
+  t.clock += 1000
+  withB(t)
+  t.stops = [stop('s1', t.clock - 500)]
+  await t.watch.check() // first look
+  t.clock += 30_000
+  assert.equal((await t.watch.check()).action, 'timeout')
+  release()
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(t.resumeCalls.length, 0)
+})
+
+test('the logs never carry an account email', async () => {
+  const t = make({ rescan: { ok: false, error: 'x' } })
+  await switchedToB(t, (c) => [stop('s1', c - 500)])
+  await t.watch.check()
+  t.rescan = { ok: true }
+  t.clock += 30_000
+  await t.watch.check()
+  const text = t.logs.join('\n')
+  assert.ok(text.length > 0)
+  assert.doesNotMatch(text, /a@x\.com|b@x\.com|@/)
 })
