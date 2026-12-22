@@ -6,5 +6,6 @@
       # stateDir, ttsClient, voice, sparcCommandPath, sparcLean (true), sparcLeanScript (absolute path of a lean.cjs override), dev, pushSubject, questionAutoAnswer (true), questionAutoAnswerLeadSeconds (10), questionWindowSeconds (120), doneKeepPerSession (20), summaryContextMessages (5).
       # promptTunePath (~/.claude/skills/prompt-tune/commands/prompt-tune.md; rules of the "+ New todo" Tune prompt button, embedded copy when missing).
       # onHoldCheckMs (600000: how often the tickets of held sessions are read, 0 = never), onHoldStartMs (60000), onHoldCommands (true: typed /onhold and the ONHOLD marker line).
-      # autoResumeAfterSignIn (true: a verified session-limit sign-in resumes the limit-stopped sessions by itself; false keeps Resume all (N) manual).
+      # autoResumeAfterSignIn (true: a verified session-limit sign-in, or a Claude account switch / re-login made anywhere (account watch), resumes the sessions stopped by the limit or by a sign-in / token error by itself; false keeps Resume all (N) manual).
+      # accountWatchMs (30000: how often the effective Claude account is looked at, 0 = off), accountWatchStartMs (15000).
       config: { idleAsk: true, idleResume: false }
