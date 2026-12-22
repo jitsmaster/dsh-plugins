@@ -5,10 +5,11 @@
  * 'paused' that the desktop card can resume or dismiss. A session is cut off when
  *   - its last turn has no turn/end (open-turn), or the last turn/end is 'interrupted' with no later turn (interrupted),
  *   - a message queued for the next turn was never consumed (pending-inbox), or its last log frame is half written (torn).
- * Subagents (origin 'subagent') are never listed. A session that is live now is never listed: an open turn counts only
+ * Subagents (origin 'subagent') are never listed. A session that is live now is listed for one thing only: its last turn ended on the Claude
+ * usage limit or on a sign-in / token error (kind 'limit', closed turn, not working now); an open turn counts only
  * when the log was last written before this app started (a restart) or at least STALE_MS ago, and never for a session
  * this app has seen or has loaded. Reading is cheap: a log is read only when its last-write time is inside the window,
- * the session is not live and the quiet rule holds; the work yields to the event loop between logs.
+ * the session is not archived or working and the quiet rule holds, and an unchanged log is read once (cache); the work yields to the event loop between logs.
  */
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -85,16 +86,25 @@ export function parseLogFrames(bytes, { unzip = zlib.zstdDecompressSync } = {}) 
 // ---- classifying a log ---------------------------------------------------------------------------------------------
 
 const LIMIT_MESSAGE = /session limit|usage limit reached|weekly limit|5-hour limit|opus limit/i
+/**
+ * The sign-in / token failures of Claude Code (llm-claude-code adapter.ts classify() gives them code AUTH, but "Failed to authenticate: OAuth session expired
+ * and could not be refreshed" and "OAuth token revoked" come as PROVIDER_ERROR, so the text decides). Only a message of Claude Code itself counts: another
+ * provider's rejected key is not fixed by switching the Claude account. A 429 rate limit has none of these words.
+ */
+const AUTH_MESSAGE = /failed to authenticate|authentication[_ ]error|invalid authentication|oauth (?:session|token)|not logged in|\/login\b|invalid api key|api error:? 401|\b401\b.{0,40}unauthori[sz]ed|token (?:has )?(?:expired|been revoked)|session expired/i
 
 /**
- * Is a turn/end reason a stop by the Claude subscription limit (not a transient 429 rate limit)? The code is PROVIDER_ERROR for the
- * session limit ("... You've hit your session limit · resets 1pm (America/Los_Angeles)"), QUOTA for the older wording; the message decides.
- * @returns {{ resetText?: string } | null}
+ * Is a turn/end reason a stop by the Claude subscription limit (not a transient 429 rate limit), or by a Claude sign-in / token error (cause 'auth')? The code is
+ * PROVIDER_ERROR for the session limit ("... You've hit your session limit · resets 1pm (America/Los_Angeles)"), QUOTA for the older wording; the message decides.
+ * Both kinds are one kind for the cards ('limit'): either is cured by switching the Claude account, and an auth stop also by signing in again.
+ * @returns {{ resetText?: string, cause?: 'auth' } | null}
  */
 function limitStop(reason) {
   if (reason?.kind !== 'error') return null
   const message = String(reason.error?.message ?? '')
-  if (reason.error?.code !== 'QUOTA' && !LIMIT_MESSAGE.test(message)) return null
+  if (reason.error?.code !== 'QUOTA' && !LIMIT_MESSAGE.test(message)) {
+    return /^Claude Code\b/.test(message) && AUTH_MESSAGE.test(message) ? { cause: 'auth' } : null
+  }
   const epoch = /usage limit reached\s*\|\s*(\d{9,13})/i.exec(message)
   if (epoch) {
     const ms = Number(epoch[1]) * (epoch[1].length > 11 ? 1 : 1000)
@@ -163,16 +173,18 @@ export function classifyLog(records, { torn = false } = {}) {
   if (inbox.length > 0) kinds.push('pending-inbox')
   if (torn) kinds.push('torn')
   return {
-    head, kinds, limitResetText: limit?.resetText, turn: lastTurn, endKind: lastEnd?.kind, pending: inbox.length, title,
+    head, kinds, limitResetText: limit?.resetText, limitCause: limit?.cause, turn: lastTurn, endKind: lastEnd?.kind, pending: inbox.length, title,
     danglingCalls: [...calls.values()], lastUser: clip(lastUser), lastAssistant: clip(lastAssistant),
     lastTime: records.at(-1)?.time,
   }
 }
 
 /** Why a session is listed, in words for the card. */
-export function reasonText({ kinds, pending, limitResetText }) {
+export function reasonText({ kinds, pending, limitResetText, limitCause }) {
   const parts = []
-  if (kinds.includes('limit')) parts.push('Stopped by the Claude usage limit' + (limitResetText ? ' (resets ' + limitResetText + ')' : ''))
+  if (kinds.includes('limit')) {
+    parts.push(limitCause === 'auth' ? 'Stopped by a Claude sign-in or token error' : 'Stopped by the Claude usage limit' + (limitResetText ? ' (resets ' + limitResetText + ')' : ''))
+  }
   if (kinds.includes('open-turn')) parts.push('Cut off in the middle of a turn')
   if (kinds.includes('interrupted')) parts.push('The last turn was interrupted by a crash or restart')
   if (kinds.includes('disposed')) parts.push('The turn was ended by a DSH restart')
@@ -193,16 +205,22 @@ const tick = () => new Promise((resolve) => setImmediate(resolve))
  *   skipIds?: Set<string>, maxLogBytes?: number, unzip?: Function | null, fs?: object }} opts
  *   startedAt: when this app started; a log last written before it was written by a process that is gone.
  *   liveIds: sessions this app has seen or has loaded; skipIds: archived sessions.
+ *   A live session is listed only for a limit / auth stop (its last turn ended on that error; a live open turn is work, not a cut) and only as that kind;
+ *   runningIds() (the sessions working right now) are never listed, and a log written less than staleMs ago is skipped like any other.
+ *   cache: a Map the caller keeps between scans; a log whose size and last-write time did not change is not read or decoded again.
  * @returns {Promise<{ ok: true, scanned: number, candidates: object[] } | { ok: false, error: string }>}
  */
 export async function scanSessionLogs({
   root, now = Date.now(), startedAt, staleMs = STALE_MS, maxAgeMs = MAX_AGE_MS, liveIds = new Set(),
-  skipIds = new Set(), maxLogBytes = MAX_LOG_BYTES, unzip = zlib.zstdDecompressSync, fs: over = {},
+  skipIds = new Set(), runningIds, cache, maxLogBytes = MAX_LOG_BYTES, unzip = zlib.zstdDecompressSync, fs: over = {},
 }) {
   if (typeof unzip !== 'function') return { ok: false, error: 'no-zstd' }
   const io = { readFile, readdir, stat, ...over }
   let projects
   try { projects = await io.readdir(root, { withFileTypes: true }) } catch { return { ok: false, error: 'no-sessions-dir' } }
+  let running = new Set()
+  try { running = new Set(runningIds?.() ?? []) } catch { /* the log alone decides */ }
+  const kept = cache ? new Set() : undefined
   const candidates = []
   let scanned = 0
   for (const project of projects) {
@@ -210,26 +228,38 @@ export async function scanSessionLogs({
     let ids
     try { ids = await io.readdir(join(root, project.name)) } catch { continue }
     for (const id of ids) {
-      if (liveIds.has(id) || skipIds.has(id)) continue
       const file = join(root, project.name, id, SESSION_LOG)
+      kept?.add(file)
+      if (skipIds.has(id) || (liveIds.has(id) && running.has(id))) continue
       let info
       try { info = await io.stat(file) } catch { continue }
       const lastWrite = Math.round(info.mtimeMs)
-      if (now - lastWrite > maxAgeMs || info.size > maxLogBytes) continue
+      if (now - lastWrite > maxAgeMs || info.size > maxLogBytes) { cache?.delete(file); continue }
       const restarted = startedAt !== undefined && lastWrite < startedAt
       if (!restarted && now - lastWrite < staleMs) continue
-      let parsed
-      try { parsed = parseLog(await io.readFile(file), { unzip }) } catch { continue }
-      scanned++
-      await tick()
-      const c = classifyLog(parsed.records, { torn: parsed.torn })
-      if (!c.head || c.head.origin === 'subagent' || !c.kinds.length) continue
+      let c = cache?.get(file)
+      if (c?.lastWrite !== lastWrite || c.size !== info.size) {
+        let parsed
+        try { parsed = parseLog(await io.readFile(file), { unzip }) } catch { continue }
+        scanned++
+        await tick()
+        c = { lastWrite, size: info.size, ...classifyLog(parsed.records, { torn: parsed.torn }) }
+        cache?.set(file, c)
+      }
+      if (!c.head || c.head.origin === 'subagent') continue
+      // A live session is shown for the stop alone: a queued message or a half-written tail is normal while it runs.
+      const live = liveIds.has(id)
+      const kinds = live ? c.kinds.filter((k) => k === 'limit') : c.kinds
+      if (!kinds.length) continue
+      const shown = { ...c, kinds, pending: live ? 0 : c.pending }
       candidates.push({
-        sessionId: id, cwd: c.head.cwd ?? '', title: c.title ?? '', lastWrite, kinds: c.kinds, limitResetText: c.limitResetText, reason: reasonText(c),
-        turn: c.turn, danglingCalls: c.danglingCalls, pending: c.pending, lastUser: c.lastUser, lastAssistant: c.lastAssistant,
+        sessionId: id, cwd: c.head.cwd ?? '', title: c.title ?? '', lastWrite, kinds, limitResetText: c.limitResetText, reason: reasonText(shown),
+        ...(c.limitCause ? { limitCause: c.limitCause } : {}),
+        turn: c.turn, danglingCalls: c.danglingCalls, pending: shown.pending, lastUser: c.lastUser, lastAssistant: c.lastAssistant,
       })
     }
   }
+  if (cache) for (const file of cache.keys()) if (!kept.has(file)) cache.delete(file)
   candidates.sort((a, b) => a.lastWrite - b.lastWrite || a.sessionId.localeCompare(b.sessionId))
   return { ok: true, scanned, candidates }
 }
@@ -276,6 +306,7 @@ const payloadOf = (c) => ({
   lastWrite: c.lastWrite, kinds: c.kinds, reason: c.reason, turn: c.turn, danglingCalls: c.danglingCalls,
   pending: c.pending, lastUser: c.lastUser, lastAssistant: c.lastAssistant,
   ...(c.limitResetText ? { limitResetText: c.limitResetText } : {}),
+  ...(c.limitCause ? { limitCause: c.limitCause } : {}),
 })
 
 /**
@@ -330,14 +361,16 @@ export function createPausedTracker({ store, scan, dismissals, heldIds = () => n
     // A card of the idle check (kinds ['idle']) is about a session that is NOT cut off: the scan never closes it (the user, a resume or the session itself does).
     for (const gone of open.values()) if (!gone.payload?.kinds?.includes('idle') && store.resolve(gone.id, { kind: 'recovered', by: 'scan' })) resolved++
     // The pinned sign-in card: one per app while at least one limit card is open; count follows, state and note belong to the sign-in run.
-    const limitCount = wanted.filter((c) => c.kinds.includes('limit')).length
+    const limited = wanted.filter((c) => c.kinds.includes('limit'))
+    const limitCount = limited.length
+    const authCount = limited.filter((c) => c.limitCause === 'auth').length // the card words itself for sign-in errors vs the usage limit
     if (limitCount === 0) pinnedDismissed = false
     if (pinned && limitCount === 0 && runLive) { /* keep the card (code box, Cancel) until the run ends; the next scan resolves it */ }
     else if (pinned && limitCount === 0) store.resolve(pinned.id, { kind: 'recovered', by: 'scan' })
     else if (pinned) {
-      if (pinned.payload?.count !== limitCount) store.update(pinned.id, { payload: { ...pinned.payload, count: limitCount } })
+      if (pinned.payload?.count !== limitCount || (pinned.payload?.authCount ?? 0) !== authCount) store.update(pinned.id, { payload: { ...pinned.payload, count: limitCount, authCount } })
     } else if (limitCount > 0 && !pinnedDismissed) {
-      store.add({ type: 'paused', sessionId: '', sessionTitle: 'Session limit reached', workspace: '', payload: { kinds: [LIMIT_SIGNIN], count: limitCount, state: 'idle', note: '' } })
+      store.add({ type: 'paused', sessionId: '', sessionTitle: 'Session limit reached', workspace: '', payload: { kinds: [LIMIT_SIGNIN], count: limitCount, authCount, state: 'idle', note: '' } })
     }
     if (added || resolved) log('paused sessions: ' + added + ' new, ' + resolved + ' no longer cut off')
     return { ok: true, added, updated, resolved, total: wanted.length }

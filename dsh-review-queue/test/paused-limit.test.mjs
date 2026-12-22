@@ -57,7 +57,7 @@ test('reasonText: limit says Stopped by the Claude usage limit, with the reset t
   assert.equal(reasonText({ kinds: ['limit', 'torn'], pending: 0, limitResetText: '7pm' }), 'Stopped by the Claude usage limit (resets 7pm); The log ends in a half-written entry')
 })
 
-test('scan: a limit-stopped session is listed with kinds and limitResetText; not when fresh, live, or a subagent', async (t) => {
+test('scan: a limit-stopped session is listed with kinds and limitResetText; not when fresh, running, or a subagent (a live one is listed: it is still loaded after the stop)', async (t) => {
   const root = tmpRoot(t)
   const now = 10_000_000_000
   writeLog(root, 'old', [ended(limitEnd())], { mtimeMs: now - STALE_MS - 5000 })
@@ -65,7 +65,7 @@ test('scan: a limit-stopped session is listed with kinds and limitResetText; not
   writeLog(root, 'live', [ended(limitEnd())], { mtimeMs: now - STALE_MS - 5000 })
   writeLog(root, 'sub', [[log.head({ origin: 'subagent' }), log.turnStart(1), log.turnEnd(1, limitEnd())]], { mtimeMs: now - STALE_MS - 5000 })
   const r = await scanSessionLogs({ root, now, startedAt: now - 3_600_000, liveIds: new Set(['live']) })
-  assert.deepEqual(r.candidates.map((c) => c.sessionId), ['old'])
+  assert.deepEqual(r.candidates.map((c) => c.sessionId).sort(), ['live', 'old'])
   assert.deepEqual(r.candidates[0].kinds, ['limit'])
   assert.equal(r.candidates[0].limitResetText, '1pm (America/Los_Angeles)')
   assert.match(r.candidates[0].reason, /usage limit/)

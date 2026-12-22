@@ -161,13 +161,14 @@ test('sessions last written more than 3 days ago are ignored without reading the
   assert.equal(reads.length, 1, 'the old log was not even read')
 })
 
-test('a session that is live (in liveIds) or archived (skipIds) is never listed, and its log is not read', async (t) => {
+test('a cut-off session that is live (in liveIds) or archived (skipIds) is never listed; an archived one is not even read (a live one is read for a limit / auth stop only)', async (t) => {
   const root = tmpRoot(t)
   for (const id of ['live', 'archived', 'free']) writeLog(root, id, cutOff(), { mtimeMs: NOW - 10 * 60_000 })
   const reads = []
   const r = await scan(root, { liveIds: new Set(['live']), skipIds: new Set(['archived']), fs: { readFile: async (f) => { reads.push(f); return (await import('node:fs/promises')).readFile(f) } } })
   assert.deepEqual(ids(r), ['free'])
-  assert.equal(reads.length, 1)
+  assert.equal(reads.length, 2)
+  assert.ok(!reads.some((f) => f.includes('archived')))
 })
 
 test('an open turn written less than 2 minutes ago is live work, not a cut: not listed', async (t) => {

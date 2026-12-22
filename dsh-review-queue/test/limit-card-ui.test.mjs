@@ -41,6 +41,28 @@ test('limit card UI: idle and awaiting-email ask for an email with Sign in, a on
   }
 })
 
+const counted = (count, authCount) => pin('idle', '', { payload: { kinds: ['limit-signin'], count, authCount, state: 'idle', note: '' } })
+
+test('limit card UI: stops by a sign-in / token error are worded as that, not as a usage limit (all auth, a mix, none)', () => {
+  const text = (item) => textOf(mount(item).render())
+  assert.match(text(counted(3, 3)), /Claude sign-in expired\. 3 sessions stopped\. Sign in with a different account\?/)
+  assert.match(text(counted(1, 1)), /Claude sign-in expired\. 1 session stopped\./)
+  assert.match(text(counted(3, 1)), /Claude session limit reached or sign-in expired\. 3 sessions stopped\./)
+  assert.match(text(counted(3, 0)), /Claude session limit reached\. 3 sessions stopped\./)
+  assert.match(text(counted(3, undefined)), /Claude session limit reached\. 3 sessions stopped\./)
+})
+
+test('limit card phone and voice: the same wording for sign-in errors', async () => {
+  const { pausedView } = await model()
+  const { mod } = loadClient()
+  const facts = (item) => JSON.parse(JSON.stringify(pausedView(mod.shared, item, 5000).facts))
+  assert.deepEqual(facts(counted(3, 3)), ['Claude sign-in expired, 3 sessions stopped. Sign in at the PC.'])
+  assert.deepEqual(facts(counted(3, 2)), ['Claude session limit reached or sign-in expired, 3 sessions stopped. Sign in at the PC.'])
+  assert.equal(spokenFor(counted(2, 2), undefined).full, 'Claude sign-in expired, 2 sessions stopped.')
+  assert.equal(spokenFor(counted(2, 1), undefined).headline, 'Claude session limit reached or sign-in expired, 2 sessions stopped.')
+  assert.equal(spokenFor(counted(2, 0), undefined).headline, 'Claude session limit reached, 2 sessions stopped.')
+})
+
 test('limit card UI: Resume all (N) on the idle card posts limit-resume at once, with no email and no sign-in', async () => {
   const m = mount(pin('idle'))
   await m.button(m.render(), 'Resume all (3)').props.onClick()

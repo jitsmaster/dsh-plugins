@@ -137,7 +137,9 @@ export function pausedNote(n) {
 export function pausedView(core, item, now) {
   if (item?.payload?.kinds?.includes?.('limit-signin')) { // the pinned session-limit card: status only, signing in and resuming are done at the PC
     const n = Number(item.payload.count) || 0
-    return { facts: [`Claude session limit reached, ${n} session${n === 1 ? '' : 's'} stopped. Sign in at the PC.`], note: '' }
+    const auth = Number(item.payload.authCount) || 0 // stops by a sign-in / token error rather than the usage limit
+    const what = auth > 0 && auth >= n ? 'Claude sign-in expired' : auth > 0 ? 'Claude session limit reached or sign-in expired' : 'Claude session limit reached'
+    return { facts: [`${what}, ${n} session${n === 1 ? '' : 's'} stopped. Sign in at the PC.`], note: '' }
   }
   return { facts: core.pausedFacts(item, now), note: 'To resume this session, use the Coding Boss Review Queue on the PC. If it needs no action, dismiss it here.' }
 }

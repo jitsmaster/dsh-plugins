@@ -218,7 +218,9 @@ function bodyParts(item) {
   }
   if (item.type === 'paused' && isLimitSignin(item)) {
     const n = Number(item.payload?.count) || 0
-    const line = `Claude session limit reached, ${n} session${n === 1 ? '' : 's'} stopped.`
+    const auth = Number(item.payload?.authCount) || 0 // stops by a sign-in / token error rather than the usage limit
+    const what = auth > 0 && auth >= n ? 'Claude sign-in expired' : auth > 0 ? 'Claude session limit reached or sign-in expired' : 'Claude session limit reached'
+    const line = `${what}, ${n} session${n === 1 ? '' : 's'} stopped.`
     return { headline: line, full: line }
   }
   if (item.type === 'paused') {

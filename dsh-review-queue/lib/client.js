@@ -2281,6 +2281,9 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const state = p.state || "idle";
 			const n = typeof p.count === "number" ? p.count : 0;
 			const stopped = n + " session" + (n === 1 ? "" : "s");
+			// Some of the stopped sessions ended on a sign-in / token error, not the usage limit (payload.authCount): the card says what really happened.
+			const auth = typeof p.authCount === "number" ? p.authCount : 0;
+			const what = auth > 0 && auth >= n ? "Claude sign-in expired." : auth > 0 ? "Claude session limit reached or sign-in expired." : "Claude session limit reached.";
 			const [email, setEmail] = useState("");
 			const [code, setCode] = useState("");
 			const [again, setAgain] = useState(false);
@@ -2302,7 +2305,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 				await act("/v1/limit-signin-code", { code: c }, item.id);
 			};
 			const emailForm = h(React.Fragment, null,
-				h("div", { className: "rq-text" }, "Claude session limit reached. " + stopped + " stopped. Sign in with a different account?"),
+				h("div", { className: "rq-text" }, what + " " + stopped + " stopped. Sign in with a different account?"),
 				note,
 				h("div", { className: "rq-row" },
 					h("input", { className: "rq-input", type: "email", value: email, placeholder: "Email of the account to sign in with", "aria-label": "Email of the account to sign in with", disabled: busy, onChange: (e) => setEmail(e.target.value), onKeyDown: (e) => { if (e.key === "Enter") signIn(); } }),

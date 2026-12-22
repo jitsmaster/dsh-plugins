@@ -21,7 +21,8 @@
  *
  * `taskbarBadge` (default on, Windows only; env DSH_RQ_TASKBAR=0 turns it off): the number of waiting items as a badge on the app's taskbar button (taskbar.js).
  *
- * `autoResumeAfterSignIn` (default true): a verified session-limit sign-in resumes the sessions the limit stopped by itself; `false` keeps the pinned card's Resume all (N) manual.
+ * `autoResumeAfterSignIn` (default true): a verified session-limit sign-in, or any other switch of the Claude account / renewed login seen by the account watch (account-watch.js; `accountWatchMs` default 30000, 0 = off, off in node --test runs unless set;
+ * `accountWatchStartMs` default 15000), resumes the sessions stopped by the limit or by a sign-in / token error by itself; `false` keeps the pinned card's Resume all (N) manual and turns the watch off.
  *
  * Config (all optional): `sparcCommandPath` (the modes:sparc command file a "Use SPARC" todo inlines, default ~/.claude/commands/modes/sparc.md), `sparcLean` (false keeps the full text instead of the DSH-lean one), `sparcLeanScript` (absolute path of a shared lean .cjs, see lean-lookup.js), `stateDir` (where queue.json lives), `ttsClient` (path of dsh-hooks-tts's tts-client.ps1, default the
  * sibling plugin folder), `voice` ('male' default, or 'female') for the play button, `dev` (true, or env DSH_REVIEW_QUEUE_DEV=1, enables the
@@ -64,7 +65,8 @@ import { createPushStore, loadOrCreateVapid, jsonFileIo } from './hub/push.js'
 import { createPushRoutes } from './hub/push-routes.js'
 import { createFileLog } from './filelog.js'
 import { activeAccountSetter, createLimitSignIn } from './limit-signin.js'
-import { STALE_MS, createDismissals, createPausedTracker, scanSessionLogs } from './paused.js'
+import { STALE_MS, createDismissals, createPausedTracker, isLimitSignin, scanSessionLogs } from './paused.js'
+import { createAccountWatch, credentialsMtimeReader } from './account-watch.js'
 import { readThread } from './thread.js'
 import { sourcesForItem } from './triage-sources.js'
 import { snippetsFromThread } from './follow-up.js'
@@ -228,7 +230,11 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
   const archivedIds = () => new Set((safe(() => registryOf()?.archivedSessionIds) ?? []).map(String))
   const liveSessionIds = () => new Set([...capture.seenSessionIds(), ...(safe(() => agentsOf()?.list?.()) ?? []).map((a) => a?.id).filter((id) => typeof id === 'string')])
   const sessionsRoot = join(dshHome, 'sessions')
-  const pausedScan = () => (config.pausedScan ?? scanSessionLogs)({ root: sessionsRoot, startedAt, liveIds: liveSessionIds(), skipIds: archivedIds() })
+  // A live session that ended its last turn on the limit or a sign-in error is listed too (it stays loaded after the stop); one that is working now never is. The cache keeps an unchanged log from being decoded again.
+  const scanCache = new Map()
+  const pausedScan = () => (config.pausedScan ?? scanSessionLogs)({
+    root: sessionsRoot, startedAt, liveIds: liveSessionIds(), skipIds: archivedIds(), runningIds: () => safe(() => sessionCounter.runningIds?.()), cache: scanCache,
+  })
   let onHold // the on-hold queue (onhold.js), created below; the paused scan and the idle check ask it which sessions are parked on purpose
   const heldIds = () => onHold?.heldSessionIds() ?? new Set()
   const paused = pausedWanted
@@ -242,9 +248,13 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
   // server-side settings service (ctx.get('settings').mutate; else the card tells the user to set it). config.limitSignInDeps replaces parts (tests).
   const claudeAccountsOf = () => { try { return ctx.get?.('claudeAccounts') ?? undefined } catch { return undefined } }
   const settingsOf = () => { try { return ctx.get?.('settings') ?? undefined } catch { return undefined } }
-  let stopped = false // set by the stop effect: the sign-in hook must not prompt sessions after that
+  // The credentials service holds the list of signed-in Claude accounts (llm-claude-code/claude-account) that makeDefault checks: the run lists its account there before the swap.
+  const credentialsOf = () => { try { return ctx.get?.('credentials') ?? undefined } catch { return undefined } }
+  let stopped = false // set by the stop effect: the sign-in hook and the account watch must not prompt sessions after that
+  const resumedNote = (r) => `Resumed ${r.resumed} ${r.resumed === 1 ? 'session' : 'sessions'}${r.failed ? ` (${r.failed} failed, use Resume all)` : ''}.`
   const limitSignIn = createLimitSignIn({
     get accounts() { return claudeAccountsOf() },
+    get credentials() { return credentialsOf() },
     get setActiveAccount() { return activeAccountSetter(settingsOf()) },
     pinned: { set: (p) => paused?.setPinned(p) ?? false },
     dshHome, log, claudeExecutable: config.claudeExecutable,
@@ -261,7 +271,7 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
         if (!scan?.ok) { log(`limit-signin: auto-resume skipped after sign-in as ${email}: rescan failed (${String(scan?.error ?? 'unknown').replaceAll(/\s+/gu, ' ').slice(0, 120)}); use Resume all (N)`); return }
         const r = await queue.limitResume()
         log(`limit-signin: auto-resume after sign-in as ${email}: ${r?.ok ? `${r.resumed} resumed, ${r.failed} failed` : `not resumed (${r?.error ?? 'unknown'})`}`)
-        if (r?.ok && !paused?.setPinned({ note: `Resumed ${r.resumed} ${r.resumed === 1 ? 'session' : 'sessions'}${r.failed ? ` (${r.failed} failed, use Resume all)` : ''}.` })) log("limit-signin: auto-resume result note not shown: the pinned card is already closed")
+        if (r?.ok && !paused?.setPinned({ note: resumedNote(r) })) log("limit-signin: auto-resume result note not shown: the pinned card is already closed")
       },
     }),
     ...(config.limitSignInDeps ?? {}),
@@ -394,6 +404,37 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
     if (again > 0) later((config.pausedStartMs ?? 5000) + again)
   }
 
+  // Account watch (account-watch.js): the auto-resume also fires when the Claude account is switched or logged in again OUTSIDE the limit card (DSH Settings, activeAccount, `claude auth login`).
+  // Every accountWatchMs (default 30 s, 0 = off, and off in node --test runs unless set; first look after accountWatchStartMs, default 15 s) the effective account is compared with the one remembered on disk;
+  // a new trigger rescans the sessions and prompts the freed limit / auth stops (the same limitResume path). Off with autoResumeAfterSignIn: false. config.accountWatchDeps ({ credentialsMtime, now }) is a test seam.
+  const watchTimers = []
+  const watchEvery = Number.isFinite(config.accountWatchMs) ? config.accountWatchMs : (process.env.NODE_TEST_CONTEXT === undefined ? 30_000 : 0)
+  if (paused && watchEvery > 0 && ![false, 'false', 0, '0'].includes(config.autoResumeAfterSignIn)) {
+    const seam = config.accountWatchDeps ?? {}
+    const watchFile = () => join(stateDir, 'account-watch-' + (portNow() ? instanceKeyOf({ dshHome, port: portNow() }) : 'noport') + '.json') // one per app: each app resumes its own sessions
+    const watch = createAccountWatch({
+      statusOf: () => claudeAccountsOf()?.status?.(),
+      credentialsMtime: seam.credentialsMtime ?? credentialsMtimeReader({ accountsDir: join(dshHome, 'claude-code', 'accounts'), defaultCredentials: join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), '.credentials.json') }),
+      stopsOf: () => store.list({ status: 'open' })
+        .filter((i) => i.type === 'paused' && !isLimitSignin(i) && Array.isArray(i.payload?.kinds) && i.payload.kinds.includes('limit') && Number.isFinite(i.payload.lastWrite))
+        .map((i) => ({ id: i.id, sessionId: i.sessionId, lastWrite: i.payload.lastWrite, cause: i.payload.limitCause === 'auth' ? 'auth' : 'limit' })),
+      rescan: () => queue.scanPaused({ fresh: true }),
+      resume: async (ids) => {
+        const r = await queue.limitResume({ ids })
+        if (r?.ok) paused.setPinned({ note: resumedNote(r) })
+        return r
+      },
+      busy: () => limitSignIn.state().running === true,
+      enabled: () => !stopped,
+      io: stateDir ? { read: () => fileIo(watchFile()).read(), write: (text) => fileIo(watchFile()).write(text) } : undefined,
+      log,
+      ...(seam.now ? { now: seam.now } : {}),
+    })
+    const first = setTimeout(() => { void watch.check() }, config.accountWatchStartMs ?? 15_000); first.unref?.()
+    const every = setInterval(() => { void watch.check() }, watchEvery); every.unref?.()
+    watchTimers.push(first, every)
+  }
+
   // Idle sessions: the periodic check (idle-resume.js). A resumed session closes its paused card; one the model is unsure about becomes a paused card (kinds ['idle']) that the user resumes or dismisses.
   const idleWanted = config.idleResume === true || (config.idleResume !== false && process.env.DSH_RQ_IDLE_RESUME !== '0' && process.env.NODE_TEST_CONTEXT === undefined)
   const idleMs = Number.isFinite(config.idleMinutes) && config.idleMinutes > 0 ? config.idleMinutes * 60_000 : IDLE_MS
@@ -487,7 +528,7 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
   const sessionsTimer = setInterval(() => { void queue.refreshSessions() }, config.sessionsRefreshMs ?? 5000)
   sessionsTimer.unref?.()
   let wiring
-  ctx.effect?.(() => async () => { stopped = true; clearInterval(autoClearTimer); clearInterval(pruneTimer); clearInterval(sessionsTimer); triage?.stop(); questionMerge?.stop(); aiReporter?.stop(); queue.stopTipSurvey?.(); pausedTimers.forEach(clearTimeout); try { let cancelTimer; await Promise.race([(async () => { await limitSignIn.cancel(); await limitSignIn.whenDone() })(), new Promise((resolve) => { cancelTimer = setTimeout(() => { log('limit-signin: cancel at shutdown timed out'); resolve() }, config.limitCancelTimeoutMs ?? 10_000); cancelTimer.unref?.() })]).finally(() => clearTimeout(cancelTimer)) } catch (error) { log('limit-signin: cancel at shutdown failed: ' + String(error?.message ?? error)) } idleTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); askTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); holdTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); prStatusTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); capture.dispose(); reader.stop(); await taskbar?.dispose(); await wiring?.dispose() }, 'review-queue: stop')
+  ctx.effect?.(() => async () => { stopped = true; clearInterval(autoClearTimer); clearInterval(pruneTimer); clearInterval(sessionsTimer); triage?.stop(); questionMerge?.stop(); aiReporter?.stop(); queue.stopTipSurvey?.(); pausedTimers.forEach(clearTimeout); watchTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); try { let cancelTimer; await Promise.race([(async () => { await limitSignIn.cancel(); await limitSignIn.whenDone() })(), new Promise((resolve) => { cancelTimer = setTimeout(() => { log('limit-signin: cancel at shutdown timed out'); resolve() }, config.limitCancelTimeoutMs ?? 10_000); cancelTimer.unref?.() })]).finally(() => clearTimeout(cancelTimer)) } catch (error) { log('limit-signin: cancel at shutdown failed: ' + String(error?.message ?? error)) } idleTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); askTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); holdTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); prStatusTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); capture.dispose(); reader.stop(); await taskbar?.dispose(); await wiring?.dispose() }, 'review-queue: stop')
 
   // Dev route: drive the real handlers with a fake agent so the whole path (item, card answer, expiry) can be tried
   // without a model. Off unless asked for.

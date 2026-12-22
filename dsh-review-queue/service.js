@@ -52,6 +52,7 @@ export function createReviewQueue({ store, capture, controllerOf, modelsOf = () 
   const NO_LIMIT_SIGNIN = { ok: false, error: 'no-limit-signin' }
   const resuming = new Set() // paused items whose resume prompt is on its way
   let limitResumeRun // the limit Resume all in flight (a second call shares it)
+  let limitResumeScoped = false // that run was limited to some item ids
   // posting: sessions whose phone follow-up or mark-wrong correction is on its way (a second post would send the prompt twice)
   const postKeys = new Map() // idempotency key of an accepted post -> { at, result }: a repeat (the phone's retry after a lost answer) is answered, not prompted again
   let runningCall // the last runningSessions list: { done, doneAt, promise }
@@ -579,11 +580,15 @@ export function createReviewQueue({ store, capture, controllerOf, modelsOf = () 
     /**
      * Resume all of the pinned limit card: only the open paused items stopped by the usage limit (kind 'limit'; not restart items, not the pinned item),
      * RESUME_CONCURRENCY at a time, each through resumePaused (RESUME_PROMPT). -> { ok: true, resumed, failed }
+     * opts.ids (local calls only, never from a route): only these item ids (the account watch frees some stops, not all of them).
      */
-    limitResume() {
+    limitResume(opts) {
       if (limitSignIn?.state?.().running) return Promise.resolve({ ok: false, error: 'sign-in-running' }) // the login is being changed: sessions would fail again
-      if (limitResumeRun) return limitResumeRun // a second click shares the run in flight
-      const ids = store.list({ status: 'open' }).filter((i) => i.type === 'paused' && !isLimitSignin(i) && Array.isArray(i.payload?.kinds) && i.payload.kinds.includes('limit')).map((i) => i.id)
+      const only = Array.isArray(opts?.ids) ? new Set(opts.ids) : undefined
+      // A second click shares the run in flight; a run limited to some ids is not the answer to a call for all, or for other ids: that one waits and then looks again.
+      if (limitResumeRun) return !only && !limitResumeScoped ? limitResumeRun : limitResumeRun.then(() => service.limitResume(opts))
+      limitResumeScoped = only !== undefined
+      const ids = store.list({ status: 'open' }).filter((i) => i.type === 'paused' && !isLimitSignin(i) && Array.isArray(i.payload?.kinds) && i.payload.kinds.includes('limit') && (!only || only.has(i.id))).map((i) => i.id)
       let resumed = 0; let failed = 0; let next = 0
       const worker = async () => {
         while (next < ids.length) {

@@ -69,6 +69,32 @@ test('limitResume runs at most RESUME_CONCURRENCY at a time and counts failures'
   assert.equal(peak, RESUME_CONCURRENCY)
 })
 
+test('limitResume({ ids }) resumes only the named open limit items (the account watch frees some stops, not all)', async () => {
+  const { queue, prompts, paused } = make()
+  const a = paused('s1', ['limit']); paused('s2', ['limit']); const c = paused('s3', ['disposed'])
+  assert.deepEqual(await queue.limitResume({ ids: [a.id, c.id, 'nope'] }), { ok: true, resumed: 1, failed: 0 }) // a restart item or an unknown id is never prompted here
+  assert.deepEqual(prompts.map((p) => p.sessionId), ['s1'])
+  assert.deepEqual(await queue.limitResume({ ids: [] }), { ok: true, resumed: 0, failed: 0 })
+  assert.deepEqual(await queue.limitResume(), { ok: true, resumed: 1, failed: 0 }) // no ids: every open limit item, as before
+  assert.deepEqual(prompts.map((p) => p.sessionId), ['s1', 's2'])
+})
+
+test('limitResume({ ids }) while another run is in flight waits for it and then resumes what is still open', async () => {
+  let release
+  const gate = new Promise((r) => { release = r })
+  const prompts = []
+  const { queue, paused } = make({ prompt: async (req) => { prompts.push(req.sessionId); if (req.sessionId === 's1') await gate } })
+  const a = paused('s1', ['limit']); const b = paused('s2', ['limit'])
+  const all = queue.limitResume({ ids: [a.id] })
+  const some = queue.limitResume({ ids: [b.id] })
+  await sleep(20)
+  assert.deepEqual(prompts, ['s1'], 'the second call has not prompted yet')
+  release()
+  assert.deepEqual(await all, { ok: true, resumed: 1, failed: 0 })
+  assert.deepEqual(await some, { ok: true, resumed: 1, failed: 0 })
+  assert.deepEqual(prompts, ['s1', 's2'])
+})
+
 test('limitResume with nothing to resume answers resumed 0', async () => {
   const { queue, pinned } = make(); pinned()
   assert.deepEqual(await queue.limitResume(), { ok: true, resumed: 0, failed: 0 })
