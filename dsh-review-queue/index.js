@@ -232,9 +232,14 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
   const sessionsRoot = join(dshHome, 'sessions')
   // A live session that ended its last turn on the limit or a sign-in error is listed too (it stays loaded after the stop); one that is working now never is. The cache keeps an unchanged log from being decoded again.
   const scanCache = new Map()
-  const pausedScan = () => (config.pausedScan ?? scanSessionLogs)({
-    root: sessionsRoot, startedAt, liveIds: liveSessionIds(), skipIds: archivedIds(), runningIds: () => safe(() => sessionCounter.runningIds?.()), cache: scanCache,
-  })
+  // "Working now" comes from the session counter, which only refreshes within a minute of a UI look (sessions.js): the scan asks for a look and waits for the answer, so a session
+  // that was running when the UI closed and stopped on the limit later is not taken for a running one (nor a running one for a stopped one). The refresh is bounded by its own timeout.
+  const pausedScan = async () => {
+    try { sessionCounter.touch?.(); await sessionCounter.refresh?.() } catch { /* the last known set (or none) is used */ }
+    return (config.pausedScan ?? scanSessionLogs)({
+      root: sessionsRoot, startedAt, liveIds: liveSessionIds(), skipIds: archivedIds(), runningIds: () => safe(() => sessionCounter.runningIds?.()), cache: scanCache,
+    })
+  }
   let onHold // the on-hold queue (onhold.js), created below; the paused scan and the idle check ask it which sessions are parked on purpose
   const heldIds = () => onHold?.heldSessionIds() ?? new Set()
   const paused = pausedWanted

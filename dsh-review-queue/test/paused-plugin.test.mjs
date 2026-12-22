@@ -55,6 +55,20 @@ test('a configured scan runs at startup, hands over the start time, the live ses
   assert.match(calls[0].root.replace(/\\/g, '/'), /\/sessions$/)
 })
 
+test('the scan sees which sessions are working right now even when no UI has looked for a long time (the set is refreshed before the scan uses it)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rq-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const seen = []
+  let listCalls = 0
+  const controller = { prompt: async () => {}, list: async () => { listCalls++; return { items: [{ sessionId: 'busy-1', running: true }, { sessionId: 'idle-1', running: false }] } } }
+  const h = host({ services: { sessionController: controller } })
+  const plugin = createReviewQueuePlugin(h.ctx, { hub: false, stateDir: dir, taskbarBadge: false, pausedStartMs: 3_600_000, pausedScan: async (opts) => { seen.push([...(opts.runningIds() ?? [])]); return { ok: true, candidates: [] } } })
+  t.after(h.stop)
+  assert.equal((await plugin.queue.scanPaused()).ok, true)
+  assert.deepEqual(seen[0], ['busy-1'], 'a session whose turn runs is known as running by the first scan, with nobody having looked at the numbers')
+  assert.ok(listCalls >= 1)
+})
+
 test('a second scan runs after the quiet time, on demand too, and nothing runs after the plugin stopped', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rq-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
