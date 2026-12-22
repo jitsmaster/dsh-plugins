@@ -406,7 +406,7 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
 
   // Account watch (account-watch.js): the auto-resume also fires when the Claude account is switched or logged in again OUTSIDE the limit card (DSH Settings, activeAccount, `claude auth login`).
   // Every accountWatchMs (default 30 s, 0 = off, and off in node --test runs unless set; first look after accountWatchStartMs, default 15 s) the effective account is compared with the one remembered on disk;
-  // a new trigger rescans the sessions and prompts the freed limit / auth stops (the same limitResume path). Off with autoResumeAfterSignIn: false. config.accountWatchDeps ({ credentialsMtime, now }) is a test seam.
+  // a new trigger rescans the sessions and prompts the freed limit / auth stops (the same limitResume path). Off with autoResumeAfterSignIn: false. config.accountWatchDeps ({ credentialsMtime, stopsOf, now }) is a test seam.
   const watchTimers = []
   const watchEvery = Number.isFinite(config.accountWatchMs) ? config.accountWatchMs : (process.env.NODE_TEST_CONTEXT === undefined ? 30_000 : 0)
   if (paused && watchEvery > 0 && ![false, 'false', 0, '0'].includes(config.autoResumeAfterSignIn)) {
@@ -417,13 +417,14 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
     const watch = createAccountWatch({
       statusOf: () => claudeAccountsOf()?.status?.(),
       credentialsMtime: seam.credentialsMtime ?? credentialsMtimeReader({ accountsDir: join(dshHome, 'claude-code', 'accounts'), defaultCredentials: join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), '.credentials.json') }),
-      stopsOf: () => store.list({ status: 'open' })
+      stopsOf: seam.stopsOf ?? (() => store.list({ status: 'open' })
         .filter((i) => i.type === 'paused' && !isLimitSignin(i) && Array.isArray(i.payload?.kinds) && i.payload.kinds.includes('limit') && Number.isFinite(i.payload.lastWrite))
-        .map((i) => ({ id: i.id, sessionId: i.sessionId, lastWrite: i.payload.lastWrite, cause: i.payload.limitCause === 'auth' ? 'auth' : 'limit' })),
+        .map((i) => ({ id: i.id, sessionId: i.sessionId, lastWrite: i.payload.lastWrite, cause: i.payload.limitCause === 'auth' ? 'auth' : 'limit' }))),
       rescan: () => queue.scanPaused({ fresh: true }),
       resume: async (ids) => {
         const r = await queue.limitResume({ ids })
-        if (r?.ok) paused.setPinned({ note: resumedNote(r) })
+        // Only a run that prompted or failed something has a result to show: an empty one would overwrite the note of a card sign-in.
+        if (r?.ok && (r.resumed > 0 || r.failed > 0)) paused.setPinned({ note: resumedNote(r) })
         return r
       },
       busy: () => limitSignIn.state().running === true,

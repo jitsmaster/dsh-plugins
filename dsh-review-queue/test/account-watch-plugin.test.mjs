@@ -87,6 +87,32 @@ test('switching the account outside the card prompts the stopped sessions (limit
   } finally { await t.cleanup() }
 })
 
+const pinnedOf = (t) => t.plugin.store.list({ status: 'open' }).find((i) => i.payload?.kinds?.includes('limit-signin'))
+
+test('the pinned card gets the "Resumed N sessions" note only when the watch resumed or failed something; a run that prompted nothing leaves a card sign-in note alone', async () => {
+  const t = setup({ accountWatchDeps: { credentialsMtime: async () => 100, stopsOf: () => [{ id: 'gone', sessionId: 'gone', lastWrite: 1, cause: 'limit' }] } }) // the item closed meanwhile: limitResume finds nothing
+  try {
+    await until(() => t.stateFile())
+    await until(() => pinnedOf(t))
+    const note = 'Signed in as someone. Pick up where you left off.'
+    t.plugin.store.update(pinnedOf(t).id, { payload: { ...pinnedOf(t).payload, note } })
+    t.env.email = B
+    await until(() => t.env.logs.some((l) => /account watch: 1 stopped session\(s\).*0 resumed, 0 failed/.test(l)))
+    assert.equal(pinnedOf(t).payload.note, note)
+  } finally { await t.cleanup() }
+})
+
+test('after a watch resume of two sessions the pinned card says so', async () => {
+  const t = setup()
+  try {
+    await until(() => t.stateFile())
+    await until(() => pinnedOf(t))
+    t.env.email = B
+    await until(() => t.env.prompts.length === 2)
+    await until(() => pinnedOf(t)?.payload.note === 'Resumed 2 sessions.')
+  } finally { await t.cleanup() }
+})
+
 test('a change of the active account that has a login counts, and one without a login does not (the default login is what runs)', async () => {
   const t = setup()
   try {
