@@ -157,13 +157,13 @@ function render(rows, { scannedAt = Date.now() } = {}) {
 const buttons = (tree) => findAll(tree, (n) => n.type === 'button')
 const button = (tree, label) => buttons(tree).find((b) => textOf(b) === label)
 
-test('render: chase mode has the three tabs in order, no textarea, no Tune prompt, no workspace select, and a Scan my PRs button', () => {
+test('render: chase mode has the four tabs in order, no textarea, no Tune prompt, no workspace select, and a Scan my PRs button', () => {
   const { T } = render([])
   const form = T.TodoForm()
   const tabs = findAll(form, (n) => n.props?.role === 'tablist' && n.props['aria-label'] === 'Kind of todo')[0]
   const tabButtons = findAll(tabs, (n) => n.props?.role === 'tab')
-  assert.deepEqual(tabButtons.map((b) => textOf(b)), ['New session', 'Follow up', 'PR chase'])
-  assert.deepEqual(tabButtons.map((b) => b.props['aria-selected']), [false, false, true])
+  assert.deepEqual(tabButtons.map((b) => textOf(b)), ['New session', 'Follow up', 'PR chase', 'PR Follow'])
+  assert.deepEqual(tabButtons.map((b) => b.props['aria-selected']), [false, false, true, false])
   assert.equal(findAll(form, (n) => n.type === 'textarea').length, 0)
   assert.equal(button(form, 'Tune prompt'), undefined)
   assert.equal(findAll(form, (n) => n.type === 'select').length, 0)
@@ -173,11 +173,11 @@ test('render: chase mode has the three tabs in order, no textarea, no Tune promp
   tabButtons[2].props.onClick()
   assert.equal(T.state.todoForm.mode, 'chase')
 })
-test('render: the other tabs are unchanged and the third tab is selectable from New session', () => {
+test('render: the other tabs are unchanged and the PR chase tab is selectable from New session', () => {
   const { T } = render([])
   T.set({ todoForm: { ...T.state.todoForm, mode: 'new' } })
   const tabs = findAll(T.TodoForm(), (n) => n.props?.role === 'tab')
-  assert.deepEqual(tabs.map((b) => b.props['aria-selected']), [true, false, false])
+  assert.deepEqual(tabs.map((b) => b.props['aria-selected']), [true, false, false, false])
   tabs[2].props.onClick()
   assert.equal(T.state.todoForm.mode, 'chase')
 })
