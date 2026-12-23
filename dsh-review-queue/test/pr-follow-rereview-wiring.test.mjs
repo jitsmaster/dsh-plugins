@@ -119,11 +119,11 @@ test('no session and no workspace named like the repo: a card waits (session-que
 
 // ---- archive on approval ---------------------------------------------------------------------------------------------------------------------
 
-test('a scan archives the review session of an approved PR through registry.archiveSession(id, { stopActivity: false }) and reports it', async (t) => {
+test('a scan archives the review session of an approved PR through registry.archiveSession(id, { stopActivity: true }) and reports it', async (t) => {
   const { queue, archived, calls } = setup(t, {}, { rows: [row({ id: 7 })], titles: ['Review PR 500', 'Review PR 7'], votes: { 500: 10, 7: 0 } })
   const r = await queue.prFollowScan()
   assert.equal(r.ok, true); assert.deepEqual(r.archived, [500])
-  assert.deepEqual(archived, [['s0', { stopActivity: false }]])
+  assert.deepEqual(archived, [['s0', { stopActivity: true }]])
   assert.equal(votesCalls(calls).length, 1)
   assert.match(votesCalls(calls)[0].script, /scripts[\\/]pr-follow[\\/]votes\.ps1$/)
   assert.equal(votesCalls(calls)[0].env.AZURE_DEVOPS_EXT_PAT, 'x')
@@ -156,7 +156,7 @@ test('archiving by approval closes the session\'s open completed card and leaves
   const done = store.add({ type: 'completed', sessionId: 's0', sessionTitle: 'Review PR 500' })
   const other = store.add({ type: 'completed', sessionId: 's1', sessionTitle: 'Review PR 9' })
   const r = await queue.prFollowScan()
-  assert.deepEqual(r.archived, [500]); assert.deepEqual(archived, [['s0', { stopActivity: false }]])
+  assert.deepEqual(r.archived, [500]); assert.deepEqual(archived, [['s0', { stopActivity: true }]])
   assert.equal(store.get(done.id).status, 'resolved')
   assert.equal(store.get(other.id).status, 'open', 'the card of the PR that is still unapproved stays')
 })
@@ -225,7 +225,7 @@ test('a tick of the watcher runs the archive pass: the approved PR\'s session is
   assert.equal(archived.length, 0, 'nothing archived before the first tick')
   await timers[0].fn()
   for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)) // the tick may start the pass without returning it
-  assert.deepEqual(archived, [['s0', { stopActivity: false }]])
+  assert.deepEqual(archived, [['s0', { stopActivity: true }]])
   assert.equal(calls.filter((c) => c.name === 'scan.ps1').length, 0, 'the timer never scans the list itself')
 })
 

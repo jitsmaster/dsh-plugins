@@ -101,8 +101,8 @@ export function createPrFollow({
         if (stopped) return done
         if (!stillIdle.some((x) => x.sessionId === s.sessionId && x.prId === s.prId)) { say('session of PR ' + prId + ' is no longer an idle review session, kept'); continue }
         tried++
-        // the session was verified idle, so no activity of it is stopped
-        try { await archiveSession(s.sessionId, { stopActivity: false }) } catch { say('archiving the session of PR ' + prId + ' failed'); continue }
+        // the session was verified idle; stopActivity: true covers a queued prompt that started it since (the registry no-ops on an idle session)
+        try { await archiveSession(s.sessionId, { stopActivity: true }) } catch { say('archiving the session of PR ' + prId + ' failed'); continue }
         done.sessionIds.push(s.sessionId)
         if (!done.archived.includes(prId)) done.archived.push(prId)
         say('archived session for PR ' + prId)

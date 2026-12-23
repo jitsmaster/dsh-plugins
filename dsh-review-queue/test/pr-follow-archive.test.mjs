@@ -651,14 +651,14 @@ test('a row with titleUnread: true is not linked to a scan row either', async ()
   assert.ok(!('sessionId' in r.rows[0]))
 })
 
-test('the automatic archive passes stopActivity: false to archiveSession', async () => {
+test('the automatic archive passes stopActivity: true to archiveSession', async () => {
   const seen = []
   const p = createPrFollow({
     run: async (script, args) => (script.endsWith('votes.ps1') ? { code: 0, stdout: JSON.stringify([{ id: 5, myVote: 10 }]) } : { code: 0, stdout: '[]' }), env: { AZURE_DEVOPS_EXT_PAT: PAT }, scriptsDir: 'S', log() {},
     sessionsOf: async () => [sess('s5', 'Review PR 5')], archiveSession: async (id, opts) => { seen.push([id, opts]) },
   })
   assert.deepEqual((await p.archiveApproved()).archived, [5])
-  assert.deepEqual(seen, [['s5', { stopActivity: false }]])
+  assert.deepEqual(seen, [['s5', { stopActivity: true }]])
 })
 
 test('a PR in a re-review cooldown is not archived, even when approved and idle', async () => {
