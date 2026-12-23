@@ -297,3 +297,23 @@ test('a ticket number in the words is matched against the list-row titles with n
   assert.equal(called, 0)
   assert.deepEqual(out.map((c) => c.title), ['Fix: login - 25001', 'Other'])
 })
+
+test('fresh: true reads the titles of the rows without a projection title fresh (no title cache), a normal read does not', async () => {
+  const controller = controllerOf([item('a', { updatedAt: 2 }), item('b', { updatedAt: 1, projections: { values: { title: 'Row title' } } })])
+  const calls = []
+  const titlesOf = async (ids, opts) => { calls.push([ids, opts?.fresh === true]); return new Map(ids.map((id) => [id, 'T ' + id])) }
+  const normal = await listFollowUpSessions({ controller, registry: registry(), titlesOf })
+  const fresh = await listFollowUpSessions({ controller, registry: registry(), titlesOf, fresh: true })
+  assert.deepEqual(calls.map((c) => c[1]), [false, true], 'only the fresh list asks for a fresh read')
+  assert.deepEqual(calls[1][0], ['a'], 'the row that carries its own title is not read')
+  assert.deepEqual(fresh.map((c) => [c.sessionId, c.title]), [['a', 'T a'], ['b', 'Row title']])
+  assert.deepEqual(normal.map((c) => c.title), ['T a', 'Row title'])
+})
+
+test('fresh: true with titles that are unread or late still fails closed (titleUnread) within the 3 s cap', async () => {
+  const controller = controllerOf([item('a')])
+  const t0 = Date.now()
+  const out = await listFollowUpSessions({ controller, registry: registry(), titlesOf: () => new Promise(() => {}), fresh: true })
+  assert.equal(out[0].titleUnread, true)
+  assert.ok(Date.now() - t0 < 3600, 'cut off at about 3 s')
+})

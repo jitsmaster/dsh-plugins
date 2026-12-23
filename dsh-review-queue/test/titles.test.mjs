@@ -123,3 +123,31 @@ test('a session with no title yet is not read again on every call, only after th
   await read(['none'])
   assert.deepEqual(asked.at(-1), ['none'], 'after the untitled ttl it is asked again')
 })
+
+test('fresh: true skips the cached title and any read in flight, asks again, and refreshes the cache', async () => {
+  const asked = []
+  let name = 'Review PR 5'
+  const query = { readTitleSnapshots: async (ids) => { asked.push([...ids]); return ids.map(() => ok(name)) } }
+  const read = createTitleReader(() => query, { now: () => 1000, ttlMs: 300_000 })
+  assert.deepEqual([...(await read(['a']))], [['a', 'Review PR 5']])
+  name = 'Something else'
+  assert.deepEqual([...(await read(['a']))], [['a', 'Review PR 5']], 'a normal read still uses the cache')
+  assert.deepEqual([...(await read(['a'], { fresh: true }))], [['a', 'Something else']], 'a fresh read sees the rename')
+  assert.deepEqual([...(await read(['a']))], [['a', 'Something else']], 'and the cache now holds the new title')
+  assert.equal(asked.length, 2)
+})
+
+test('fresh: true is not answered by an older read that is still in flight', async () => {
+  let release
+  const gate = new Promise((r) => { release = r })
+  const asked = []
+  let calls = 0
+  const query = { readTitleSnapshots: async (ids) => { asked.push([...ids]); const n = ++calls; if (n === 1) await gate; return ids.map(() => ok(n === 1 ? 'old' : 'new')) } }
+  const read = createTitleReader(() => query)
+  const slow = read(['a'])
+  const fresh = await read(['a'], { fresh: true })
+  assert.deepEqual([...fresh], [['a', 'new']])
+  release()
+  await slow
+  assert.deepEqual(asked, [['a'], ['a']])
+})

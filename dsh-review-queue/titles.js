@@ -39,18 +39,20 @@ export function createTitleReader(queryOf, { now = Date.now, ttlMs = DEFAULT_TTL
       say(`titles: read ${ids.length} in ${now() - started} ms: ${titled} titled, ${ids.length - titled - bad} untitled, ${bad} rejected${bad ? ' (' + [...rejected.keys()].join(', ') + ')' : ''}`)
     } catch (error) { say('titles: read failed: ' + codeOf(error)) } // titles are a bonus
   }
-  return async function titlesOf(ids) {
+  /** opts.fresh: true skips the cache and any read already in flight (it may predate a rename), and the answer refreshes the cache; for a caller that acts on the title. */
+  return async function titlesOf(ids, opts) {
+    const bypass = opts?.fresh === true
     const titles = new Map()
     const waits = new Set()
     const fresh = []
     for (const id of ids) {
-      const hit = cache.get(id)
+      const hit = bypass ? undefined : cache.get(id)
       if (hit && now() - hit.at < (hit.title === undefined ? untitledTtlMs : ttlMs)) { if (hit.title !== undefined) titles.set(id, hit.title) }
-      else if (pending.has(id)) waits.add(pending.get(id))
+      else if (!bypass && pending.has(id)) waits.add(pending.get(id))
       else fresh.push(id)
     }
     if (fresh.length) {
-      const run = read(fresh).finally(() => { for (const id of fresh) pending.delete(id) })
+      const run = read(fresh).finally(() => { for (const id of fresh) if (pending.get(id) === run) pending.delete(id) })
       for (const id of fresh) pending.set(id, run)
       waits.add(run)
     }
