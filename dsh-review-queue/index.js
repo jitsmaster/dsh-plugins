@@ -42,7 +42,7 @@ import { wireHub } from './agent/wire.js'
 import { createStore } from './store.js'
 import { createAutoClear } from './auto-clear.js'
 import { createSummarizer } from './summary.js'
-import { createTitleReader } from './titles.js'
+import { createTitleReader, titleTtlFor } from './titles.js'
 import { createTuner } from './todo-tune.js'
 import { createDictationCleaner } from './dictation-clean.js'
 import { createTodoImages } from './todo-images.js'
@@ -76,6 +76,7 @@ import { CHECK_MS, IDLE_MS, createIdleJudge, createIdleResumer, createLogReader 
 import { ASK_CHECK_MS, ASK_IDLE_MS, BEAT_MS, createIdleAsker, createSleepTracker } from './idle-ask.js'
 import { createPrStatus } from './pr-status.js'
 import { createPrChase } from './pr-chase-run.js'
+import { createPrFollow } from './pr-follow-run.js'
 import { createTriageJudge } from './triage-judge.js'
 import { createQuestionMerge, createSameJudge } from './question-merge.js'
 import { createTriageLog } from './triage-log.js'
@@ -92,7 +93,11 @@ import { createRcNotify } from './ai-report-notify.js'
 export const name = 'review-queue'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
+/** PR Follow looks for "Review PR <n>" sessions in the whole session list, not the newest 60 the follow-up picker keeps: a session cut off would show no link, get a duplicate and never be archived. */
+const PR_FOLLOW_SESSIONS_LIMIT = 500
 const safe = (fn) => { try { return fn() } catch { return undefined } }
+/** prFollowWatchMinutes: how often the PR Follow watcher ticks (default 2, clamped to 1..1440, 0 = off). */
+const prFollowWatchMinutesOf = (config) => (config.prFollowWatchMinutes === 0 ? 0 : Math.min(1440, Math.max(1, Number.isFinite(config.prFollowWatchMinutes) && config.prFollowWatchMinutes > 0 ? config.prFollowWatchMinutes : 2)))
 
 /** Atomic-ish JSON file: write a temp file, then rename over the target. */
 function fileIo(file) {
@@ -213,7 +218,8 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
   // dsh-hooks-tts provides the guard that knows which sessions poll a still-open PR; it is looked up per call, so the plugin load order does not matter and a missing plugin refuses nothing.
   const prGuardOf = () => { try { return ctx.get?.('prArchiveGuard') ?? undefined } catch { return undefined } }
   // Todo: recent session titles help the model pick a workspace (best effort), and a SPARC todo inlines the modes:sparc text like dsh-hooks-tts does.
-  const titlesOf = createTitleReader(() => ctx.get?.('sessionQuery'), { log })
+  // With the PR Follow watcher on, a title is kept at least 2.5x its interval: else every tick (2 min) finds the 2 min cache expired and re-reads every session log.
+  const titlesOf = createTitleReader(() => ctx.get?.('sessionQuery'), { log, ttlMs: titleTtlFor(config.prFollow === false ? 0 : prFollowWatchMinutesOf(config)) })
   const sparcText = createSparcText({ config, log })
   // Every session this app can reach: live agents, the sessions of the workspaces, the ones capture has seen. The hub gives the app the unowned items of these.
   const reachableSessionIds = () => {
@@ -355,6 +361,14 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
     renameSync(prChasePath, existsSync(prChasePath + '.bad') ? prChasePath + '.' + Date.now() + '.bad' : prChasePath + '.bad')
     return undefined
   }
+  // What PR chase and PR Follow share: the workspaces, a todo for a new session and the controller that prompts a session (each has its own session lister: PR chase the default newest sessions, PR Follow up to PR_FOLLOW_SESSIONS_LIMIT). The user's confirmation in the tab (PR chase dialog, Re-review button) is the approval, so a prompt goes straight to the PR's session (no second card).
+  const prSessionDeps = {
+    log,
+    addTodo: (text, o) => queue.addTodo(text, o),
+    workspacesOf: () => listWorkspaces(registryOf) ?? [],
+    todoStateOf: (id) => { const i = store.get(id); return i ? { state: i.state, error: i.error } : undefined },
+    sendPrompt: async (sessionId, text, mode, requestId) => { const sc = controllerOf(); if (typeof sc?.prompt !== 'function') throw new Error('the session controller is not available'); await sc.prompt({ requestId, sessionId, mode, content: [{ type: 'text', text }] }, AbortSignal.timeout(30_000)) },
+  }
   const prChase = config.prChase === false ? undefined : createPrChase({
     scriptsDir: join(HERE, 'scripts', 'pr-chase'),
     rcEnvFile: typeof config.prChaseRcEnvFile === 'string' && config.prChaseRcEnvFile ? config.prChaseRcEnvFile : join(homedir(), '.claude', 'skills', 'ado-monitor', '.env'),
@@ -364,17 +378,28 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
     ...(config.prChaseDeps?.run ? { run: config.prChaseDeps.run } : {}),
     ...(config.prChaseDeps?.now ? { now: config.prChaseDeps.now } : {}),
     io: prChaseFile ? { read: readPrChaseState, write: (state) => prChaseFile.write(JSON.stringify(state)) } : undefined,
-    log,
+    ...prSessionDeps,
     sessionsOf: () => queue.followUpSessions({ snippets: false }),
-    addTodo: (text, o) => queue.addTodo(text, o),
     // After a merge made here: dsh-hooks-tts archives the PR's session and starts its "after PR n" session (read per call: that plugin may load later or not at all).
     afterMerge: async (prId) => { let svc; try { svc = ctx.get?.('prMergedHandover') } catch { svc = undefined } if (typeof svc?.prMerged !== 'function') return 'failed'; return svc.prMerged(prId) },
-    workspacesOf: () => listWorkspaces(registryOf) ?? [],
-    todoStateOf: (id) => { const i = store.get(id); return i ? { state: i.state, error: i.error } : undefined },
-    // Confirm in the PR chase dialog is the user's approval, so the prompt goes straight to the PR's session (no second card).
-    sendPrompt: async (sessionId, text, mode, requestId) => { const sc = controllerOf(); if (typeof sc?.prompt !== 'function') throw new Error('the session controller is not available'); await sc.prompt({ requestId, sessionId, mode, content: [{ type: 'text', text }] }, AbortSignal.timeout(30_000)) },
   })
-  const queue = createReviewQueue({ store, capture, controllerOf, modelsOf, defaultModelOf, queueOrderIo: stateDir ? fileIo(join(stateDir, 'queue-order.json')) : undefined, limitSignIn, archiveOfferEnabled, handoffFollowOf, onHold, instanceId, registryOf, prGuardOf, speaker, llm, tuner, cleaner, tips: tipper, tipExpand, tipSurveyDeps, prChase, sessions: sessionCounter, titlesOf, snippetsOf: snippetsFromThread(threadOf), sparcText, log, paused, threadOf, todoImages, ...(aiReporter ? { aiReportOf: aiReporter.last } : {}), ...(triageWanted ? { triageApi: { rules: triageRules, memory: triageMemory } } : {}), ...(config.ui ? { ui: config.ui } : {}) })
+  // PR Follow tab (pr-follow-run.js): on unless prFollow: false. The scan and the vote lookup run the scripts of scripts/pr-follow with the PAT from the environment only; it keeps no state file.
+  // prFollowWatchMinutes (default 2, clamped to 1..1440, 0 = off): how often the "Review PR <n>" sessions of approved PRs are archived without a scan. config.prFollowDeps replaces { run, env, now, every } and is a test seam only.
+  const followSeam = config.prFollowDeps ?? {}
+  const prFollow = config.prFollow === false ? undefined : createPrFollow({
+    scriptsDir: join(HERE, 'scripts', 'pr-follow'),
+    env: followSeam.env ?? process.env,
+    ...(followSeam.run ? { run: followSeam.run } : {}),
+    ...(followSeam.now ? { now: followSeam.now } : {}),
+    ...(followSeam.every ? { every: followSeam.every } : {}),
+    ...prSessionDeps,
+    sessionsOf: (o) => queue.followUpSessions({ snippets: false, limit: PR_FOLLOW_SESSIONS_LIMIT, fresh: o?.fresh === true }),
+    // The step behind the queue's Archive button (service.js archiveSessionById): it archives the session and closes the session's open cards. A refusal (no registry, an open PR, an unknown session) is a failure, never a silent success.
+    archiveSession: async (sessionId, opts) => { const out = await queue.archiveSessionById(sessionId, opts); if (!out?.ok) throw new Error(String(out?.error ?? 'archive failed')) },
+  })
+  const prFollowWatchMinutes = prFollowWatchMinutesOf(config)
+  if (prFollow && prFollowWatchMinutes > 0) prFollow.startWatch(prFollowWatchMinutes)
+  const queue = createReviewQueue({ store, capture, controllerOf, modelsOf, defaultModelOf, queueOrderIo: stateDir ? fileIo(join(stateDir, 'queue-order.json')) : undefined, limitSignIn, archiveOfferEnabled, handoffFollowOf, onHold, instanceId, registryOf, prGuardOf, speaker, llm, tuner, cleaner, tips: tipper, tipExpand, tipSurveyDeps, prChase, prFollow, sessions: sessionCounter, titlesOf, snippetsOf: snippetsFromThread(threadOf), sparcText, log, paused, threadOf, todoImages, ...(aiReporter ? { aiReportOf: aiReporter.last } : {}), ...(triageWanted ? { triageApi: { rules: triageRules, memory: triageMemory } } : {}), ...(config.ui ? { ui: config.ui } : {}) })
   // Observe mode only: every new item is judged in the background and an open card that is safe to handle gets the note "AI would have handled this". Nothing is ever done to an item.
   let triage
   if (triageWanted) {
@@ -537,7 +562,7 @@ const defaultModelOf = () => { try { return ctx.get?.('agentDefaultModel') ?? ct
   const sessionsTimer = setInterval(() => { void queue.refreshSessions() }, config.sessionsRefreshMs ?? 5000)
   sessionsTimer.unref?.()
   let wiring
-  ctx.effect?.(() => async () => { stopped = true; clearInterval(autoClearTimer); clearInterval(pruneTimer); clearInterval(sessionsTimer); triage?.stop(); questionMerge?.stop(); aiReporter?.stop(); queue.stopTipSurvey?.(); pausedTimers.forEach(clearTimeout); watchTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); try { let cancelTimer; await Promise.race([(async () => { await limitSignIn.cancel(); await limitSignIn.whenDone() })(), new Promise((resolve) => { cancelTimer = setTimeout(() => { log('limit-signin: cancel at shutdown timed out'); resolve() }, config.limitCancelTimeoutMs ?? 10_000); cancelTimer.unref?.() })]).finally(() => clearTimeout(cancelTimer)) } catch (error) { log('limit-signin: cancel at shutdown failed: ' + String(error?.message ?? error)) } idleTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); askTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); holdTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); prStatusTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); capture.dispose(); reader.stop(); await taskbar?.dispose(); await wiring?.dispose() }, 'review-queue: stop')
+  ctx.effect?.(() => async () => { stopped = true; clearInterval(autoClearTimer); clearInterval(pruneTimer); clearInterval(sessionsTimer); triage?.stop(); questionMerge?.stop(); aiReporter?.stop(); queue.stopTipSurvey?.(); pausedTimers.forEach(clearTimeout); watchTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); prFollow?.dispose(); try { let cancelTimer; await Promise.race([(async () => { await limitSignIn.cancel(); await limitSignIn.whenDone() })(), new Promise((resolve) => { cancelTimer = setTimeout(() => { log('limit-signin: cancel at shutdown timed out'); resolve() }, config.limitCancelTimeoutMs ?? 10_000); cancelTimer.unref?.() })]).finally(() => clearTimeout(cancelTimer)) } catch (error) { log('limit-signin: cancel at shutdown failed: ' + String(error?.message ?? error)) } idleTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); askTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); holdTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); prStatusTimers.forEach((t) => { clearTimeout(t); clearInterval(t) }); capture.dispose(); reader.stop(); await taskbar?.dispose(); await wiring?.dispose() }, 'review-queue: stop')
 
   // Dev route: drive the real handlers with a fake agent so the whole path (item, card answer, expiry) can be tried
   // without a model. Off unless asked for.

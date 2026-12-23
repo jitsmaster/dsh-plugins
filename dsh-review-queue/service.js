@@ -35,6 +35,10 @@ const TYPES = ['question', 'permission', 'completed', 'pr-merged', 'archive', 't
 /** A todo being started, a session paused by a restart, a session on hold (each has its own count or queue) or a PR status digest with no row that needs the user is not waiting on the user. */
 const needsUser = (item) => (item.type !== 'paused' || isLimitSignin(item)) && item.type !== 'onhold' && item.type !== 'dream' && !(item.type === 'todo' && item.state === 'starting') && !(item.type === 'pr-status' && !(item.payload?.needsYou > 0))
 const DREAM_MAX_CHANGES = 20
+const FOLLOW_UP_MAX_LIMIT = 1000
+// Memory/performance guard: the caller's session limit is a whole number from 1 to 1000, so a huge value cannot make one call build a giant list.
+// Anything else (0, negative, NaN, not a number) is undefined, which makes the list use its default.
+const clampFollowUpLimit = (limit) => (typeof limit === 'number' && limit >= 1 ? Math.min(Math.floor(limit), FOLLOW_UP_MAX_LIMIT) : undefined)
 const dreamText = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
 
 // Show/hide commands for the browsers. The default state is module-level so that re-creating the queue inside one server run
@@ -42,12 +46,20 @@ const dreamText = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(
 // A caller that hosts several apps in one process (tests) passes its own { seq, cmd } per service.
 const sharedUi = { seq: 0, cmd: undefined }
 
-export function createReviewQueue({ store, capture, controllerOf, modelsOf = () => undefined, instanceId, registryOf = () => undefined, prGuardOf = () => undefined, speaker, llm, tuner, cleaner, todoImages, tips, tipExpand, tipSurvey: givenSurvey, tipSurveyDeps, prChase, sessions, titlesOf, snippetsOf, sparcText, suggestTimeoutMs, log, triageApi, aiReportOf, handoffFollowOf = () => undefined, ticketTitleOf, defaultModelOf, queueOrderIo, paused, limitSignIn, onHold, threadOf, archiveOfferEnabled = () => true, posting = new Set(), ui = sharedUi, now = Date.now, uuid = () => randomUUID().slice(0, 8) }) {
+export function createReviewQueue({ store, capture, controllerOf, modelsOf = () => undefined, instanceId, registryOf = () => undefined, prGuardOf = () => undefined, speaker, llm, tuner, cleaner, todoImages, tips, tipExpand, tipSurvey: givenSurvey, tipSurveyDeps, prChase, prFollow, sessions, titlesOf, snippetsOf, sparcText, suggestTimeoutMs, log, triageApi, aiReportOf, handoffFollowOf = () => undefined, ticketTitleOf, defaultModelOf, queueOrderIo, paused, limitSignIn, onHold, threadOf, archiveOfferEnabled = () => true, posting = new Set(), ui = sharedUi, now = Date.now, uuid = () => randomUUID().slice(0, 8) }) {
   // The sessions a follow-up todo can go to: this app's own (the hub gives a card the union of every app's instead). snippetsOf is optional.
   const attempt = (fn, what) => { try { return fn() } catch (error) { log?.('follow-up: ' + what + ' unavailable: ' + codeOf(error)); return undefined } }
+  // opts.fresh: true never answers a failed list read from the kept list (PR Follow archives sessions from the list: an unreadable one must archive nothing).
   // opts.query: the words of the follow-up (a ticket number in them may decide without snippets); opts.snippets false: none are read (the hub asks so while a number may still decide).
-  const listMemory = {} // the last good session list: given when the host is too busy to list sessions
-  const followUpSessions = (opts = {}) => listFollowUpSessions({ memory: listMemory, now, controller: attempt(controllerOf, 'controller'), registry: attempt(registryOf, 'registry'), titlesOf, snippetsOf: opts?.snippets === false ? undefined : snippetsOf, query: opts?.query, log })
+  // The last good session list, given when the host is too busy to list sessions. One per effective limit (not per snippets flag): a stale list must be one made for the same limit
+  // (PR Follow asks for 500 sessions, the dropdown and the phone for 60), or one caller would be given the other's list.
+  const listMemories = new Map()
+  const listMemoryFor = (limit) => {
+    const key = limit ?? 'default'
+    if (!listMemories.has(key)) listMemories.set(key, {})
+    return listMemories.get(key)
+  }
+  const followUpSessions = (opts = {}) => listFollowUpSessions({ memory: listMemoryFor(clampFollowUpLimit(opts?.limit)), now, controller: attempt(controllerOf, 'controller'), registry: attempt(registryOf, 'registry'), titlesOf, snippetsOf: opts?.snippets === false ? undefined : snippetsOf, query: opts?.query, limit: clampFollowUpLimit(opts?.limit), fresh: opts?.fresh === true, log })
   const todos = createTodos({ store, controllerOf, modelsOf, registryOf, defaultModelOf, images: todoImages, llm, titlesOf, sessionsOf: followUpSessions, now, sparcText, suggestTimeoutMs, uuid, log, ticketTitleOf })
   const NO_LIMIT_SIGNIN = { ok: false, error: 'no-limit-signin' }
   const resuming = new Set() // paused items whose resume prompt is on its way
@@ -119,8 +131,8 @@ export function createReviewQueue({ store, capture, controllerOf, modelsOf = () 
     return item?.status === 'open' ? item : undefined
   }
 
-  /** The refusal for the poll session of a PR that is still open (asked of dsh-hooks-tts's prArchiveGuard; without that plugin nothing is refused), else undefined. */
-  const prOpenRefusal = async (sessionId) => {
+  /** The refusal for the poll session of a PR that is still open (asked of dsh-hooks-tts's prArchiveGuard; without that plugin nothing is refused), else undefined. strict (the PR Follow archive): a guard that throws refuses too (pr-guard-failed) instead of letting the archive through. */
+  const prOpenRefusal = async (sessionId, { strict = false } = {}) => {
     try {
       const verdict = await prGuardOf()?.check(sessionId)
       if (!verdict?.protected) return undefined
@@ -128,7 +140,52 @@ export function createReviewQueue({ store, capture, controllerOf, modelsOf = () 
         ? `PR ${verdict.prId} was just created: this session is still handing it over (hand-over notes, PR session and follow-up session), so it is not archived yet.`
         : `PR ${verdict.prId} is still open: its session keeps polling for review comments until the PR is merged or abandoned.`
       return { ok: false, error: 'pr-open', message }
-    } catch { return undefined }
+    } catch { return strict ? { ok: false, error: 'pr-guard-failed', message: 'The PR guard could not be asked, so the session is not archived.' } : undefined }
+  }
+
+  /**
+   * Archives a session by its id (running work is stopped), after the PR guard's check. The open done / merged-PR / archive-offer cards of that session are then closed as archived (they have nothing left to offer);
+   * its open question and permission cards are closed too (through capture, which settles the pending request), so they leave at once. The one step behind the chat view's Archive button and the PR Follow approval archive.
+   * strict (the PR Follow approval archive, where nobody looks at the card): fails closed - a session with an open question or permission card is not archived (session-asking), and a PR guard that throws refuses (pr-guard-failed).
+   */
+  async function archiveSessionAndCards(sessionId, { strict = false, stopActivity = true } = {}) {
+    const registry = registryOf()
+    if (typeof registry?.archiveSession !== 'function') return { ok: false, error: 'no-registry' }
+    const closable = (i) => i.sessionId === sessionId && (i.type === 'completed' || i.type === 'pr-merged' || i.type === 'archive')
+    const askingOf = (i) => i.sessionId === sessionId && (i.type === 'question' || i.type === 'permission')
+    const strictRefusal = () => {
+      if (!strict) return undefined
+      if (store.snapshot().open.some(askingOf)) return { ok: false, error: 'session-asking' }
+      // any other open card of the session (held, paused, limit sign-in, follow-up todo, ...) means it is not done with: only the cards that are closed below do not block.
+      if (store.snapshot().open.some((i) => i.sessionId === sessionId && !closable(i))) return { ok: false, error: 'session-busy' }
+      return undefined
+    }
+    const early = strictRefusal()
+    if (early) return early
+    const refusal = await prOpenRefusal(sessionId, { strict })
+    if (refusal) return refusal
+    const late = strictRefusal() // a card may have appeared while the guard was awaited
+    if (late) return late
+    try {
+      await registry.archiveSession(sessionId, { stopActivity })
+    } catch (error) {
+      if (error?.name === 'WorkspaceUnknownSessionError') {
+        for (const open of store.snapshot().open) if (closable(open)) store.resolve(open.id, { kind: 'session-ended' })
+        log?.('service: items of session ' + sessionId + ' closed as session-ended: DSH does not know it (archive-session)')
+        return { ok: false, error: 'no-session' }
+      }
+      return { ok: false, error: String(error?.message ?? error) }
+    }
+    const archived = { kind: 'archived', by: 'card' }
+    for (const open of store.snapshot().open) {
+      if (closable(open)) store.resolve(open.id, archived)
+      else if (askingOf(open)) { // the session is gone: its question or permission card goes with it, through capture when that holds the pending request (so none is left waiting)
+        let closed = false
+        try { closed = capture?.closeOpen?.(open.id, archived, 'its session was archived') === true } catch { /* the store below decides */ }
+        if (!closed) store.resolve(open.id, archived)
+      }
+    }
+    return { ok: true }
   }
 
   // Per-session verdict of the PR guard, kept so the synchronous snapshot() can tell whether the Archive session button is allowed: sessionId -> { open, at }. Unknown = not archivable.
@@ -509,40 +566,20 @@ export function createReviewQueue({ store, capture, controllerOf, modelsOf = () 
       store.resolve(id, { kind: 'archived', by: 'card' })
       return { ok: true }
     },
-    /**
-     * Archives the session of ANY item that has one (open or resolved; the chat view's Archive button), running work is stopped. The open done / merged-PR / archive-offer items of
-     * that session are then closed as archived (they have nothing left to offer); its open question and permission cards are closed too (through capture, which settles the pending request), so they leave at once.
-     */
+    /** Archives the session of ANY item that has one (open or resolved; the chat view's Archive button) and closes that session's open cards (see archiveSessionAndCards). */
     async archiveSession(id) {
       const item = store.get(id)
       if (!item) return { ok: false, error: 'not-found' }
       if (item.type === 'todo' || typeof item.sessionId !== 'string' || item.sessionId === '') return { ok: false, error: 'not-a-session' }
-      const registry = registryOf()
-      if (typeof registry?.archiveSession !== 'function') return { ok: false, error: 'no-registry' }
-      const closable = (i) => i.sessionId === item.sessionId && (i.type === 'completed' || i.type === 'pr-merged' || i.type === 'archive')
-      const askingOf = (i) => i.sessionId === item.sessionId && (i.type === 'question' || i.type === 'permission')
-      const refusal = await prOpenRefusal(item.sessionId)
-      if (refusal) return refusal
-      try {
-        await registry.archiveSession(item.sessionId, { stopActivity: true })
-      } catch (error) {
-        if (error?.name === 'WorkspaceUnknownSessionError') {
-          for (const open of store.snapshot().open) if (closable(open)) store.resolve(open.id, { kind: 'session-ended' })
-          log?.('service: items of session ' + item.sessionId + ' closed as session-ended: DSH does not know it (archive-session)')
-          return { ok: false, error: 'no-session' }
-        }
-        return { ok: false, error: String(error?.message ?? error) }
-      }
-      const archived = { kind: 'archived', by: 'card' }
-      for (const open of store.snapshot().open) {
-        if (closable(open)) store.resolve(open.id, archived)
-        else if (askingOf(open)) { // the session is gone: its question or permission card goes with it, through capture when that holds the pending request (so none is left waiting)
-          let closed = false
-          try { closed = capture?.closeOpen?.(open.id, archived, 'its session was archived') === true } catch { /* the store below decides */ }
-          if (!closed) store.resolve(open.id, archived)
-        }
-      }
-      return { ok: true }
+      return archiveSessionAndCards(item.sessionId)
+    },
+    /**
+     * Archives a session by its session id (the PR Follow approval archive) and closes its open cards, like the Archive button. Answers { ok, error? }.
+     * Security: it takes ANY session id without a queue item to check it against, so it is not reachable from the router or the hub and must stay off the route table.
+     */
+    async archiveSessionById(sessionId, { stopActivity = true } = {}) {
+      if (typeof sessionId !== 'string' || sessionId === '') return { ok: false, error: 'not-a-session' }
+      return archiveSessionAndCards(sessionId, { strict: true, stopActivity: stopActivity !== false })
     },
     /**
      * Resumes a paused session: prompts the session itself (the same call a reply uses) with the standard resume prompt, queued, then
@@ -673,6 +710,8 @@ export function createReviewQueue({ store, capture, controllerOf, modelsOf = () 
     followUpSessions,
     /** The PR chase tab (pr-chase-run.js), present only when the feature is on: prChaseScan() -> { ok, scannedAt, rows } | { ok: false, error }; prChaseAct(actions) -> { ok, results } | { ok: false, error }. This app's own PAT and scripts, so never forwarded to the hub. */
     ...(prChase ? { prChaseScan: () => prChase.scan(), prChaseAct: (actions) => prChase.act(actions), prChaseStart: (actions) => prChase.start(actions), prChaseProgress: () => prChase.progress() } : {}),
+    /** The PR Follow tab (pr-follow-run.js), present only when the feature is on: prFollowScan() -> { ok, scannedAt, rows, archived? } | { ok: false, error }; prFollowRereview(prId) -> { ok, result, detail? } | { ok: false, error }. This app's own PAT and scripts, so never forwarded to the hub. */
+    ...(prFollow ? { prFollowScan: () => prFollow.scan(), prFollowRereview: (prId) => prFollow.rereview(prId) } : {}),
     /** The "Tune prompt" button: the text rewritten with the prompt-tune rules, { ok, text } | { ok: false, error }. Adds nothing to the list; this app's own model, so never forwarded to the hub. */
     async tuneTodo(text) {
       const body = typeof text === 'string' ? text.trim() : ''

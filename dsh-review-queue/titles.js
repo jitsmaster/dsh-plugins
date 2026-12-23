@@ -1,3 +1,10 @@
+const DEFAULT_TTL_MS = 120_000
+
+/** The title cache ttl for a PR Follow watcher that ticks every `watchMinutes`: at least 2.5x the interval (so a tick finds the titles the last one read), never below the default; no watcher (0, unset, invalid) gives the default. */
+export function titleTtlFor(watchMinutes) {
+  return Number.isFinite(watchMinutes) && watchMinutes > 0 ? Math.max(DEFAULT_TTL_MS, Math.ceil(watchMinutes * 60_000 * 2.5)) : DEFAULT_TTL_MS
+}
+
 /**
  * titlesOf(ids) -> Map(id -> title) for the session titles the follow-up list, the todo suggestion and the tip topics show. Reading a title decodes part of a session
  * log, so a read of many sessions can take longer than the callers wait (3 s): a read that is given up on by its caller still finishes here and fills the cache, and the
@@ -6,7 +13,7 @@
  * @param {() => { readTitleSnapshots?: (ids: string[]) => Promise<{ status: string, value?: { title?: { title?: unknown } } }[]> } | undefined} queryOf the session query service
  * @param {{ now?: () => number, ttlMs?: number, untitledTtlMs?: number, max?: number, log?: (line: string) => void }} [opts] ttlMs: how long a title is reused (a renamed session shows its new name after that)
  */
-export function createTitleReader(queryOf, { now = Date.now, ttlMs = 120_000, untitledTtlMs = 30_000, max = 500, log = () => {} } = {}) {
+export function createTitleReader(queryOf, { now = Date.now, ttlMs = DEFAULT_TTL_MS, untitledTtlMs = 30_000, max = 500, log = () => {} } = {}) {
   const cache = new Map() // id -> { title, at } (title undefined: read fine, but the session has no title yet)
   const pending = new Map() // id -> the read that is asking for it
   const codeOf = (e) => String(typeof e === 'string' ? e : e?.code ?? e?.name ?? 'error').replace(/[^A-Za-z0-9_:. /-]/g, '?').slice(0, 40) // never the message: it can carry a path

@@ -175,6 +175,9 @@ export function createHubQueue({ local, client, speaker, controllerOf = () => un
     ...(typeof local.prChaseScan === 'function' ? { prChaseScan: () => local.prChaseScan() } : {}),
     ...(typeof local.prChaseAct === 'function' ? { prChaseAct: (actions) => local.prChaseAct(actions) } : {}),
     ...(typeof local.prChaseStart === 'function' ? { prChaseStart: (actions) => local.prChaseStart(actions), prChaseProgress: () => local.prChaseProgress() } : {}),
+    // PR Follow likewise: this app's own PAT and scripts, present only when the local service has them (prFollow: false leaves them out).
+    ...(typeof local.prFollowScan === 'function' ? { prFollowScan: () => local.prFollowScan() } : {}),
+    ...(typeof local.prFollowRereview === 'function' ? { prFollowRereview: (prId) => local.prFollowRereview(prId) } : {}),
     queueOrder: () => local.queueOrder(), // this app's own display-order switch: never asked of the hub
     setQueueOrder: (value) => local.setQueueOrder(value), // this app's own display-order switch: never asked of the hub
   }

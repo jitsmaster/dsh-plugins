@@ -69,6 +69,34 @@ test('workspaceId and workspaceTitle come from the registry entry that holds the
   assert.equal(by.loose.running, false)
 })
 
+test('a session id held by two workspaces shows the first workspace', async () => {
+  const controller = controllerOf([item('dup')])
+  const ws = [{ id: 'w1', title: 'First', path: 'D:/x/first', sessionIds: ['dup'] }, { id: 'w2', title: 'Second', path: 'D:/x/second', sessionIds: ['dup'] }]
+  const out = await listFollowUpSessions({ controller, registry: registry(ws) })
+  assert.deepEqual([out[0].workspaceId, out[0].workspaceTitle], ['w1', 'First'])
+})
+
+test('a host row without a boolean running field keeps running undefined (PR Follow fails closed on it); a boolean is carried as is', async () => {
+  const bare = (sessionId, extra = {}) => ({ sessionId, updatedAt: NOW - 1000, blank: false, ...extra })
+  const controller = controllerOf([bare('none'), bare('nul', { running: null }), bare('str', { running: 'false' }), bare('no', { running: false }), bare('yes', { running: true })])
+  const out = await listFollowUpSessions({ controller, registry: registry() })
+  const by = Object.fromEntries(out.map((c) => [c.sessionId, c]))
+  assert.equal('running' in by.none, false, 'no field is carried when the host gave none')
+  assert.equal('running' in by.nul, false)
+  assert.equal('running' in by.str, false)
+  assert.equal(by.no.running, false)
+  assert.equal(by.yes.running, true)
+})
+
+test('a row whose title is a fallback (project folder or Untitled session) is marked titleUnread; a row with a real title is not', async () => {
+  const controller = controllerOf([item('real', { updatedAt: 3 }), item('folder', { updatedAt: 2, cwd: 'D:/dev/proj' }), item('none', { updatedAt: 1 })])
+  const out = await listFollowUpSessions({ controller, registry: registry(), titlesOf: titles({ real: 'Review PR 5' }) })
+  const by = Object.fromEntries(out.map((c) => [c.sessionId, c]))
+  assert.equal('titleUnread' in by.real, false)
+  assert.equal(by.folder.titleUnread, true); assert.equal(by.folder.title, 'proj')
+  assert.equal(by.none.titleUnread, true); assert.equal(by.none.title, 'Untitled session')
+})
+
 test('works without a registry', async () => {
   const out = await listFollowUpSessions({ controller: controllerOf([item('a')]), registry: undefined })
   assert.equal(out.length, 1)

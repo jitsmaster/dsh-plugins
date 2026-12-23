@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createTitleReader } from '../titles.js'
+import { createTitleReader, titleTtlFor } from '../titles.js'
 
 const ok = (title) => ({ status: 'fulfilled', value: { title: { title } } })
 
@@ -21,6 +21,33 @@ test('a title that was read is reused (only the ids not known are asked) until i
   t += 600
   await read(['a'])
   assert.deepEqual(asked.at(-1), ['a'], 'expired: read again')
+})
+
+test('titleTtlFor: the default ttl without a watcher, at least 2.5x the watch interval with one (never below the default)', () => {
+  assert.equal(titleTtlFor(0), 120_000)
+  assert.equal(titleTtlFor(undefined), 120_000)
+  assert.equal(titleTtlFor(NaN), 120_000)
+  assert.equal(titleTtlFor(-5), 120_000)
+  assert.equal(titleTtlFor(1), 150_000, 'a 1 minute watcher: 2.5 min is above the default')
+  assert.equal(titleTtlFor(0.5), 120_000, 'never below the default')
+  assert.ok(titleTtlFor(2) >= 2.5 * 120_000, 'the default 2 minute watcher')
+  assert.equal(titleTtlFor(2), 300_000)
+  assert.equal(titleTtlFor(10), 1_500_000)
+})
+
+test('a watcher tick every 2 minutes finds the title cached with titleTtlFor(2), and the cache stays bounded by max', async () => {
+  let t = 0
+  const asked = []
+  const query = { readTitleSnapshots: async (ids) => { asked.push([...ids]); return ids.map((id) => ok('T ' + id)) } }
+  const read = createTitleReader(() => query, { now: () => t, ttlMs: titleTtlFor(2), max: 3 })
+  await read(['a'])
+  t += 120_000; await read(['a'])
+  t += 120_000; await read(['a'])
+  assert.equal(asked.length, 1, 'ticks 2 and 4 minutes later are cache hits')
+  await read(['b', 'c', 'd']) // a is evicted: max 3
+  assert.deepEqual(asked.at(-1), ['b', 'c', 'd'])
+  await read(['a'])
+  assert.deepEqual(asked.at(-1), ['a'], 'the oldest entry went when the cache was full')
 })
 
 test('a read the caller gave up on still fills the cache, so the next call is answered at once', async () => {
