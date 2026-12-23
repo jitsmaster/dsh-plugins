@@ -69,6 +69,34 @@ test('workspaceId and workspaceTitle come from the registry entry that holds the
   assert.equal(by.loose.running, false)
 })
 
+test('a session id held by two workspaces shows the first workspace', async () => {
+  const controller = controllerOf([item('dup')])
+  const ws = [{ id: 'w1', title: 'First', path: 'D:/x/first', sessionIds: ['dup'] }, { id: 'w2', title: 'Second', path: 'D:/x/second', sessionIds: ['dup'] }]
+  const out = await listFollowUpSessions({ controller, registry: registry(ws) })
+  assert.deepEqual([out[0].workspaceId, out[0].workspaceTitle], ['w1', 'First'])
+})
+
+test('a host row without a boolean running field keeps running undefined (PR Follow fails closed on it); a boolean is carried as is', async () => {
+  const bare = (sessionId, extra = {}) => ({ sessionId, updatedAt: NOW - 1000, blank: false, ...extra })
+  const controller = controllerOf([bare('none'), bare('nul', { running: null }), bare('str', { running: 'false' }), bare('no', { running: false }), bare('yes', { running: true })])
+  const out = await listFollowUpSessions({ controller, registry: registry() })
+  const by = Object.fromEntries(out.map((c) => [c.sessionId, c]))
+  assert.equal('running' in by.none, false, 'no field is carried when the host gave none')
+  assert.equal('running' in by.nul, false)
+  assert.equal('running' in by.str, false)
+  assert.equal(by.no.running, false)
+  assert.equal(by.yes.running, true)
+})
+
+test('a row whose title is a fallback (project folder or Untitled session) is marked titleUnread; a row with a real title is not', async () => {
+  const controller = controllerOf([item('real', { updatedAt: 3 }), item('folder', { updatedAt: 2, cwd: 'D:/dev/proj' }), item('none', { updatedAt: 1 })])
+  const out = await listFollowUpSessions({ controller, registry: registry(), titlesOf: titles({ real: 'Review PR 5' }) })
+  const by = Object.fromEntries(out.map((c) => [c.sessionId, c]))
+  assert.equal('titleUnread' in by.real, false)
+  assert.equal(by.folder.titleUnread, true); assert.equal(by.folder.title, 'proj')
+  assert.equal(by.none.titleUnread, true); assert.equal(by.none.title, 'Untitled session')
+})
+
 test('works without a registry', async () => {
   const out = await listFollowUpSessions({ controller: controllerOf([item('a')]), registry: undefined })
   assert.equal(out.length, 1)
@@ -268,4 +296,24 @@ test('a ticket number in the words is matched against the list-row titles with n
   const out = await listFollowUpSessions({ controller, registry: registry(), query: '25001', titlesOf: () => { called++; return new Map() }, snippetsOf: async () => new Map() })
   assert.equal(called, 0)
   assert.deepEqual(out.map((c) => c.title), ['Fix: login - 25001', 'Other'])
+})
+
+test('fresh: true reads the titles of the rows without a projection title fresh (no title cache), a normal read does not', async () => {
+  const controller = controllerOf([item('a', { updatedAt: 2 }), item('b', { updatedAt: 1, projections: { values: { title: 'Row title' } } })])
+  const calls = []
+  const titlesOf = async (ids, opts) => { calls.push([ids, opts?.fresh === true]); return new Map(ids.map((id) => [id, 'T ' + id])) }
+  const normal = await listFollowUpSessions({ controller, registry: registry(), titlesOf })
+  const fresh = await listFollowUpSessions({ controller, registry: registry(), titlesOf, fresh: true })
+  assert.deepEqual(calls.map((c) => c[1]), [false, true], 'only the fresh list asks for a fresh read')
+  assert.deepEqual(calls[1][0], ['a'], 'the row that carries its own title is not read')
+  assert.deepEqual(fresh.map((c) => [c.sessionId, c.title]), [['a', 'T a'], ['b', 'Row title']])
+  assert.deepEqual(normal.map((c) => c.title), ['T a', 'Row title'])
+})
+
+test('fresh: true with titles that are unread or late still fails closed (titleUnread) within the 3 s cap', async () => {
+  const controller = controllerOf([item('a')])
+  const t0 = Date.now()
+  const out = await listFollowUpSessions({ controller, registry: registry(), titlesOf: () => new Promise(() => {}), fresh: true })
+  assert.equal(out[0].titleUnread, true)
+  assert.ok(Date.now() - t0 < 3600, 'cut off at about 3 s')
 })

@@ -405,5 +405,21 @@
   "test/pr-chase-wiring.test.mjs",
   "test/pr-chase-proxy.test.mjs",
   "test/client-pr-chase.test.mjs",
-  "test/client-pr-chase-dialog.test.mjs"
+  "test/client-pr-chase-dialog.test.mjs",
+  "test/pr-follow-core.test.mjs",
+  "test/pr-follow-scripts.test.mjs",
+  "test/pr-follow-run.test.mjs",
+  "test/pr-follow-server.test.mjs",
+  "test/pr-follow-wiring.test.mjs",
+  "test/pr-follow-proxy.test.mjs",
+  "test/hub-queue-pr-follow.test.mjs",
+  "test/client-pr-follow.test.mjs",
+  "test/pr-follow-rereview-core.test.mjs",
+  "test/pr-follow-votes-script.test.mjs",
+  "test/pr-follow-rereview.test.mjs",
+  "test/pr-follow-archive.test.mjs",
+  "test/pr-follow-rereview-route.test.mjs",
+  "test/pr-follow-rereview-wiring.test.mjs",
+  "test/client-pr-follow-rereview.test.mjs",
+  "test/follow-up-limit-clamp.test.mjs"
 ]

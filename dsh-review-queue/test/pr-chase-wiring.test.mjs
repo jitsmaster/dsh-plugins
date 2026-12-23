@@ -193,3 +193,14 @@ test('prChase: false leaves the queue without prChaseStart and prChaseProgress',
   const { queue } = setup(t, { prChase: false })
   assert.equal(queue.prChaseStart, undefined); assert.equal(queue.prChaseProgress, undefined)
 })
+
+test('the PR chase session lookup still sees only the newest 60 sessions, while PR Follow sees a session at position 120', async (t) => {
+  const titles = Array.from({ length: 150 }, (_v, n) => (n === 120 ? 'PR 7' : 'Other session ' + n))
+  const followRow = { id: 7, repo: 'CTnP-QA', title: 't', author: { name: 'Bo Li' }, created: '2026-12-01T10:00:00Z', required: true, myVote: 0 }
+  const follow = { run: async (script) => ({ code: 0, stdout: script.endsWith('scan.ps1') ? JSON.stringify([followRow]) : '{}' }), env: { AZURE_DEVOPS_EXT_PAT: 'x' } }
+  const { queue, prompts } = setup(t, { prFollowDeps: follow }, { rows: [row({ mergeStatus: 'conflicts' })], titles })
+  assert.notEqual((await queue.prChaseAct([{ prId: 7, kind: 'address' }])).results[0].result, 'prompted', 'beyond the newest 60: the session is not found')
+  assert.equal(prompts.length, 0)
+  const { queue: followQueue } = setup(t, { prFollowDeps: follow }, { titles: titles.map((title) => (title === 'PR 7' ? 'Review PR 7' : title)) })
+  assert.equal((await followQueue.prFollowScan()).rows[0].sessionId, 's120', 'PR Follow reads up to 500')
+})

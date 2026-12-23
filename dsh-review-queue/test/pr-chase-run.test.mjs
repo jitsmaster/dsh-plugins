@@ -259,6 +259,11 @@ test('defaultRun: a child that dies at once with a 2 MB input resolves a nonzero
     assert.notEqual(r.code, 0); assert.equal(typeof r.stdout, 'string'); assert.deepEqual(errors, []) // pwsh itself prints its usage to stdout for a missing script, so the text is not asserted
   } finally { process.off('uncaughtException', on) }
 })
+test('defaultRun lives in chase-shared.js and pr-chase-run.js re-exports the same function', async () => {
+  const shared = await import('../chase-shared.js')
+  assert.equal(typeof shared.defaultRun, 'function')
+  assert.equal(shared.defaultRun, defaultRun)
+})
 test('scan and act never reject: a malformed row gives scan-failed', async () => {
   const s = setup({ rows: [base(1, { reviewers: [null] })] })
   assert.deepEqual(await s.p.scan(), { ok: false, error: 'scan-failed' })
@@ -324,6 +329,17 @@ test('new-session with a workspace waits until the session really started; a fai
   assert.equal((await slow.p.act([{ prId: 5, kind: 'new-session' }])).results[0].result, 'starting-slow')
 })
 
+test('PR chase default sleep is a ref\'d timer (not the unref\'d PR Follow sleep)', async () => {
+  const ws = [{ id: 'w1', title: 'CTnP-QA', path: 'D:\\x' }]
+  const run = async (script) => ({ code: 0, stdout: script.endsWith('scan.ps1') ? JSON.stringify([base(5, { mergeStatus: 'conflicts' })]) : '{}' })
+  const p = createPrChase({ run, env: { AZURE_DEVOPS_EXT_PAT: 'x' }, scriptsDir: 'S', rcEnvFile: 'E', log() {}, io: { read: () => undefined, write() {} }, workspacesOf: () => ws, todoStateOf: () => ({ state: 'starting' }), pollMs: 1, startWaitMs: 3, addTodo: async () => ({ ok: true, id: 't1' }) })
+  const real = globalThis.setTimeout; const timers = []
+  globalThis.setTimeout = (...a) => { const t = real(...a); timers.push(t); return t }
+  try { await p.act([{ prId: 5, kind: 'new-session' }]) } finally { globalThis.setTimeout = real }
+  const sleeps = timers.filter((t) => t.hasRef !== undefined)
+  assert.ok(sleeps.length > 0, 'the poll loop slept')
+  assert.ok(sleeps.every((t) => t.hasRef()), 'every default-sleep timer keeps the process alive')
+})
 // ---- actioned marks: an action that was taken is flagged on the row, cannot be taken again, and the flag survives a rescan until the PR's state changes or the PR is gone ----
 const LASKA = 'laska.fitzhugh@ingeniux.com'
 const dmRow = (over = {}) => base(1, { reviewers: [rev('Laska Fitzhugh', 0)], ...over })

@@ -89,3 +89,86 @@ test('the card and the phone word the pr-open refusal', async () => {
   assert.match(client, /"pr-open": "[^"]*pull request[^"]*"/)
   assert.match(client, /"pr-open": "[^"]*handed over[^"]*"/, 'the wording also covers a PR that was just created and is being handed over')
 })
+
+// archiveSessionById is the PR Follow approval archive: it fails closed (no archive while the PR guard cannot answer, or while the session asks the user something).
+test('archiveSessionById: a PR guard that throws refuses the archive (pr-guard-failed) and nothing is closed; the Archive button keeps its old behavior', async () => {
+  const guard = { check: async () => { throw new Error('guard broke') } }
+  const { store, queue, calls } = setup({ prGuard: guard })
+  const open = store.add({ type: 'completed', sessionId: 's1' })
+  const out = await queue.archiveSessionById('s1')
+  assert.equal(out.ok, false); assert.equal(out.error, 'pr-guard-failed')
+  assert.deepEqual(calls, []); assert.equal(store.get(open.id).status, 'open')
+  assert.deepEqual(await queue.archiveSession(open.id), { ok: true }, 'the button path is unchanged: a throwing guard protects nothing there')
+})
+
+test('archiveSessionById: a guard that protects the session refuses with pr-open, a clear guard archives, no guard at all archives', async () => {
+  const protectedOne = setup({ prGuard: { check: async () => ({ protected: true, prId: 9, status: 'active' }) } })
+  assert.equal((await protectedOne.queue.archiveSessionById('s1')).error, 'pr-open'); assert.deepEqual(protectedOne.calls, [])
+  const clear = setup({ prGuard: { check: async () => ({ protected: false }) } })
+  assert.deepEqual(await clear.queue.archiveSessionById('s1'), { ok: true }); assert.deepEqual(clear.calls, [['s1', { stopActivity: true }]])
+  const none = setup()
+  assert.deepEqual(await none.queue.archiveSessionById('s1'), { ok: true })
+})
+
+test('archiveSessionById: an open question or permission card of the session refuses the archive (session-asking) and leaves every card open', async () => {
+  for (const type of ['question', 'permission']) {
+    const { store, queue, calls } = setup()
+    const ask = store.add({ type, sessionId: 's1' })
+    const done = store.add({ type: 'completed', sessionId: 's1' })
+    assert.deepEqual(await queue.archiveSessionById('s1'), { ok: false, error: 'session-asking' }, type)
+    assert.deepEqual(calls, [], type)
+    assert.equal(store.get(ask.id).status, 'open'); assert.equal(store.get(done.id).status, 'open')
+  }
+})
+
+test('archiveSessionById: a question, permission or busy card that appears during the guard await still refuses the archive (re-checked just before archiving)', async () => {
+  for (const [type, error] of [['question', 'session-asking'], ['permission', 'session-asking'], ['onhold', 'session-busy']]) {
+    let store
+    const s = setup({ prGuard: { check: async () => { store.add({ type, sessionId: 's1' }); return { protected: false } } } })
+    store = s.store
+    const done = store.add({ type: 'completed', sessionId: 's1' })
+    assert.deepEqual(await s.queue.archiveSessionById('s1'), { ok: false, error }, type)
+    assert.deepEqual(s.calls, [], type)
+    assert.equal(store.get(done.id).status, 'open', type)
+  }
+})
+test('archiveSessionById: a card of another session, or a resolved question, does not block; the completed card is closed as before', async () => {
+  const { store, queue, calls } = setup()
+  store.add({ type: 'question', sessionId: 's2' })
+  const old = store.add({ type: 'question', sessionId: 's1' }); store.resolve(old.id, { kind: 'answered', by: 'card' })
+  const done = store.add({ type: 'completed', sessionId: 's1' })
+  assert.deepEqual(await queue.archiveSessionById('s1'), { ok: true })
+  assert.deepEqual(calls, [['s1', { stopActivity: true }]])
+  assert.deepEqual(store.get(done.id).resolution, { kind: 'archived', by: 'card' })
+})
+test('archiveSessionById: any other open card of the session (held, paused, todo, pr-status) refuses the archive as session-busy; the Archive button path is unchanged', async () => {
+  for (const type of ['onhold', 'paused', 'todo', 'pr-status']) {
+    const { store, queue, calls } = setup()
+    const busy = store.add({ type, sessionId: 's1' })
+    const done = store.add({ type: 'completed', sessionId: 's1' })
+    assert.deepEqual(await queue.archiveSessionById('s1'), { ok: false, error: 'session-busy' }, type)
+    assert.deepEqual(calls, [], type)
+    assert.equal(store.get(busy.id).status, 'open', type); assert.equal(store.get(done.id).status, 'open', type)
+    const btn = setup()
+    const b = btn.store.add({ type, sessionId: 's1' }); const d = btn.store.add({ type: 'completed', sessionId: 's1' })
+    if (type !== 'todo') assert.deepEqual(await btn.queue.archiveSession(d.id), { ok: true }, 'button path: ' + type)
+    assert.ok(b)
+  }
+})
+
+test('archiveSessionById: completed, pr-merged and archive cards do not make the session busy; a busy card of another session does not either', async () => {
+  const { store, queue, calls } = setup()
+  store.add({ type: 'completed', sessionId: 's1' }); store.add({ type: 'pr-merged', sessionId: 's1', payload: { prId: 1, followUps: [] } }); store.add({ type: 'archive', sessionId: 's1' })
+  store.add({ type: 'paused', sessionId: 's2' })
+  assert.deepEqual(await queue.archiveSessionById('s1'), { ok: true })
+  assert.deepEqual(calls, [['s1', { stopActivity: true }]])
+})
+
+test('archiveSessionById takes a stopActivity option: false is passed to the registry, the default stays true', async () => {
+  const off = setup()
+  assert.deepEqual(await off.queue.archiveSessionById('s1', { stopActivity: false }), { ok: true })
+  assert.deepEqual(off.calls, [['s1', { stopActivity: false }]])
+  const dflt = setup()
+  await dflt.queue.archiveSessionById('s1', {})
+  assert.deepEqual(dflt.calls, [['s1', { stopActivity: true }]])
+})

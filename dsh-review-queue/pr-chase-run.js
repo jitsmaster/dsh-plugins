@@ -1,16 +1,14 @@
-import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { decorate, isEmail, safeName, promptText } from './pr-chase.js'
+import { REPO, BRANCH, isPrId, defaultRun, workspaceFor as workspaceIn } from './chase-shared.js'
 
 const MAX_ACTIONS = 30
+const refSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) // a ref'd timer, as before PR Follow existed (chase-shared's defaultSleep is unref'd and stays for PR Follow)
 const KINDS = new Set(['dm', 'merge', 'address', 'new-session'])
-const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/
-const REPO = /^[A-Za-z0-9._-]{1,64}$/
 const SHA1 = /^[0-9a-f]{40}$/
 const GREETING_NAME = /^[\p{L}][\p{L}'’.-]{0,29}$/u
 const withoutPat = (env) => Object.fromEntries(Object.entries(env ?? {}).filter(([k]) => k.toUpperCase() !== 'AZURE_DEVOPS_EXT_PAT'))
 const PR_URL = 'https://ingeniuxdev.visualstudio.com/DefaultCollection/Ingeniux/_git/'
-const isPrId = (v) => Number.isInteger(v) && v > 0 && v < 1_000_000_000
 // An action that was taken is remembered per PR + kind (+ reviewer) with the state it was taken in (class + scanned commit): it stays flagged across rescans and restarts until the PR's state changes or the PR is gone.
 const MARK_KEY = /^\d{1,9}\|(?:dm|merge|address|new-session)\|[^|]{0,256}$/
 const MAX_MARKS = 500
@@ -37,18 +35,9 @@ function marksOf(st) {
   return out
 }
 
-/** Runs a PowerShell script with no shell; the child is killed at the timeout. Resolves { code, stdout } and never rejects. */
-export function defaultRun(script, args, { env = process.env, timeoutMs = 90_000, input } = {}) {
-  return new Promise((resolve) => {
-    const child = execFile('pwsh', ['-NoProfile', '-File', script, ...args], { env, timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }, (error, stdout, stderr) => {
-      resolve({ code: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '').slice(0, 200), timedOut: !!error?.killed })
-    })
-    child.stdin?.on('error', () => {}) // a child that dies first must not crash the host with EPIPE/EOF
-    if (input !== undefined) child.stdin?.end(input, 'utf8'); else child.stdin?.end()
-  })
-}
+export { defaultRun } // kept so existing importers of pr-chase-run.js still work
 
-export function createPrChase({ run = defaultRun, env = process.env, scriptsDir, rcEnvFile, now = Date.now, log = () => {}, io, sessionsOf = async () => [], workspacesOf = () => [], todoStateOf, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 500, startWaitMs = 120_000, sendPrompt = async () => { throw new Error('no controller') }, addTodo, afterMerge, afterMergeTimeoutMs = 60_000, stuckMinutes = 60, dmWindowMs = 4 * 3600_000, scanTimeoutMs = 90_000, mergeTimeoutMs = 150_000 }) {
+export function createPrChase({ run = defaultRun, env = process.env, scriptsDir, rcEnvFile, now = Date.now, log = () => {}, io, sessionsOf = async () => [], workspacesOf = () => [], todoStateOf, sleep = refSleep, pollMs = 500, startWaitMs = 120_000, sendPrompt = async () => { throw new Error('no controller') }, addTodo, afterMerge, afterMergeTimeoutMs = 60_000, stuckMinutes = 60, dmWindowMs = 4 * 3600_000, scanTimeoutMs = 90_000, mergeTimeoutMs = 150_000 }) {
   const say = (kind, prId, result) => { try { log('pr-chase: ' + kind + ' PR ' + prId + ' -> ' + result) } catch { /* logging never breaks an action */ } }
   const script = (n) => join(scriptsDir, n)
   let flight
@@ -162,13 +151,7 @@ export function createPrChase({ run = defaultRun, env = process.env, scriptsDir,
     return { result: 'merge-rejected', detail: why.replace(/\s+/g, ' ').slice(0, 200) }
   }
 
-  /** The workspace a repo belongs to: the one whose title or folder is the repo name (whole word, any case); undefined when none or several. */
-  const workspaceFor = (repo) => {
-    let list = []; try { list = workspacesOf() ?? [] } catch { return undefined }
-    const want = String(repo).toLowerCase()
-    const hits = list.filter((w) => [w.title, String(w.path ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).pop()].some((n) => String(n ?? '').toLowerCase() === want))
-    return hits.length === 1 ? hits[0] : undefined
-  }
+  const workspaceFor = (repo) => workspaceIn(workspacesOf, repo)
 
   /** Prompts the PR's own session with the steps this PR needs. Sent at once: the user's Confirm in the PR chase dialog is the approval. */
   async function address(row) {

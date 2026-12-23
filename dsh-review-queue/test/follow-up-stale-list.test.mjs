@@ -46,3 +46,18 @@ test('the stale list is a copy: changing what was given does not change the memo
   const again = await listFollowUpSessions({ controller: failing(), memory })
   assert.deepEqual(again.map((s) => [s.sessionId, s.title]), [['a', 'Untitled session']])
 })
+
+test('fresh: true never gives the stale list: a failed or timed-out list is [] even with a recent good one in memory', async () => {
+  const memory = {}
+  const logs = []
+  let t = 1000
+  const deps = { memory, now: () => t, log: (l) => logs.push(l) }
+  await listFollowUpSessions({ controller: okController([item('a', 2)]), ...deps })
+  t += 1000
+  assert.deepEqual(await listFollowUpSessions({ controller: failing(), fresh: true, ...deps }), [])
+  assert.doesNotMatch(logs.join('\n'), /is given/)
+  assert.deepEqual((await listFollowUpSessions({ controller: failing(), ...deps })).map((s) => s.sessionId), ['a'], 'without fresh the stale list is still given')
+  const slow = { list: () => new Promise(() => {}) }
+  assert.deepEqual(await listFollowUpSessions({ controller: slow, fresh: true, totalMs: 30, listTimeoutMs: 10, ...deps }), [])
+  assert.deepEqual(await listFollowUpSessions({ controller: okController([item('b', 3)]), fresh: true, ...deps }).then((l) => l.map((s) => s.sessionId)), ['b'], 'a working list is given as usual')
+})

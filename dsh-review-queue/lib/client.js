@@ -640,6 +640,8 @@ window.__ModuleLoader__.load({
 		const isFollowUpForm = (f) => !!f && f.mode === "followup";
 		/** True when the todo form shows its third tab, PR chase (a table of the user's own PRs; it has no text, workspace or tune). */
 		const isChaseForm = (f) => !!f && f.mode === "chase";
+		/** True when the todo form shows its fourth tab, PR Follow (a read-only table of the PRs the user is asked to review; it has no text, workspace or tune). */
+		const isPrFollowForm = (f) => !!f && f.mode === "prfollow";
 // Images pasted into the New session form: png, jpeg, webp or gif, at most IMAGE_MAX of up to IMAGE_BYTES each (the server checks the same again).
 const IMAGE_MAX = 5;
 const IMAGE_BYTES = 8 * 1024 * 1024;
@@ -962,7 +964,7 @@ function imageFilesOf(data) {
 				const j = JSON.parse(storage.get(LS.todoDraft) || "null");
 				if (!j || typeof j !== "object" || Array.isArray(j)) return form;
 				const str = (v) => (typeof v === "string" ? v : "");
-				return { ...form, open: j.open === true, text: str(j.text), workspaceId: str(j.workspaceId), sparc: j.sparc === true, effort: str(j.effort), mode: j.mode === "followup" ? "followup" : j.mode === "chase" ? "chase" : "new", followUp: str(j.followUp), ...(str(j.original) ? { original: j.original } : {}) };
+				return { ...form, open: j.open === true, text: str(j.text), workspaceId: str(j.workspaceId), sparc: j.sparc === true, effort: str(j.effort), mode: j.mode === "followup" ? "followup" : j.mode === "chase" ? "chase" : j.mode === "prfollow" ? "prfollow" : "new", followUp: str(j.followUp), ...(str(j.original) ? { original: j.original } : {}) };
 			} catch (_e) { return form; }
 		}
 		const saved = loadSaved();
@@ -971,7 +973,7 @@ function imageFilesOf(data) {
 			snap: null, error: null, skew: 0, expanded: savedToggles.expanded, drafts: saved.drafts, replies: saved.replies, replyImages: {}, replyOpen: savedToggles.reply, busy: {}, errors: {},
 			selected: null, fresh: {}, hold: null, showResolved: false, showHeld: false, showPhone: false, showRules: false, dialog: null, phoneFrom: "waiting", rulesBusy: {}, rulesConfirm: null, rulesError: undefined, triageRules: undefined, triageRulesError: undefined, aiOpen: {}, resOpen: {}, lateOpen: savedToggles.late, filter: { type: "all", query: "", resolvedBy: "all", resolvedType: "all" }, overlay: storage.get(LS.overlay) === "1",
 			todoForm: loadTodoForm(), workspaces: null, efforts: null, followSessions: null, todoPick: {}, tipDeeper: {}, tipTopic: "", tipUse: { open: false, workspaceId: "" }, tipTicked: {},
-			resumeAll: null, scanNote: undefined, scanning: false, prChase: { scanning: false, rows: undefined, scannedAt: undefined, error: undefined, ticks: {}, running: false, results: {}, dialog: false }, panel: { open: false, view: undefined, params: undefined }, changes: {},
+			resumeAll: null, scanNote: undefined, scanning: false, prChase: { scanning: false, rows: undefined, scannedAt: undefined, error: undefined, ticks: {}, running: false, results: {}, dialog: false }, prFollow: { scanning: false, rows: undefined, scannedAt: undefined, error: undefined, archived: undefined, reviewing: undefined, results: {} }, panel: { open: false, view: undefined, params: undefined }, changes: {},
 		};
 		const listeners = new Set();
 		let version = 0;
@@ -991,7 +993,7 @@ function imageFilesOf(data) {
 		/** Writes the todo form draft NOW (no timer: a crash right after a keystroke must not lose it). The text is never shortened. */
 		function saveTodoForm() {
 			const f = state.todoForm;
-			storage.set(LS.todoDraft, JSON.stringify({ text: f.text, workspaceId: f.workspaceId, sparc: !!f.sparc, ...(f.effort ? { effort: f.effort } : {}), open: !!f.open, ...(isFollowUpForm(f) ? { mode: "followup" } : {}), ...(isChaseForm(f) ? { mode: "chase" } : {}), ...(f.followUp ? { followUp: f.followUp } : {}), ...(f.original ? { original: f.original } : {}) }));
+			storage.set(LS.todoDraft, JSON.stringify({ text: f.text, workspaceId: f.workspaceId, sparc: !!f.sparc, ...(f.effort ? { effort: f.effort } : {}), open: !!f.open, ...(isFollowUpForm(f) ? { mode: "followup" } : {}), ...(isChaseForm(f) ? { mode: "chase" } : {}), ...(isPrFollowForm(f) ? { mode: "prfollow" } : {}), ...(f.followUp ? { followUp: f.followUp } : {}), ...(f.original ? { original: f.original } : {}) }));
 		}
 		/** The page going away or to the background saves the draft once more; returns the remover. */
 		function installDraftFlush(win, doc) {
@@ -1492,9 +1494,9 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		const workspacesNote = (list) => (Array.isArray(list) && !list.length ? "No workspace is listed yet (the app may still be loading them). Choose for me works without one." : undefined);
 		// Each tune takes a number; closing or reopening the form takes the next one, so the answer of a tune from before is ignored and cannot overwrite the saved draft.
 		let tuneSeq = 0;
-		function openTodoForm() { if (!state.todoForm.open) tuneSeq++; patchForm({ open: true, error: undefined }); if (isFollowUpForm(state.todoForm)) loadFollowSessions(); else if (!isChaseForm(state.todoForm)) { loadWorkspaces(); loadEfforts(); } }
-		/** The switch of the form: New session (the dropdown needs the workspaces) or Follow up (its dropdown needs the sessions, never the workspaces). */
-		function setTodoMode(mode) { patchForm({ mode: mode === "followup" ? "followup" : mode === "chase" ? "chase" : "new", error: undefined }); if (state.prChase.dialog) set({ prChase: { ...state.prChase, dialog: false } }); if (mode === "chase") return; if (mode === "followup") loadFollowSessions(); else { ensureWorkspaces(); loadEfforts(); } }
+		function openTodoForm() { if (!state.todoForm.open) tuneSeq++; patchForm({ open: true, error: undefined }); if (isFollowUpForm(state.todoForm)) loadFollowSessions(); else if (!isChaseForm(state.todoForm) && !isPrFollowForm(state.todoForm)) { loadWorkspaces(); loadEfforts(); } } // PR Follow: no scan here, the scan also archives and runs only from the Scan button or a click on the tab
+		/** The switch of the form: New session (the dropdown needs the workspaces), Follow up (its dropdown needs the sessions, never the workspaces), PR chase or PR Follow (a table; PR Follow scans when it has no rows yet). */
+		function setTodoMode(mode) { patchForm({ mode: mode === "followup" ? "followup" : mode === "chase" ? "chase" : mode === "prfollow" ? "prfollow" : "new", error: undefined }); if (state.prChase.dialog) set({ prChase: { ...state.prChase, dialog: false } }); if (mode === "chase") return; if (mode === "prfollow") { scanPrFollowIfEmpty(); return; } if (mode === "followup") loadFollowSessions(); else { ensureWorkspaces(); loadEfforts(); } }
 		/** Hides the form. Does nothing while an add is in flight (the Cancel button is disabled then too): a refusal must find the form open to show its reason. */
 		function closeTodoForm() { if (state.todoForm.busy) return; tuneSeq++; patchForm({ open: false, error: undefined, tuning: false, questions: undefined }); if (state.prChase.dialog) set({ prChase: { ...state.prChase, dialog: false } }); }
 		// ---- The PR chase tab of the form: the server scans the user's own PRs and says per row what can be done (row.actions); nothing here decides that ----
@@ -1618,6 +1620,50 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		function showPrChaseDialog() { if (chaseHasListing(state.prChase)) set({ prChase: { ...state.prChase, dialog: true } }); }
 		/** Closes the listing dialog; the rows and the ticks stay. Works while a job runs: the job goes on and the form pane shows its live message. */
 		function closePrChaseDialog() { set({ prChase: { ...state.prChase, dialog: false } }); }
+		// ---- The PR Follow tab of the form: the server lists the PRs the user is asked to review and has not approved (row.status is its own text); Re-review prompts the "Review PR <id>" session or starts one. Nothing here decides what is listed ----
+		/** The words of each error code of the two PR Follow routes. */
+		const FOLLOW_ERRORS = { "no-pat": "Set AZURE_DEVOPS_EXT_PAT for the DSH server, then refresh.", "scan-failed": "The scan failed. Try again.", busy: "Another re-review is still running.", unavailable: "PR Follow is switched off or not available in this app.", "bad-input": "That request was not valid." };
+		/** The sentence of each result of the re-review route. Only these fixed sentences are shown, never the text of the answer. */
+		const FOLLOW_RESULTS = { prompted: "Prompt sent to the review session", "session-started": "New review session started", "session-queued": "New session card queued: pick the workspace in the queue", "starting-slow": "The session is still starting; it will show in the sidebar", changed: "This PR changed since the scan; nothing done", "already-requested": "Already requested a moment ago", failed: "Failed" };
+		const FOLLOW_RESCAN = new Set(["prompted", "session-started", "session-queued", "starting-slow"]); // the results after which the list is scanned again (the session link appears)
+		const FOLLOW_FAILED = "The re-review failed. Try again.";
+		/** table[key] for a key the table itself has; any other value (a code named like an object member, a hostile text, a non-string) gives the fallback. */
+		const followWords = (table, key, fallback) => (typeof key === "string" && Object.hasOwn(table, key) ? table[key] : fallback);
+		const FOLLOW_ARCHIVED_MAX = 30; // the most ids one pass archives: same as MAX_VOTE_IDS in pr-follow-run.js (votes.ps1 refuses more)
+		/** The ids the last scan archived the review session of: integers only (at most FOLLOW_ARCHIVED_MAX), so nothing else of the answer reaches the page. */
+		const followArchived = (v) => { const ids = Array.isArray(v) ? v.filter((id) => Number.isInteger(id) && id > 0).slice(0, FOLLOW_ARCHIVED_MAX) : []; return ids.length ? ids : undefined; };
+		/** Scans the PRs to review: stores the rows, the time and the archived ids; an error becomes words and the rows of the last good scan stay. Does nothing while a scan runs. */
+		async function loadPrFollow() {
+			if (state.prFollow.scanning) return;
+			set({ prFollow: { ...state.prFollow, scanning: true, error: undefined } });
+			try {
+				const { res, j } = await chasePost("/v1/pr-follow/scan");
+				if (res.ok && j && j.ok) set({ prFollow: { ...state.prFollow, scanning: false, rows: Array.isArray(j.rows) ? j.rows : [], scannedAt: j.scannedAt, archived: followArchived(j.archived) } });
+				else set({ prFollow: { ...state.prFollow, scanning: false, error: res.status === 404 ? OLD_SERVER : followWords(FOLLOW_ERRORS, j && j.error, FOLLOW_ERRORS["scan-failed"]) } });
+			} catch (_e) { set({ prFollow: { ...state.prFollow, scanning: false, error: FOLLOW_ERRORS["scan-failed"] } }); }
+		}
+		/** Opening the tab scans when there is nothing to show yet; rows that are there already stay until Refresh. */
+		function scanPrFollowIfEmpty() { const p = state.prFollow; if (!p.scanning && !(p.rows && p.rows.length)) loadPrFollow(); }
+		/** Re-review of one PR: the server re-scans, then prompts the PR's "Review PR <id>" session or starts one. One at a time (the server does one at a time too). The row shows one fixed sentence; a result that made a session scans the list again so its Open session link appears. */
+		async function rereviewPrFollow(prId) {
+			if (!Number.isInteger(prId) || state.prFollow.reviewing !== undefined) return;
+			const others = { ...state.prFollow.results };
+			delete others[prId];
+			set({ prFollow: { ...state.prFollow, reviewing: prId, results: others } });
+			const settle = (text) => set({ prFollow: { ...state.prFollow, reviewing: undefined, results: { ...state.prFollow.results, [prId]: text } } });
+			let again = false;
+			try {
+				const { res, j } = await chasePost("/v1/pr-follow/rereview", { prId });
+				if (res.ok && j && j.ok) { again = typeof j.result === "string" && FOLLOW_RESCAN.has(j.result); settle(followWords(FOLLOW_RESULTS, j.result, "Done")); }
+				else settle(res.status === 404 ? OLD_SERVER : followWords(FOLLOW_ERRORS, j && j.error, FOLLOW_FAILED));
+			} catch (_e) { settle(FOLLOW_FAILED); }
+			if (again) await loadPrFollow();
+		}
+		/** Opens the "Review PR <id>" session of a row like Open session on a card. Does nothing without a session id or a host that can open sessions. */
+		function openFollowSession(row) {
+			if (!row || typeof row.sessionId !== "string" || !row.sessionId) return;
+			openSession({ id: "follow-" + String(row.id), sessionId: row.sessionId });
+		}
 		// ---- Pasted images of the New session form (never part of the saved draft: the files live on the PC until the todo starts) ----
 		let imageEpoch = 0; // a new number whenever the images are cleared: an upload that was on its way then is dropped
 		const revokeUrl = (im) => { try { if (im && im.url) window.URL.revokeObjectURL(im.url); } catch (_e) { /* no object URLs here */ } };
@@ -2759,7 +2805,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		}
 
 		/** The PR link of a row: only for an integer id and a plain repo name, so ADO text can never change where it points. */
-		const chaseHref = (row) => (Number.isInteger(row.id) && typeof row.repo === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(row.repo) ? "https://ingeniuxdev.visualstudio.com/DefaultCollection/Ingeniux/_git/" + row.repo + "/pullrequest/" + row.id : undefined);
+		const chaseHref = (row) => (Number.isInteger(row.id) && typeof row.repo === "string" && /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,64}$/.test(row.repo) ? "https://ingeniuxdev.visualstudio.com/DefaultCollection/Ingeniux/_git/" + row.repo + "/pullrequest/" + row.id : undefined);
 		/** The listing inside the PR chase dialog: the error, a table of the PRs (PR, Status, To complete, Do) with a checkbox per offered action, and the results of PRs that are no longer listed. All ADO text is a React text child, never HTML. */
 		function chaseListing(p, rows, lock) {
 			// A result whose PR is no longer in the scan (a merged PR drops out of the active list) is listed under the table so it is not lost.
@@ -2856,6 +2902,45 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 						h("button", { type: "button", className: "rq-btn", onClick: closePrChaseDialog }, "Close"))));
 		}
 
+		/** One PR of the PR Follow table. All ADO text is a React text child, never HTML; the PR links only for an integer id and a plain repo name. */
+		function followRow(r, p, now, i) {
+			const href = chaseHref(r);
+			const created = Date.parse(r.created);
+			const result = Object.hasOwn(p.results, r.id) && typeof p.results[r.id] === "string" ? p.results[r.id] : undefined;
+			const hasSession = typeof r.sessionId === "string" && !!r.sessionId;
+			return h("tr", { key: i },
+				h("td", null, href ? h("a", { href, target: "_blank", rel: "noopener noreferrer" }, "#" + r.id) : h("span", null, "#" + String(r.id)), h("div", { className: "rq-sub" }, String(r.title == null ? "" : r.title)), hostApi.openSession && hasSession ? h("button", { type: "button", className: "rq-link", "data-rq": "follow-open-session", title: "Open the review session of this PR", onClick: () => openFollowSession(r) }, "Open session ↗") : null),
+				h("td", null, String(r.author && r.author.name != null ? r.author.name : "")),
+				h("td", null, r.required === true ? "Required" : "Optional"),
+				h("td", null, String(r.status == null ? "" : r.status)),
+				h("td", null, Number.isFinite(created) ? fmtAge(now - created) : ""),
+				h("td", null,
+					h("button", { type: "button", className: "rq-btn", "data-rq": "follow-rereview", disabled: p.reviewing !== undefined, title: hasSession ? "Prompt the existing review session" : "Start a new review session", onClick: () => rereviewPrFollow(r.id) }, p.reviewing === r.id ? "Working…" : "Re-review"),
+					result ? h("div", { className: "rq-sub", "data-rq": "follow-rereview-result" }, result) : null));
+		}
+		/** The PR Follow tab of the form: Refresh, the scan stamp, the error, the sessions archived by the last scan, the count and the table of the PRs to review. */
+		function PrFollowPanel() {
+			const st = useStore();
+			const p = st.prFollow;
+			const rows = (p.rows || []).filter((r) => r && typeof r === "object");
+			const now = Date.now();
+			const required = rows.filter((r) => r.required === true).length;
+			return h("div", { className: "rq-chase" },
+				h("div", { className: "rq-row" },
+					h("button", { type: "button", className: "rq-btn", disabled: p.scanning, onClick: () => loadPrFollow() }, p.scanning ? "Scanning…" : p.rows ? "Refresh" : "Scan"),
+					typeof p.scannedAt === "number" ? h("span", { className: "rq-sub" }, "Scanned " + fmtAge(now - p.scannedAt)) : null),
+				p.error ? h("div", { className: "rq-err" }, p.error) : null,
+				(p.archived || []).map((id) => h("div", { key: "archived-" + id, className: "rq-sub", "data-rq": "follow-archived" }, "Archived the review session of PR " + id + " (approved)")),
+				rows.length ? h("div", { className: "rq-chase-found" }, rows.length + (rows.length === 1 ? " PR needs" : " PRs need") + " your review (" + required + " required)") : null,
+				p.rows && !rows.length ? h("div", { className: "rq-sub" }, "No PRs are waiting for your review.") : null,
+				rows.length ? h("table", { className: "rq-chase-table" },
+					h("thead", null, h("tr", null, ["PR", "Author", "Role", "Status", "Age", "Review"].map((c) => h("th", { key: c }, c)))),
+					h("tbody", null, rows.map((r, i) => followRow(r, p, now, i)))) : null,
+				h("div", { className: "rq-row" },
+					h("span", { className: "rq-grow" }),
+					h("button", { type: "button", className: "rq-link", onClick: closeTodoForm }, "Cancel")));
+		}
+
 		/** The "+ New todo" form: New session (the task, the workspace - "Choose for me" asks before anything starts - and Use SPARC) or Follow up (the text and which existing session, in words). */
 		function TodoForm() {
 			const st = useStore();
@@ -2864,8 +2949,9 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			const follow = isFollowUpForm(f);
 			const note = follow ? undefined : workspacesNote(st.workspaces);
 			const submitOnKey = (e) => { if (isSubmitKey(e.nativeEvent || e)) { e.preventDefault(); submitTodo(); } };
-			const tabs = tabList("Kind of todo", "rq-tabs sub", [{ id: "new", label: "New session", disabled: f.busy || f.tuning }, { id: "followup", label: "Follow up", disabled: f.busy || f.tuning }, { id: "chase", label: "PR chase", disabled: f.busy || f.tuning }], follow ? "followup" : isChaseForm(f) ? "chase" : "new", setTodoMode);
+			const tabs = tabList("Kind of todo", "rq-tabs sub", [{ id: "new", label: "New session", disabled: f.busy || f.tuning }, { id: "followup", label: "Follow up", disabled: f.busy || f.tuning }, { id: "chase", label: "PR chase", disabled: f.busy || f.tuning }, { id: "prfollow", label: "PR Follow", disabled: f.busy || f.tuning }], follow ? "followup" : isChaseForm(f) ? "chase" : isPrFollowForm(f) ? "prfollow" : "new", setTodoMode);
 			if (isChaseForm(f)) return h("div", { className: "rq-todoform" }, tabs, h(PrChasePanel), h(PrChaseDialog));
+			if (isPrFollowForm(f)) return h("div", { className: "rq-todoform" }, tabs, h(PrFollowPanel));
 			return h("div", { className: "rq-todoform" },
 				tabs,
 				h("textarea", { className: "rq-ta", autoFocus: true, placeholder: follow ? "What should the existing session do next? (Ctrl+Enter adds it)" : "What should the new session do? (Ctrl+Enter adds it)", value: f.text, disabled: f.busy || f.tuning, onChange: (e) => patchForm({ text: e.target.value, error: undefined }), onKeyDown: submitOnKey, onPaste: onPasteImages }),
@@ -3191,7 +3277,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 			// The right panel service is read when the button is used, not injected: a DSH without it must not keep this plugin from loading.
 			hostApi.sidebar = typeof ctx.get === "function" ? () => { try { const s = ctx.get("sidebarRight"); return s && typeof s.openTab === "function" ? s : undefined; } catch (_e) { return undefined; } } : undefined;
 			stopped = false;
-			if (state.todoForm.open) { if (isFollowUpForm(state.todoForm)) loadFollowSessions(); else if (!isChaseForm(state.todoForm)) { ensureWorkspaces(); loadEfforts(); } } // a draft restored open needs its dropdown (the workspaces, or for a follow-up the sessions); the PR chase tab has none
+			if (state.todoForm.open) { if (isFollowUpForm(state.todoForm)) loadFollowSessions(); else if (!isChaseForm(state.todoForm) && !isPrFollowForm(state.todoForm)) { ensureWorkspaces(); loadEfforts(); } } // a draft restored open needs its dropdown (the workspaces, or for a follow-up the sessions); the PR chase tab has none, and the PR Follow tab never scans on a restore (the scan also archives)
 			ctx.effect(() => { pollLoop(); return () => { stopped = true; if (pollCtl) pollCtl.abort(); }; }, "review-queue: polling");
 			ctx.effect(() => (typeof document === "undefined" || typeof document.addEventListener !== "function" ? () => {} : installRepoll(document)), "review-queue: visibility");
 			ctx.effect(mountOverlayRoot, "review-queue: overlay");
@@ -3216,7 +3302,7 @@ const followTitle = (list, id) => { const c = Array.isArray(list) && id ? list.f
 		Object.assign(exports.__test, { patchForm, openTodoForm, closeTodoForm, installDraftFlush, canTune, nextFormAfterTune, tuneTodo, undoTune, setTuneAnswer, applyTuneAnswers, skipTuneQuestions, revealSessionRow, setHostOpen: (fn) => { hostApi.openSession = fn; }, setHostSidebar: (fn) => { hostApi.sidebar = fn; }, openGitTab, viewChanges, canViewChanges, imageFilesOf, addImages, removeImage, clearImages, TodoForm, loadEfforts });
 		Object.assign(exports.__test, { hotkeyAction, installHotkey, act, errorText, openSession, resolvedOpenAction, isButtonClick, Panel, PhoneHost, loadPhonePanel, viewOf, setView, nextTabId, openDialog, closeDialog, overlayKey, setPhoneImporter: (fn) => { phoneImporter = fn; phonePanel = undefined; } });
 		Object.assign(exports.__test, { loadGitView, DreamBody });
-		Object.assign(exports.__test, { isChaseForm, openChaseSession, loadPrChase, tickPrChase, prChaseBody, prChaseSummary, runPrChase, PrChasePanel, PrChaseDialog, showPrChaseDialog, closePrChaseDialog, chaseCounts });
+		Object.assign(exports.__test, { isChaseForm, openChaseSession, loadPrChase, tickPrChase, prChaseBody, prChaseSummary, runPrChase, PrChasePanel, PrChaseDialog, showPrChaseDialog, closePrChaseDialog, chaseCounts, isPrFollowForm, loadPrFollow, rereviewPrFollow, PrFollowPanel });
 		Object.assign(exports.__test, { Overlay, registerPanelView, openPanel, closePanel, togglePanel, togglePanelFull, panelShown, panelAvailable, PanelPane, Head });
 		Object.assign(exports.__test, { cardText, isCommitCard, changeLinks, loadChanges, ChangesRow, DiffPanelView, confirmLeavePanel, isPanelDirty: () => panelDirty });
 		return module.exports;

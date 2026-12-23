@@ -4,7 +4,7 @@
  * not blank, not archived) and gives the candidates newest first, each with its title, workspace and, for the newest few, a one-line snippet
  * of its last message. It never throws: any failure gives [] (or the list without titles, workspaces or snippets) and one log line.
  *
- * @typedef {{ sessionId: string, title: string, workspaceId?: string, workspaceTitle?: string, updatedAt?: number, running?: boolean, snippet?: string, owner?: string }} Candidate
+ * @typedef {{ sessionId: string, title: string, workspaceId?: string, workspaceTitle?: string, updatedAt?: number, running?: boolean, titleUnread?: true, snippet?: string, owner?: string }} Candidate
  */
 import { readdir as listDirectory } from 'node:fs/promises'
 import { openSessionItems } from './sessions.js'
@@ -40,14 +40,15 @@ const folderNameOf = (cwd) => { if (typeof cwd !== 'string') return ''; const t 
 const errorText = (error) => oneLine(error?.message ?? error).slice(0, 120)
 
 /**
- * @param {{ memory?: { list?: object[], at?: number }, now?: () => number, staleMs?: number, controller?: { list?: Function }, registry?: any, titlesOf?: (ids: string[]) => Promise<Map<string, string>>, snippetsOf?: (ids: string[], signal?: AbortSignal, log?: (line: string) => void) => Promise<Map<string, string>>, archived?: Iterable<string>, query?: string, limit?: number, snippetLimit?: number, log?: (line: string) => void, totalMs?: number, listTimeoutMs?: number, snippetTimeoutMs?: number }} [deps]
+ * @param {{ memory?: { list?: object[], at?: number }, now?: () => number, staleMs?: number, controller?: { list?: Function }, registry?: any, titlesOf?: (ids: string[]) => Promise<Map<string, string>>, snippetsOf?: (ids: string[], signal?: AbortSignal, log?: (line: string) => void) => Promise<Map<string, string>>, archived?: Iterable<string>, query?: string, limit?: number, snippetLimit?: number, log?: (line: string) => void, totalMs?: number, listTimeoutMs?: number, snippetTimeoutMs?: number, fresh?: boolean }} [deps]
  *   totalMs: the one deadline of the whole answer (session list, titles and snippets share it; SESSIONS_APP_BUDGET_MS by default, below the hub's 6 s for the command). A list that has not
  *   answered by then gives []; titles or snippets that are late are left out and the candidates are returned without them.
+ *   fresh: true never answers a failed or timed-out read with the last good list (the answer is []), and re-reads the titles of the rows that carry none instead of using the titles cache (same cap; an unread title is titleUnread): for a caller that acts on the list (PR Follow archives from it).
  *   query: the words the user typed. When they hold a ticket / PR number (refNumbersOf) the titles are read first, and the snippets only when no title decides (the deterministic match
  *   of suggestSessionByRef needs none): reading a snippet decodes a session log. snippetsOf is given an AbortSignal that is aborted when the answer is given or the reader is given up on, and the log (the reader's own, if it was built with one, is used first).
  * @returns {Promise<Candidate[]>}
  */
-export async function listFollowUpSessions({ controller, registry, titlesOf, snippetsOf, archived, query, limit = FOLLOW_UP_LIMIT, snippetLimit = SNIPPET_LIMIT, log = () => {}, totalMs = SESSIONS_APP_BUDGET_MS, listTimeoutMs = LIST_TIMEOUT_MS, snippetTimeoutMs = SNIPPET_TIMEOUT_MS, memory, now = Date.now, staleMs = STALE_LIST_MS } = {}) {
+export async function listFollowUpSessions({ controller, registry, titlesOf, snippetsOf, archived, query, limit = FOLLOW_UP_LIMIT, snippetLimit = SNIPPET_LIMIT, log = () => {}, totalMs = SESSIONS_APP_BUDGET_MS, listTimeoutMs = LIST_TIMEOUT_MS, snippetTimeoutMs = SNIPPET_TIMEOUT_MS, memory, now = Date.now, staleMs = STALE_LIST_MS, fresh = false } = {}) {
   try {
     if (typeof controller?.list !== 'function') return []
     const deadline = Date.now() + totalMs
@@ -76,31 +77,37 @@ export async function listFollowUpSessions({ controller, registry, titlesOf, sni
     // The row's own title first; only the sessions whose row has none are read (a log fold, slow on a cold start).
     const rowTitles = new Map(open.map((i) => [i.sessionId, rowTitleOf(i)]).filter(([, t]) => t))
     const unread = ids.filter((id) => !rowTitles.has(id))
+    // fresh: the caller acts on the title (PR Follow archives), so the titles cache is bypassed too (a rename inside its ttl must be seen); same cap, an unread title still falls back to titleUnread.
+    const titleReader = fresh && typeof titlesOf === 'function' ? (forIds) => titlesOf(forIds, { fresh: true }) : titlesOf
     const titled = (read) => new Map([...rowTitles, ...[...read].filter(([id, t]) => !rowTitles.has(id) && oneLine(t))])
     let titles, snippets
     if (refNumbersOf(query).size || isSessionIdWords(query)) {
       // A number of the words may decide on the titles alone: then no log is read for a snippet.
-      titles = titled(await optional(titlesOf, unread, TITLES_TIMEOUT_MS, 'titles'))
+      titles = titled(await optional(titleReader, unread, TITLES_TIMEOUT_MS, 'titles'))
       const named = open.map((i) => ({ sessionId: i.sessionId, title: oneLine(titles.get(i.sessionId)) }))
       snippets = suggestSessionByRef(query, named) ? new Map() : await optional(snippetsOf, asked, snippetTimeoutMs, 'snippets')
     } else {
       let read
-      [read, snippets] = await Promise.all([optional(titlesOf, unread, TITLES_TIMEOUT_MS, 'titles'), optional(snippetsOf, asked, snippetTimeoutMs, 'snippets')])
+      [read, snippets] = await Promise.all([optional(titleReader, unread, TITLES_TIMEOUT_MS, 'titles'), optional(snippetsOf, asked, snippetTimeoutMs, 'snippets')])
       titles = titled(read)
     }
     const workspaces = listWorkspaces(() => registry) ?? []
-    const workspaceOf = (id) => workspaces.find((w) => w.sessionIds.includes(id))
+    const workspaceById = new Map() // sessionId -> workspace; the first workspace holding an id wins
+    for (const w of workspaces) for (const sid of w.sessionIds) if (!workspaceById.has(sid)) workspaceById.set(sid, w)
 
     const result = open.map((i) => {
       const title = oneLine(titles.get(i.sessionId))
-      const ws = workspaceOf(i.sessionId)
+      const ws = workspaceById.get(i.sessionId)
       const snippet = asked.includes(i.sessionId) && typeof snippets.get(i.sessionId) === 'string' ? oneLine(snippets.get(i.sessionId)).slice(0, SNIPPET_CHARS) : ''
       return {
         sessionId: i.sessionId,
         title: title || folderNameOf(i.cwd) || UNTITLED,
         ...(ws ? { workspaceId: ws.id, workspaceTitle: ws.title } : {}),
         ...(Number.isFinite(i.updatedAt) ? { updatedAt: i.updatedAt } : {}),
-        running: i.running === true,
+        // Only a boolean from the host is carried: a row with none stays undefined (every other consumer reads === true, PR Follow treats a missing flag as running).
+        ...(typeof i.running === 'boolean' ? { running: i.running } : {}),
+        // The title is a fallback (no title was read): PR Follow cannot tell whether this is a "Review PR <n>" session.
+        ...(title ? {} : { titleUnread: true }),
         ...(snippet ? { snippet } : {}),
       }
     })
@@ -108,7 +115,7 @@ export async function listFollowUpSessions({ controller, registry, titlesOf, sni
     return result
   } catch (error) {
     const age = memory?.list?.length && Number.isFinite(memory.at) ? now() - memory.at : Infinity
-    if (age <= staleMs) {
+    if (!fresh && age <= staleMs) {
       log('follow-up: session list failed: ' + codeOf(error) + '; the list of ' + Math.round(age / 1000) + ' s ago is given')
       return memory.list.map((c) => ({ ...c }))
     }
